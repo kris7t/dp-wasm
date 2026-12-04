@@ -1,0 +1,283 @@
+# Architecture
+
+This system grades programming assignments by running student code in WebAssembly language runtimes. It starts with Elixir on [Popcorn](https://popcorn.swmansion.com/) and adds SWI-Prolog next. It runs as a batch CLI now; later it should also run as a REST service and as an in-browser pre-submission check, for example in a Moodle LTI tool.
+
+The design is based on a proof of concept; its measurements, the attacks that were tried and the integration pitfalls are summarized in [Proof-of-concept findings](#proof-of-concept-findings).
+
+## Requirements
+
+1. **Untrusted submissions:** a student uploads one source file as text. Everything derived from it, including compiling it, runs sandboxed.
+2. **Compile once:** the submission is compiled once in a sandbox. The resulting artifact is loaded into a **fresh VM for every test case**.
+3. **Test cases:** a test case can make several calls into the same VM, which interactive or stateful assignments need. Each test case has its own time limit.
+4. **Graders** are written in the assignment's language for now and run in their own VM, never in the student's VM. JS/TS graders that exchange JSON-serialized terms come later.
+5. **Resource limits are enforced by the host**, not by the language runtime: time, memory, output size and message size. Prolog's own limits can be changed by student code, so they don't count.
+6. **Batch grading:** grade many submissions in one run, such as a folder of files, with bounded parallelism. A REST API comes later.
+7. **Browser mode** (not implemented yet, but the design must not rule it out): public test cases run in the student's browser before submission, and hidden test cases run on the server afterwards.
+8. **Language-agnostic core:** adding a runtime means writing an adapter plus small support libraries in that language. The core does not change.
+
+## Concepts
+
+| Term           | Meaning                                                                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Runtime**    | A language implementation compiled to Wasm (Popcorn/BEAM, swipl-wasm), plus its **adapter**.                                                                                            |
+| **VM**         | One running instance of a runtime in its own worker thread or threads. It is killable at any moment with `Worker.terminate()`. A VM is used for exactly one purpose and then discarded. |
+| **Role**       | Either _student_ (runs untrusted code) or _grader_ (runs trusted grader code on untrusted data).                                                                                        |
+| **Artifact**   | The output of compiling a submission, e.g. `.beam` binaries. It is opaque to the core, **untrusted**, and only ever loaded into student VMs.                                            |
+| **Assignment** | A manifest plus a public grader and a hidden grader.                                                                                                                                    |
+| **Job**        | Grading one submission against one grader: compile, then run the grader, which runs test cases.                                                                                         |
+| **Test case**  | A named unit opened by the grader. It gets a fresh student VM, a deadline and a maximum score.                                                                                          |
+| **Call**       | One request from the grader to the student VM within a test case. Its payload is a serialized term.                                                                                     |
+
+## Components
+
+```mermaid
+flowchart LR
+  subgraph trusted["Coordinator (trusted)"]
+    Q[Job queue] --> S[Scheduler]
+    S --> R[Test-case router]
+    R --> RES[Result aggregation]
+  end
+  subgraph gp["Grader host process(es)"]
+    G1[grader VM]
+  end
+  subgraph sp["Sandbox host processes (untrusted, --permission, cgroup)"]
+    W1[student VM] --- W2[student VM] --- W3[warm VMs]
+  end
+  G1 <-- grader protocol --> R
+  R <-- call payloads (opaque bytes) --> W1
+```
+
+- **Coordinator:** runs trusted TypeScript. It owns the job queue, the scheduler, the pools, every deadline and the result schema. It routes grader requests to student VMs, and it is the only component that decides a test's status.
+- **Host processes (Node):** long-lived child processes, each running several VM _slots_.
+  - **Sandbox hosts** run student VMs. They are untrusted, run under the Node permission model, and can optionally be confined by a cgroup.
+  - **Grader hosts** run grader VMs. They are separate from sandbox hosts, so a student who manages to crash a process can't take a grader down with it.
+  - A host is recycled after a crash, after missing heartbeats, or after a configured number of VMs.
+- **Runtime adapters:** start a runtime in a worker, and implement compile, load and call. They also provide the in-language support libraries: the student-side stub and the grader library.
+
+In **browser mode** the coordinator, adapters and VMs run inside the page. VMs run in Web Workers instead of host processes, and only the public grader is ever sent to the browser.
+
+## Grading a submission
+
+1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only.
+   - The compile result also carries an untrusted _interface description_, such as the modules and exports or the predicates defined, so graders can check the required contract.
+   - Discard the VM afterwards.
+   - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
+2. **Start the grader.** Lease a grader VM, load the assignment's precompiled grader artifact (compiled once per assignment), and give it the compile result.
+3. **Run test cases.** For each test case, the grader:
+   - sends `beginTest`, and the host leases a warm student VM, loads the artifact and starts the deadline;
+   - makes any number of `call`s, all routed to that VM;
+   - sends `endTest` with a score and feedback, and the host discards the VM.
+4. **Deadline expiry.** The host kills the VM at once. The pending call and any later calls in that test return `timeout`, and the test's status becomes `timeout` whatever the grader reports afterwards. The grader can still attach feedback.
+5. **Finish.** The grader returns, the host aggregates the test records into the result, and the grader VM is discarded.
+   - The whole job has an overall deadline; on expiry the job's status is `grader_error`.
+   - A host-process crash makes the job retryable (`infrastructure_error`).
+
+Tests within a job run one after another, because the grader is sequential. Different jobs run in parallel up to the pool's capacity.
+
+### Grader protocol (grader VM → host)
+
+The protocol is language-agnostic. Each runtime has a small grader library that implements it: an Elixir `Sandbox` module and a Prolog `sandbox` module.
+
+| Request                                           | Reply                                                                                                                         |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `beginTest {name, maxScore, timeoutMs?, memory?}` | `{testId}`                                                                                                                    |
+| `call {testId, payload}`                          | `ok {payload, output}` \| `exception {kind, message, output}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` |
+| `endTest {testId, score, feedback?}`              | `ok`                                                                                                                          |
+
+- **`output` comes from the host.** The host captures the VM's stdout and stderr, cuts the stream at call boundaries and truncates it at the output limit.
+- **Background output is attributed to the next call.** The VM is fresh per test, so anything printed by background processes between calls belongs to that test.
+- **`exception`** is a language-level error reported by the student-side stub, e.g. `{raise, "ArgumentError", msg}`. It is still untrusted data.
+- **Per-call timeouts** can't be enforced without killing the VM, because the stub is untrusted. A per-call timeout therefore ends the test the same way the test deadline does.
+- **The host accepts grader requests only from grader-role VMs.** The grader library may be present in the student bundle; any protocol messages coming from student VMs are ignored.
+
+### Payloads and codecs
+
+- **The core never decodes payloads.** It only enforces size limits.
+- **Each runtime declares the codecs it supports:**
+  - `etf` for Popcorn: Erlang external term format;
+  - `prolog-text` for swipl: `write_canonical/1` output, read back with `read_term/3`;
+  - later `json`, with a mapping defined per runtime, for JS/TS graders.
+- **A codec is chosen per assignment.** The student-side stub decodes requests and encodes results in that codec.
+- **The grader decodes student data defensively.** For BEAM this means `binary_to_term(bin, [:safe])` and rejecting pids, ports, references and funs, which would refer to the grader's own VM. For Prolog it means size limits and no cyclic terms.
+
+## Security model
+
+| Zone        | Code                        | Data                         | Isolation                                                                       |
+| ----------- | --------------------------- | ---------------------------- | ------------------------------------------------------------------------------- |
+| Coordinator | trusted                     | metadata and opaque payloads | normal process                                                                  |
+| Grader VM   | trusted (assignment author) | untrusted (student replies)  | Wasm + grader host process                                                      |
+| Student VM  | **untrusted**               | untrusted                    | Wasm + worker thread + sandbox host process (permission model, optional cgroup) |
+
+- **Wasm is the primary sandbox.** A VM can only reach its imports. However, those imports are general-purpose runtime glue and were not designed as a capability set. The proof of concept found two hazards:
+  - **Popcorn's `run_js`** is always callable from Elixir and makes the host evaluate a JS string. The host must override it, and the process should also run with `--disallow-code-generation-from-strings`.
+  - **Emscripten's socket emulation** is linked in and implemented on top of `WebSocket`.
+- **Defense in depth:**
+  - Sandbox hosts run with `--permission`: no filesystem writes, reads limited to the runtime assets, no network, no child processes, no addons and no eval.
+  - Worker scopes have their network APIs deleted.
+- **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
+  - The host validates the shape and size of each reply and enforces all deadlines with its own clocks.
+  - The grader library decodes defensively.
+- **New runtimes must be audited for host-reaching imports and filesystem setup.** For swipl-wasm, verify that it uses an in-memory filesystem (not `NODEFS` or `NODERAWFS`) and that `shell/1` and `process_create/3` have no effect.
+
+### Resource limits
+
+| Resource                                    | Enforcement                                                                                                                                                      |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                         |
+| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`) |
+| Memory per host process                     | Slot count × (Wasm maximum + runtime overhead, about 250 MB for Popcorn); optionally cgroup `MemoryMax`                                                          |
+| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core); optionally cgroup `CPUQuota`                                                                     |
+| Output and payloads                         | Truncated or rejected by the host                                                                                                                                |
+
+Popcorn VMs take about 0.3 s to start. Each host keeps a **warm pool** of started, empty VMs, so leasing one costs only loading the artifact.
+
+## Browser mode
+
+- The coordinator core, the protocol and the adapters are **environment-agnostic TypeScript**. They use only Web APIs available in both browsers and Node: `Worker`, `MessageChannel`, structured clone, `fetch`, `WebAssembly`, `AbortSignal`, `TextEncoder` and `crypto.subtle`.
+- Node-specific code (host processes, the permission model, the filesystem, the `worker_threads` shim) lives in separate packages. ESLint and per-package tsconfigs enforce this split.
+- Adapters load their assets from a base URL: a `file:` URL in Node, an `https:` URL in the browser.
+- **The browser host runs everything in the page:** grader and student VMs in Web Workers, with limits enforced through Wasm memory caps and `terminate()`.
+  - The security concern there is _integrity_, not host safety, so browser results are advisory and never feed grades.
+  - The hidden grader never leaves the server.
+- **Popcorn needs `SharedArrayBuffer`**, which requires cross-origin isolation (COOP/COEP headers). Inside a Moodle iframe that would require Moodle to be isolated too. The LTI tool should therefore launch in a new window, or use a runtime that doesn't need threads (swipl-wasm is single-threaded).
+
+## Assignments and results
+
+An assignment is a directory:
+
+```
+assignments/fib/
+  assignment.json      # runtime, codec, limits, submission constraints
+  public.exs           # grader with public test cases (may be shipped to browsers)
+  hidden.exs           # grader with hidden test cases (server only)
+```
+
+```jsonc
+{
+  "runtime": "popcorn",
+  "codec": "etf",
+  "submission": { "fileName": "solution.exs", "maxBytes": 100000 },
+  "limits": {
+    "compileTimeoutMs": 10000,
+    "testTimeoutMs": 2000, // default; beginTest may lower it
+    "jobTimeoutMs": 120000,
+    "memory": "256M",
+    "outputBytes": 65536,
+    "payloadBytes": 1048576,
+  },
+}
+```
+
+A job produces this result; the host owns the schema:
+
+```ts
+interface JobResult {
+  submission: string;
+  status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
+  compile: { ok: boolean; diagnostics: string[] };
+  tests: {
+    name: string;
+    status: "passed" | "failed" | "timeout" | "crashed" | "error";
+    score: number; // clamped to [0, maxScore]
+    maxScore: number;
+    feedback?: string;
+    output?: string;
+    calls: number;
+    durationMs: number;
+  }[];
+  score: number;
+  maxScore: number;
+  durationMs: number;
+}
+```
+
+## Repository layout
+
+npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 24.
+
+| Package                               | Environment | Contents                                                                                                       |
+| ------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
+| `packages/protocol`                   | agnostic    | Message and result types, codec identifiers, size limits                                                       |
+| `packages/core`                       | agnostic    | Adapter interface, VM leases, test-case state machine, job runner, scheduler                                   |
+| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle |
+| `packages/runtime-swipl`              | agnostic    | Adapter, plus the Prolog stub and grader library                                                               |
+| `packages/node`                       | Node        | `worker_threads` Web Worker shim, host-process pool, permission flags, filesystem loading                      |
+| `packages/cli`                        | Node        | Batch grading: `dp-grade assignments/fib submissions/*.exs --out results.json`                                 |
+| `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                   |
+
+- **Development runs straight from source.** Packages export a `source` condition that points at `src/*.ts`, and Node runs it with type stripping (`node --conditions=source`).
+- **Builds go through `tsc -b`.** `tsc -b` emits `dist/` for publishing and for the browser bundle.
+- **Code stays erasable** (`erasableSyntaxOnly`) so Node can run it directly.
+- **Tests use `node:test`.**
+- **TypeScript 7** (the native compiler) can replace `tsc` for builds once typescript-eslint supports it.
+
+## Proof-of-concept findings
+
+The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP 29) under Node 26 on Linux, first in a single VM and then with a separate grader VM.
+
+### Popcorn
+
+- **Popcorn 1.0 is real Erlang/OTP 29 and Elixir 1.20.4**, compiled to Wasm with Emscripten using pthreads and `PROXY_TO_PTHREAD`. The 0.x releases used AtomVM.
+  - The runtime is 2.4 MB of Wasm (825 KB brotli-compressed) and ships prebuilt in the `@swmansion/popcorn` npm package.
+  - `mix popcorn.cook` packages the application and the OTP/Elixir apps it uses into tarballs, which are mounted into Emscripten's in-memory filesystem. It takes about 15 s.
+- **Popcorn's OTP patches remove** OS processes, native sockets, dynamic NIF loading and crash dumps.
+- **Keep tree-shaking off** (the default), or the compiler and evaluator get removed. Add ExUnit with `extra_apps: [:ex_unit]` if graders need it.
+- **The VM reports a TTY**, so set `config :elixir, :ansi_enabled, false` to keep diagnostics free of ANSI escape codes.
+- **The JS package targets browsers only** (`-sENVIRONMENT=worker`). Under Node it works with a shim of about 120 lines on top of `worker_threads`, which provides:
+  - `globalThis.Worker` and, inside workers, `WorkerGlobalScope`, `self`, `name`, `location`, `onmessage` and `postMessage`;
+  - message queuing until the worker module has finished evaluating, because browsers only deliver messages after that point;
+  - `fetch()` for `file:` URLs.
+
+  Emscripten recognizes a pthread worker by `globalThis.name == "em-pthread"`, so the shim must pass the worker's `name` through.
+
+- **`Popcorn.init()` refuses to start when eval is unavailable.** Use `new Popcorn(opts)` followed by `boot()`, which skips that check.
+- **`Popcorn.JS.bytes/1` isn't released in 1.0.2,** so payloads crossed the bridge as base64-encoded ETF.
+- **Grader → host requests:** the grader sends `Popcorn.JS.send(%{..., reply_to: self()})`, which reaches the host's `onEvent` with a `Pid` object. The host replies with `vm.trySend(pid, object)`, and Elixir receives a map with string keys.
+
+### Measurements (24-core machine)
+
+| Metric                  | Result                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| VM boot                 | 0.26–0.35 s; 8 VMs in parallel in 1.0 s                                                                                    |
+| Memory                  | about 340 MB RSS for the first VM in a process and about 250 MB for each additional VM, roughly independent of `maxMemory` |
+| VM recycling            | 5 VMs booted and discarded in turn in one process: RSS stays at about 260 MB, no leak                                      |
+| Busy VM                 | about 1 core (one BEAM scheduler)                                                                                          |
+| Kill                    | `deinit()` (`Worker.terminate()`) stops a busy VM immediately and releases its 9 threads                                   |
+| Output and event floods | host memory stays flat; the bridge tops out around 30 MB/s                                                                 |
+| Trivial job             | about 0.55 s end to end with two VMs (grader and student)                                                                  |
+
+### Attacks tried
+
+| Attempt                                                               | Result                                                                                                     |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `:wasm.run_js` / `Popcorn.JS.run`                                     | **Host-side JS eval; RCE under Node** unless overridden (see the security model)                           |
+| `File.read("/etc/passwd")`                                            | `{:error, :enoent}`: only the in-memory filesystem is visible                                              |
+| `:os.cmd`, `System.cmd`, `Port.open({:spawn, …})`, `:erlang.load_nif` | refused                                                                                                    |
+| `:gen_tcp.connect` to an IP address, `:socket.open`                   | `eprotonosupport`, invalid protocol                                                                        |
+| Emscripten `WebSocket` socket emulation                               | not reachable from Erlang; Node without `--permission` would open the connection, `--permission` blocks it |
+| Infinite loops, busy spawned processes                                | stopped by timeouts and `deinit()`                                                                         |
+| Unbounded allocation                                                  | `eheap_alloc` failure at the `maxMemory` cap; the VM exits                                                 |
+| `System.halt/1`                                                       | the VM exits and is reported as crashed                                                                    |
+| Returning a pid, `&System.halt/0` or a new atom to the grader         | rejected by safe decoding                                                                                  |
+| Redefining the student-side stub to fake results                      | no gain beyond what a lookup table could do; skipping the time limit is caught by host-side timing         |
+
+- **Node's permission model also applies to worker threads.** Filesystem and `child_process` restrictions and `--disallow-code-generation-from-strings` were all verified inside workers.
+- **Popcorn's VM needs `--allow-worker`,** because it runs in worker threads.
+
+### Pitfalls
+
+- **`binary_to_term(bin, [:safe])` only accepts atoms that already exist in the decoding VM.**
+  - Decode student data lazily, after the grader script has been parsed.
+  - Send module and function names from the student VM as strings.
+- **A pid from the student VM decodes as a local pid in the grader VM**, and a fun would call grader-side code. Reject pids, ports, references and funs.
+- **Funs from the grader can be passed to the student,** because `erl_eval` closures are data plus `:erl_eval`, which exists in both VMs.
+- **After any failed or timed-out call, discard the VM straight away.**
+  - Otherwise the next request can reach a dying process.
+  - Track pending requests per VM, so a dying predecessor can't fail requests that belong to its replacement.
+
+## Open items
+
+- A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
+- swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
+- Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
+- REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.
