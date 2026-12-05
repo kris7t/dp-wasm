@@ -141,12 +141,12 @@ void describe(
 
             Sandbox.test "printing" do
               t ->
-                {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
-                {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
+                {:ok, :ok} = Sandbox.call(t, Solution.print())
+                {:ok, :ok} = Sandbox.call(t, Solution.print())
             end
 
             Sandbox.test "overflow" do
-              t -> {:error, :output_limit} = Sandbox.call(t, Solution, :overflow, [])
+              t -> {:error, :output_limit} = Sandbox.call(t, Solution.overflow())
             end
 
             Sandbox.test "quiet" do
@@ -186,7 +186,7 @@ void describe(
             Sandbox.test "fib" do
               t ->
                 {:error, {:raise, "UndefinedFunctionError", message}} =
-                  Sandbox.call(t, Solution, :fib, [1])
+                  Sandbox.call(t, Solution.fib(1))
 
                 {:fail, message}
             end
@@ -220,7 +220,7 @@ void describe(
         require Sandbox
 
         Sandbox.test "big" do
-          t -> {:error, :protocol_error} = Sandbox.call(t, Solution, :big, [])
+          t -> {:error, :protocol_error} = Sandbox.call(t, Solution.big())
         end
         `,
       };
@@ -316,7 +316,7 @@ void describe(
           expected = Ref.double(n)
 
           Sandbox.test "double(#{n})" do
-            t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :double, [n])
+            t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.double(n))
           end
         end
         `,
@@ -358,13 +358,35 @@ void describe(
         require Sandbox
 
         Sandbox.test "answer" do
-          t -> Sandbox.call(t, Solution, :answer, []) == {:ok, Ref.answer()}
+          t -> Sandbox.call(t, Solution.answer()) == {:ok, Ref.answer()}
         end
         `,
       };
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
         { message: /The grader script calls Ref\.answer\/0 at run time, but Ref is compile-only/ },
+      );
+    });
+
+    void it("only accepts remote calls in Sandbox.call/2", async () => {
+      const grader = {
+        name: "local",
+        fileName: "local.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "a local call" do
+          t -> Sandbox.call(t, fib(10))
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        {
+          message:
+            /Sandbox.call\/2 expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
+        },
       );
     });
 
@@ -383,7 +405,7 @@ void describe(
             Sandbox.test "a fun in the arguments" do
               t ->
                 secret = 42
-                Sandbox.call(t, Solution, :id, [%{check: fn x -> x == secret end}])
+                Sandbox.call(t, Solution.id(%{check: fn x -> x == secret end}))
             end
             `,
           },
@@ -434,21 +456,21 @@ void describe(
 
             Sandbox.test "structs" do
               t ->
-                assert {:ok, set} = Sandbox.call(t, Solution, :set, [])
+                assert {:ok, set} = Sandbox.call(t, Solution.set())
                 assert set == MapSet.new([1, 2])
-                assert {:ok, 2} == Sandbox.call(t, Solution, :size, [set])
-                assert {:ok, ~D[2026-12-05]} == Sandbox.call(t, Solution, :date, [])
-                assert {:ok, 1..3//1} == Sandbox.call(t, Solution, :range, [])
-                assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(t, Solution, :point, [])
+                assert {:ok, 2} == Sandbox.call(t, Solution.size(set))
+                assert {:ok, ~D[2026-12-05]} == Sandbox.call(t, Solution.date())
+                assert {:ok, 1..3//1} == Sandbox.call(t, Solution.range())
+                assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(t, Solution.point())
 
                 assert {:error, {:unsupported_struct, "Point"}} =
-                         Sandbox.call(t, Solution, :bad_point, [])
+                         Sandbox.call(t, Solution.bad_point())
 
                 assert {:error, {:unsupported_struct, "ArgumentError"}} =
-                         Sandbox.call(t, Solution, :exception, [])
+                         Sandbox.call(t, Solution.exception())
 
                 assert {:ok, %{__struct__: %Sandbox.UnknownAtom{}} = state} =
-                         Sandbox.call(t, Solution, :state, [])
+                         Sandbox.call(t, Solution.state())
 
                 refute is_struct(state)
                 assert inspect(state.__struct__) == "#Sandbox.UnknownAtom<Solution.State>"
@@ -519,9 +541,9 @@ void describe(
                 end
 
                 assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
-                         Sandbox.call(t, Solution, :handle_struct, [])
+                         Sandbox.call(t, Solution.handle_struct())
 
-                assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(t, Solution, :fine, [])
+                assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(t, Solution.fine())
             end
             `,
           },
@@ -576,26 +598,26 @@ void describe(
 
             Sandbox.test "lazy enumeration" do
               t ->
-                {:ok, handle} = Sandbox.call(t, Solution, :items, [], return: :handle)
+                {:ok, handle} = Sandbox.call(t, Solution.items(), return: :handle)
                 {:ok, %{items: items}} = Sandbox.fetch(t, handle, %{items: {:stream, {:value, :handle}}})
-                assert {:ok, {0, 0}} = Sandbox.call(t, Solution, :counts, [])
+                assert {:ok, {0, 0}} = Sandbox.call(t, Solution.counts())
 
                 assert [{0, kept}] = Enum.take(items, 1)
                 assert {:ok, {:kept, 0}} = Sandbox.fetch(t, kept)
-                assert {:ok, {1, 1}} = Sandbox.call(t, Solution, :counts, [])
+                assert {:ok, {1, 1}} = Sandbox.call(t, Solution.counts())
 
                 assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
-                assert {:ok, {4, 2}} = Sandbox.call(t, Solution, :counts, [])
+                assert {:ok, {4, 2}} = Sandbox.call(t, Solution.counts())
 
                 {:ok, %{items: invalid}} = Sandbox.fetch(t, handle, %{items: {:stream, [:value]}})
                 error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
                 assert {:shape_mismatch, _} = error.reason
-                assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
+                assert {:ok, {5, 3}} = Sandbox.call(t, Solution.counts())
             end
 
             Sandbox.test "student budget", timeout: "850ms" do
               t ->
-                {:ok, items} = Sandbox.call(t, Solution, :slow_items, [], return: {:stream, :value})
+                {:ok, items} = Sandbox.call(t, Solution.slow_items(), return: {:stream, :value})
                 Process.sleep(950)
                 assert Enum.take(items, 1) == [1]
                 error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end

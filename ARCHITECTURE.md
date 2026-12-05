@@ -345,30 +345,30 @@ for n <- [0, 1, 20] do
   expected = FibReference.fib(n) # a compile-only reference solution
 
   Sandbox.test "fib(#{n})" do
-    t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
+    t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
   end
 end
 
 # Options include max_score, timeout (student VM time), and grader_timeout (wall time).
 Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   t ->
-    {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
+    {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
+    {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+    {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
     # Keep the second element of the result in the student VM.
-    assert {:ok, {2, _s}} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+    assert {:ok, {2, _s}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals is a lazy stream" do
   t ->
-    {:ok, naturals} = Sandbox.call(t, Solution, :naturals, [], return: {:stream, :value})
+    {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
     assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
 
 - **A grader script is a module body:** its top level runs once, when the grader is compiled, without a submission. It can compute anything (test inputs, expected answers from compile-only modules), define helper functions, and must not call the student VM. Each `Sandbox.test` registers a test; its body runs for each submission, with the variables it uses from around it captured at registration. Captured values and options must be plain data (no pids, references, ports or funs). Compile-only modules are not part of the compiled grader, so a public grader shipped to browsers contains the expected answers its tests need but not the reference solution; a run-time call into them is a compile error (calls through `apply/3` with a computed module can't be detected).
 - **`Sandbox.test`** binds the test handle in the arrow clause, and must be used at the top level of the script (in loops and other expressions there), not inside functions. It accepts duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
-- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
+- **`Sandbox.call(test, Solution.fun(args), opts)`** makes the call in the test's student VM (a macro; `Sandbox.call(test, mod, fun, args, opts)` takes a computed function) and returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
 - **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.

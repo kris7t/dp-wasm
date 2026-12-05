@@ -163,6 +163,32 @@ defmodule Sandbox do
   end
 
   @doc """
+  Calls `Module.function(args...)` in the test's student VM:
+
+      assert {:ok, 55} = Sandbox.call(t, Solution.fib(10))
+      {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+
+  The call is written as a remote call, but it isn't made in the grader: the
+  module, the function and the arguments are evaluated here, and the call is
+  made in the student VM. It expands to `call/5` (`Sandbox.call(t, Solution,
+  :fib, [10])`), which also takes a computed function name; see it for the
+  arguments, options and result.
+  """
+  defmacro call(test, call, opts \\ []) do
+    case call do
+      {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
+        quote do
+          Sandbox.call(unquote(test), unquote(mod), unquote(fun), unquote(args), unquote(opts))
+        end
+
+      _ ->
+        raise ArgumentError,
+              "Sandbox.call/2 expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Sandbox.call/4 for a computed function)"
+    end
+  end
+
+  @doc """
   Calls `mod.fun(args...)` in the test's student VM.
 
   Arguments are sent as Erlang terms. Besides data, they may contain
