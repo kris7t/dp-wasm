@@ -63,26 +63,24 @@ const SCAN_BATCH = 64;
 
 /**
  * The uids (real, effective, saved and filesystem) of every process in this
- * one's PID namespace, from `/proc`; empty where there is none (not Linux).
- * Rejects unless it can see them all: a uid it missed could be handed out
- * while its process lives. Only a process that is gone meanwhile may be
- * skipped; any other failure to read one (e.g. no permission, too many open
- * files), and `/proc` mounted with `hidepid`, which hides processes of other
- * users, are errors.
+ * one's PID namespace, from `/proc`. Rejects unless it can see them all: a
+ * uid it missed could be handed out while its process lives. So `proc` must
+ * be a proc filesystem that hides nothing (no `hidepid`), hence Linux, and
+ * only a process that is gone meanwhile may be skipped; any other failure to
+ * read one (e.g. no permission, too many open files) is an error.
  */
 export async function runningUids(proc = "/proc"): Promise<Set<number>> {
-  let entries: string[];
-  try {
-    entries = await readdir(proc);
-  } catch (error) {
-    if (code(error) === "ENOENT") return new Set();
-    throw scanFailed(error);
+  if (process.platform !== "linux") {
+    throw scanFailed(`no /proc to list processes on ${process.platform}`);
   }
   const mountinfo = await readFile(join(proc, "self/mountinfo"), "utf8").catch((error: unknown) => {
     throw scanFailed(error);
   });
-  const hidden = hiddenProcesses(mountinfo, proc);
-  if (hidden !== null) throw scanFailed(`${proc} is mounted with ${hidden}`);
+  const problem = incompleteProc(mountinfo, proc);
+  if (problem !== null) throw scanFailed(problem);
+  const entries = await readdir(proc).catch((error: unknown) => {
+    throw scanFailed(error);
+  });
 
   const uids = new Set<number>();
   const pids = entries.filter((entry) => /^\d+$/.test(entry));
@@ -107,20 +105,25 @@ export async function runningUids(proc = "/proc"): Promise<Set<number>> {
   return uids;
 }
 
-/** The `hidepid` option of the proc filesystem mounted at `proc`, if it hides anything. */
-function hiddenProcesses(mountinfo: string, proc: string): string | null {
+/**
+ * Why `proc` may not show every process, if it may not: what is mounted
+ * there last (on top) must be a proc filesystem without `hidepid`, which
+ * hides processes of other users.
+ */
+function incompleteProc(mountinfo: string, proc: string): string | null {
+  let options: string | undefined;
   for (const line of mountinfo.split("\n")) {
     // Mount point is the fifth field; after " - " come the type, source and options.
     const [fields, rest] = line.split(" - ");
     if (fields?.split(" ")[4] !== proc || rest === undefined) continue;
-    const [type, , options] = rest.split(" ");
-    if (type !== "proc") continue;
-    const hidepid = /(?:^|,)(hidepid=[^,]+)/.exec(options ?? "")?.[1];
-    return hidepid === undefined || hidepid === "hidepid=0" || hidepid === "hidepid=off"
-      ? null
-      : hidepid;
+    const [type, , superOptions] = rest.split(" ");
+    options = type === "proc" ? (superOptions ?? "") : undefined;
   }
-  return null;
+  if (options === undefined) return `${proc} is not a proc filesystem`;
+  const hidepid = /(?:^|,)(hidepid=[^,]+)/.exec(options)?.[1];
+  return hidepid === undefined || hidepid === "hidepid=0" || hidepid === "hidepid=off"
+    ? null
+    : `${proc} is mounted with ${hidepid}`;
 }
 
 function code(error: unknown): string | undefined {

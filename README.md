@@ -51,7 +51,7 @@ size strings such as `"100 kB"` and `"64 KiB"`, or integer bytes.
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 `systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.
-When running as root, each runs as an unprivileged user of its own, with a
+When running on Linux as root, each runs as an unprivileged user of its own, with a
 uid from 2000000000-2000999999 (`--sandbox-user`; `required` fails unless that
 is possible; a range such as `1900000000-1900099999` picks other uids, and
 `<uid>[:<gid>],<uid>[:<gid>]` fixed ones for students and graders). A uid

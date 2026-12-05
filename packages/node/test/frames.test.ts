@@ -2,13 +2,8 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 
-import {
-  decodeFrame,
-  encodeFrame,
-  FrameTooLargeError,
-  frameReader,
-  streamChannel,
-} from "@dp-wasm/node";
+import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "../src/frames.ts";
+import { streamChannel } from "../src/ipc-channel.ts";
 
 void describe("frames", () => {
   void it("round-trips JSON with byte arrays", () => {

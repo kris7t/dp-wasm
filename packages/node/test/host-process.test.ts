@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
-import { sandboxRuntimeProblem } from "@dp-wasm/node";
+import { sandboxRuntimeProblem } from "../src/sandbox-runtime.ts";
 
 const entry = join(import.meta.dirname, "../src/host-process.ts");
 

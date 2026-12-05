@@ -77,7 +77,7 @@ export function resolveUsers(user: SandboxUser): UserAssignment | null {
     case "required":
       if (!canSwitchUser()) {
         throw new Error(
-          "switching the sandbox user requires running as root with CAP_SETUID and CAP_SETGID",
+          "switching the sandbox user requires running on Linux as root with CAP_SETUID and CAP_SETGID",
         );
       }
       return { kind: "range", range: DEFAULT_UID_RANGE };
@@ -87,12 +87,13 @@ export function resolveUsers(user: SandboxUser): UserAssignment | null {
 }
 
 /**
- * Whether this process may start processes as another user: it must be root
- * with `CAP_SETUID` and `CAP_SETGID`, which a container may have dropped.
+ * Whether this process may start processes as users of a range: it must be
+ * root with `CAP_SETUID` and `CAP_SETGID`, which a container may have
+ * dropped, and on Linux, where it can tell which uids are free (see
+ * `runningUids`).
  */
 function canSwitchUser(): boolean {
-  if (process.getuid?.() !== 0) return false;
-  if (process.platform !== "linux") return true;
+  if (process.platform !== "linux" || process.getuid?.() !== 0) return false;
   const status = readFileSync("/proc/self/status", "utf8");
   const effective = /^CapEff:\s*([0-9a-f]+)$/m.exec(status)?.[1];
   if (effective === undefined) return true;

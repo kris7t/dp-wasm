@@ -1,20 +1,21 @@
+/**
+ * The Node host's API: assignments, and a pool of sandbox host processes
+ * with its confinement settings. How the pool spawns, confines and talks to
+ * its processes is internal: in particular, cgroups and uids are managed per
+ * process, by pools on the main thread (see `Confiner`), which nothing else
+ * may bypass.
+ */
 export { jobSpec, loadAssignment } from "./assignment.ts";
 export type { Assignment, LoadAssignmentOptions } from "./assignment.ts";
+export { ProcessPool } from "./process-pool.ts";
+export type { ProcessPoolOptions } from "./process-pool.ts";
 export { parseConfineMode } from "./confinement.ts";
 export type { ConfineMode, Confinement } from "./confinement.ts";
 export { DEFAULT_UID_RANGE, parseSandboxUser } from "./sandbox-users.ts";
-export type { SandboxUser, UidRange, UserAssignment } from "./sandbox-users.ts";
-export { runningUids, UidAllocator } from "./uid-allocator.ts";
-export type { UidAllocatorOptions } from "./uid-allocator.ts";
-export { ProcessPool } from "./process-pool.ts";
-export type { ProcessPoolOptions } from "./process-pool.ts";
-export { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
-export { CgroupDelegation, SandboxCgroup } from "./cgroup.ts";
-export type { CgroupLimits, CgroupPaths, Delegation } from "./cgroup.ts";
-export { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "./frames.ts";
-export { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
-export type { StreamChannelOptions } from "./ipc-channel.ts";
-export { MIN_NODE_MAJOR, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
-export type { Permission } from "./sandbox-runtime.ts";
-export { HostProcess, installationRoot } from "./host.ts";
-export type { HostCapacity, HostLaunch, HostSandbox } from "./host.ts";
+export type {
+  SandboxUser,
+  SandboxUsers,
+  UidRange,
+  UserAssignment,
+  UserId,
+} from "./sandbox-users.ts";

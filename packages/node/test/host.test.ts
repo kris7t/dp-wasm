@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  type HostLaunch,
-  HostProcess,
-  type HostSandbox,
-  installationRoot,
-  SandboxCgroup,
-} from "@dp-wasm/node";
+import { SandboxCgroup } from "../src/cgroup.ts";
+import { type HostLaunch, HostProcess, type HostSandbox, installationRoot } from "../src/host.ts";
 
 const launch: HostLaunch = {
   readPaths: [installationRoot()],

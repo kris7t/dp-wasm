@@ -4,14 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import {
-  CgroupDelegation,
-  type CgroupPaths,
-  parseConfineMode,
-  parseSandboxUser,
-  runningUids,
-  UidAllocator,
-} from "@dp-wasm/node";
+import { parseConfineMode, parseSandboxUser } from "@dp-wasm/node";
+
+import { CgroupDelegation, type CgroupPaths } from "../src/cgroup.ts";
+import { runningUids, UidAllocator } from "../src/uid-allocator.ts";
 
 /** A fake /proc and cgroup filesystem: this process, its parent, and its cgroup. */
 async function fakeSystem(dir: string, options: { members?: number[]; controllers?: string }) {
@@ -225,10 +221,11 @@ void describe("UidAllocator", () => {
     running.delete(10);
     assert.equal(await uids.acquire(), 10);
   });
+});
 
+void describe("runningUids", { skip: process.platform !== "linux" && "Linux only" }, () => {
   void it("reads the uids of running processes", async () => {
-    const uids = await runningUids();
-    if (process.platform === "linux") assert.ok(uids.has(process.getuid?.() ?? -1));
+    assert.ok((await runningUids()).has(process.getuid?.() ?? -1));
 
     const proc = await fakeProc();
     try {
@@ -257,6 +254,24 @@ void describe("UidAllocator", () => {
       }
     },
   );
+
+  void it("fails unless a proc filesystem is mounted there", async () => {
+    const proc = await fakeProc();
+    try {
+      await writeFile(join(proc, "self/mountinfo"), "1 0 0:1 / / rw - ext4 /dev/sda1 rw\n");
+      await assert.rejects(runningUids(proc), /is not a proc filesystem/);
+      // Something else mounted on top of it.
+      await writeFile(
+        join(proc, "self/mountinfo"),
+        `56 48 0:27 / ${proc} rw - proc proc rw\n57 56 0:28 / ${proc} rw - tmpfs tmpfs rw\n`,
+      );
+      await assert.rejects(runningUids(proc), /is not a proc filesystem/);
+      await rm(join(proc, "self/mountinfo"));
+      await assert.rejects(runningUids(proc), /can't tell which sandbox uids are free: ENOENT/);
+    } finally {
+      await rm(proc, { recursive: true, force: true });
+    }
+  });
 
   void it("fails if /proc hides processes of other users", async () => {
     const proc = await fakeProc("rw,hidepid=invisible");
