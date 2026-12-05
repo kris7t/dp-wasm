@@ -28,6 +28,14 @@ submissions in parallel (default 2), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
+Sandbox host processes are confined in cgroups when a delegated cgroup v2
+subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
+`systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.
+When running as root, they run as `nobody` (`--sandbox-user`; `required`
+fails unless that is possible). Both settings can also come from
+`DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
+container image. The first line on stderr reports the confinement in effect.
+
 An assignment is a directory with an `assignment.json` and grader scripts; see
 [examples/fib](examples/fib) and the "Grader libraries" section of the architecture.
 

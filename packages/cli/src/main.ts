@@ -10,7 +10,14 @@ import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { runJob } from "@dp-wasm/core";
-import { jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/node";
+import {
+  type Confinement,
+  jobSpec,
+  loadAssignment,
+  ProcessPool,
+  parseConfineMode,
+  parseSandboxUser,
+} from "@dp-wasm/node";
 import type { JobResult } from "@dp-wasm/protocol";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
@@ -21,6 +28,12 @@ Options:
   -g, --grader <name>     Run this grader; repeat or separate names with commas.
                           Only the tests of the selected graders are scored.
                           Default: all graders of the assignment, in order
+      --confine <mode>    Confine sandbox processes in cgroups: auto (when a
+                          delegated cgroup v2 subtree is available), cgroup
+                          (required), none. Default: $DP_WASM_CONFINE, or auto
+      --sandbox-user <u>  User for sandbox processes: auto (nobody when running
+                          as root), required (nobody; fail unless root), none,
+                          or <uid>[:<gid>]. Default: $DP_WASM_SANDBOX_USER, or auto
       --debug             Show sandbox host processes' stderr
   -h, --help              Show this help
 `;
@@ -32,6 +45,8 @@ async function main(): Promise<number> {
       out: { type: "string", short: "o" },
       concurrency: { type: "string", short: "j", default: "2" },
       grader: { type: "string", short: "g", multiple: true },
+      confine: { type: "string" },
+      "sandbox-user": { type: "string" },
       debug: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -56,14 +71,38 @@ async function main(): Promise<number> {
     return 2;
   }
 
+  const confine = values.confine === undefined ? undefined : parseConfineMode(values.confine);
+  if (values.confine !== undefined && confine === undefined) {
+    process.stderr.write("dp-grade: --confine must be auto, cgroup or none\n");
+    return 2;
+  }
+  const sandboxUser = values["sandbox-user"];
+  const user = sandboxUser === undefined ? undefined : parseSandboxUser(sandboxUser);
+  if (sandboxUser !== undefined && user === undefined) {
+    process.stderr.write(
+      "dp-grade: --sandbox-user must be auto, required, none or <uid>[:<gid>]\n",
+    );
+    return 2;
+  }
+
   // Each job holds one grader VM and one student VM at a time.
   const processes = Math.max(1, Math.min(Math.ceil(concurrency / 2), availableParallelism()));
+  const { limits } = assignment.manifest;
   const pool = new ProcessPool({
     studentProcesses: processes,
     graderProcesses: processes,
     slotsPerProcess: Math.ceil(concurrency / processes),
     inheritStderr: values.debug,
+    ...(confine === undefined ? {} : { confine }),
+    ...(user === undefined ? {} : { user }),
+    vmMemoryBytes: { student: limits.memoryBytes, grader: limits.graderMemoryBytes },
+    log: (message) => process.stderr.write(`dp-grade: ${message}\n`),
   });
+  const confinement = await pool.confinement().catch(async (error: unknown) => {
+    await pool.close();
+    throw error;
+  });
+  process.stderr.write(`${describe(confinement)}\n`);
 
   const results: JobResult[] = new Array<JobResult>(files.length);
   let next = 0;
@@ -86,6 +125,18 @@ async function main(): Promise<number> {
   if (values.out === undefined) process.stdout.write(json);
   else await writeFile(values.out, json);
   return results.some((r) => r.status === "infrastructure_error") ? 1 : 0;
+}
+
+function describe(confinement: Confinement): string {
+  const cgroup =
+    "root" in confinement.cgroup
+      ? `cgroup confinement in ${confinement.cgroup.root}`
+      : `no cgroup confinement (${confinement.cgroup.unavailable})`;
+  const user =
+    confinement.user === null
+      ? ""
+      : `, as uid ${String(confinement.user.uid)}:${String(confinement.user.gid)}`;
+  return `sandbox: ${cgroup}${user}`;
 }
 
 /** Files given directly, plus files with the submission's extension in given directories. */

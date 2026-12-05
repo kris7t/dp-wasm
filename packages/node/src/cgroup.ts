@@ -1,0 +1,203 @@
+/**
+ * Confinement of sandbox host processes in cgroup v2, using a delegated
+ * subtree directly through the cgroup filesystem (no systemd or helper
+ * binaries). Available when this process's cgroup is writable and contains
+ * nothing but this process and its ancestors, e.g. inside a container with a
+ * writable cgroup mount, or under `systemd-run --user --scope -p Delegate=yes`.
+ */
+import { constants } from "node:fs";
+import { access, mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+
+/**
+ * Limits of one sandbox host process. There is deliberately no CPU quota
+ * (`cpu.max`): starting a VM briefly uses about four cores, and throttling the
+ * bursts would stretch wall-clock test deadlines. A running BEAM VM uses about
+ * one core anyway (a single scheduler). CPU is shared by weight instead.
+ */
+export interface CgroupLimits {
+  memoryBytes: number;
+  /** Processes and threads (about a dozen threads per VM). */
+  pids: number;
+  /** Relative CPU share under contention (`cpu.weight`, default 100), if the cpu controller is available. */
+  cpuWeight?: number;
+}
+
+export interface CgroupPaths {
+  proc: string;
+  cgroup: string;
+}
+
+const SYSTEM_PATHS: CgroupPaths = { proc: "/proc", cgroup: "/sys/fs/cgroup" };
+
+/** Leaf that holds the coordinator (and its ancestors), so controllers can be enabled. */
+const LEAF = "dp-wasm-coordinator";
+
+export type Delegation = { ok: true; delegation: CgroupDelegation } | { ok: false; reason: string };
+
+/** Weight of the coordinator's leaf, so that it stays responsive under load. */
+const COORDINATOR_WEIGHT = 400;
+
+/** A writable cgroup subtree with the memory and pids (and possibly cpu) controllers. */
+export class CgroupDelegation {
+  readonly root: string;
+  /** Whether CPU weights can be set. */
+  readonly cpu: boolean;
+  #counter = 0;
+
+  private constructor(root: string, cpu: boolean) {
+    this.root = root;
+    this.cpu = cpu;
+  }
+
+  /**
+   * Finds and prepares a delegated subtree: moves this process and its
+   * ancestors into a leaf cgroup and enables the controllers for children.
+   */
+  static async acquire(paths: CgroupPaths = SYSTEM_PATHS): Promise<Delegation> {
+    if (process.platform !== "linux") return unavailable("not Linux");
+    const own = await ownCgroup(paths);
+    if (own === null) return unavailable("no cgroup v2 hierarchy");
+    let dir = join(paths.cgroup, own);
+
+    // An earlier run in the same process tree already moved us into the leaf.
+    if (basename(dir) === LEAF) dir = dirname(dir);
+
+    const controllers = await readWords(join(dir, "cgroup.controllers"));
+    if (controllers === null) return unavailable(`cannot read ${dir}`);
+    for (const required of ["memory", "pids"]) {
+      if (!controllers.includes(required))
+        return unavailable(`the ${required} controller is not delegated`);
+    }
+
+    for (const file of ["cgroup.subtree_control", "cgroup.procs"]) {
+      if (!(await writable(join(dir, file)))) return unavailable(`${dir} is not writable`);
+    }
+
+    const leaf = join(dir, LEAF);
+    const members = await readPids(join(dir, "cgroup.procs"));
+    const ancestors = await ancestorPids(paths);
+    const strangers = members.filter((pid) => !ancestors.has(pid));
+    if (strangers.length > 0) {
+      return unavailable(`${dir} is shared with other processes (e.g. ${String(strangers[0])})`);
+    }
+
+    try {
+      await mkdir(leaf, { recursive: true });
+      // cgroup v2 forbids processes in a cgroup that delegates controllers.
+      for (const pid of members) await writeFile(join(leaf, "cgroup.procs"), String(pid));
+      await writeFile(join(dir, "cgroup.subtree_control"), "+memory +pids");
+    } catch (error) {
+      return unavailable(`setting up ${dir} failed: ${String(error)}`);
+    }
+    // CPU weights are a bonus: without the cpu controller, CPU is shared evenly.
+    const cpu =
+      controllers.includes("cpu") &&
+      (await writeFile(join(dir, "cgroup.subtree_control"), "+cpu")
+        .then(() => writeFile(join(leaf, "cpu.weight"), String(COORDINATOR_WEIGHT)))
+        .then(
+          () => true,
+          () => false,
+        ));
+    return { ok: true, delegation: new CgroupDelegation(dir, cpu) };
+  }
+
+  /** Creates a child cgroup with limits, for one sandbox host process. */
+  async create(limits: CgroupLimits): Promise<SandboxCgroup> {
+    const path = join(this.root, `sandbox-${String(process.pid)}-${String(++this.#counter)}`);
+    await mkdir(path);
+    const settings: [string, string][] = [
+      ["memory.max", String(limits.memoryBytes)],
+      ["memory.swap.max", "0"],
+      // On OOM, kill the whole host process rather than some thread of it.
+      ["memory.oom.group", "1"],
+      ["pids.max", String(limits.pids)],
+    ];
+    if (this.cpu && limits.cpuWeight !== undefined) {
+      settings.push(["cpu.weight", String(limits.cpuWeight)]);
+    }
+    for (const [file, value] of settings) {
+      try {
+        await writeFile(join(path, file), value);
+      } catch (error) {
+        // Swap accounting may be disabled; everything else must work.
+        if (file !== "memory.swap.max") throw error;
+      }
+    }
+    return new SandboxCgroup(path);
+  }
+}
+
+export class SandboxCgroup {
+  readonly path: string;
+
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  /** Moves a process, with all its threads, into this cgroup. */
+  async add(pid: number): Promise<void> {
+    await writeFile(join(this.path, "cgroup.procs"), String(pid));
+  }
+
+  /** Whether the kernel OOM-killed processes in this cgroup. */
+  async oomKilled(): Promise<boolean> {
+    const events = await readFile(join(this.path, "memory.events"), "utf8").catch(() => "");
+    const match = /^oom_kill (\d+)$/m.exec(events);
+    return match !== null && Number(match[1]) > 0;
+  }
+
+  /** Removes the (empty) cgroup; retries briefly while the kernel releases it. */
+  async remove(): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await rmdir(this.path);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+}
+
+function unavailable(reason: string): Delegation {
+  return { ok: false, reason };
+}
+
+async function ownCgroup(paths: CgroupPaths): Promise<string | null> {
+  const content = await readFile(join(paths.proc, "self/cgroup"), "utf8").catch(() => "");
+  const line = content.split("\n").find((l) => l.startsWith("0::"));
+  return line === undefined ? null : line.slice(3);
+}
+
+/** This process and its ancestors. */
+async function ancestorPids(paths: CgroupPaths): Promise<Set<number>> {
+  const pids = new Set<number>();
+  let pid = process.pid;
+  while (pid > 0 && !pids.has(pid)) {
+    pids.add(pid);
+    const stat = await readFile(join(paths.proc, String(pid), "stat"), "utf8").catch(() => null);
+    if (stat === null) break;
+    // Fields after the command name, which is parenthesized and may contain spaces.
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    pid = Number(fields[1]);
+  }
+  return pids;
+}
+
+async function readWords(path: string): Promise<string[] | null> {
+  const content = await readFile(path, "utf8").catch(() => null);
+  return content === null ? null : content.split(/\s+/).filter((w) => w !== "");
+}
+
+async function readPids(path: string): Promise<number[]> {
+  return ((await readWords(path)) ?? []).map(Number);
+}
+
+async function writable(path: string): Promise<boolean> {
+  return access(path, constants.W_OK).then(
+    () => true,
+    () => false,
+  );
+}

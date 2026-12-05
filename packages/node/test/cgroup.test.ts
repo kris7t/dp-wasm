@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import {
+  CgroupDelegation,
+  type CgroupPaths,
+  parseConfineMode,
+  parseSandboxUser,
+} from "@dp-wasm/node";
+
+/** A fake /proc and cgroup filesystem: this process, its parent, and its cgroup. */
+async function fakeSystem(dir: string, options: { members?: number[]; controllers?: string }) {
+  const parent = 4242;
+  const paths: CgroupPaths = { proc: join(dir, "proc"), cgroup: join(dir, "cgroup") };
+  await mkdir(join(paths.proc, "self"), { recursive: true });
+  await writeFile(join(paths.proc, "self/cgroup"), "1:net_cls:/\n0::/run-1.scope\n");
+  for (const [pid, ppid, comm] of [
+    [process.pid, parent, "node (main)"],
+    [parent, 1, "sh"],
+  ] as const) {
+    await mkdir(join(paths.proc, String(pid)), { recursive: true });
+    await writeFile(
+      join(paths.proc, String(pid), "stat"),
+      `${String(pid)} (${comm}) S ${String(ppid)} 0 0\n`,
+    );
+  }
+  const scope = join(paths.cgroup, "run-1.scope");
+  await mkdir(scope, { recursive: true });
+  await writeFile(join(scope, "cgroup.controllers"), options.controllers ?? "cpu memory pids\n");
+  await writeFile(join(scope, "cgroup.subtree_control"), "");
+  await writeFile(
+    join(scope, "cgroup.procs"),
+    (options.members ?? [process.pid, parent]).join("\n"),
+  );
+  return { paths, scope };
+}
+
+void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux only" }, () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "dp-wasm-cgroup-"));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  void it("moves this process and its ancestors into a leaf and delegates controllers", async () => {
+    const { paths, scope } = await fakeSystem(dir, {});
+    const result = await CgroupDelegation.acquire(paths);
+    assert.ok(result.ok, result.ok ? "" : result.reason);
+    assert.equal(result.delegation.root, scope);
+    // The fake files keep only the last write: "+memory +pids", then "+cpu".
+    assert.equal(await readFile(join(scope, "cgroup.subtree_control"), "utf8"), "+cpu");
+    // The fake file keeps only the last pid written; both were moved.
+    assert.equal(await readFile(join(scope, "dp-wasm-coordinator/cgroup.procs"), "utf8"), "4242");
+
+    assert.equal(result.delegation.cpu, true);
+    assert.equal(await readFile(join(scope, "dp-wasm-coordinator/cpu.weight"), "utf8"), "400");
+
+    const sandbox = await result.delegation.create({
+      memoryBytes: 1 << 30,
+      pids: 100,
+      cpuWeight: 200,
+    });
+    assert.equal(await readFile(join(sandbox.path, "cpu.weight"), "utf8"), "200");
+    assert.equal(await readFile(join(sandbox.path, "memory.max"), "utf8"), String(1 << 30));
+    assert.equal(await readFile(join(sandbox.path, "memory.oom.group"), "utf8"), "1");
+    assert.equal(await readFile(join(sandbox.path, "pids.max"), "utf8"), "100");
+    await sandbox.add(1234);
+    assert.equal(await readFile(join(sandbox.path, "cgroup.procs"), "utf8"), "1234");
+  });
+
+  void it("refuses a cgroup shared with unrelated processes", async () => {
+    const { paths } = await fakeSystem(dir, { members: [process.pid, 4242, 777] });
+    const result = await CgroupDelegation.acquire(paths);
+    assert.ok(!result.ok);
+    assert.match(result.reason, /shared with other processes \(e\.g\. 777\)/);
+  });
+
+  void it("requires the memory and pids controllers", async () => {
+    const { paths } = await fakeSystem(dir, { controllers: "cpu memory\n" });
+    const result = await CgroupDelegation.acquire(paths);
+    assert.match(result.ok ? "" : result.reason, /pids controller/);
+  });
+
+  void it(
+    "requires write access",
+    { skip: process.getuid?.() === 0 && "root can write anyway" },
+    async () => {
+      const { paths, scope } = await fakeSystem(dir, {});
+      await chmod(join(scope, "cgroup.subtree_control"), 0o444);
+      const result = await CgroupDelegation.acquire(paths);
+      assert.match(result.ok ? "" : result.reason, /not writable/);
+    },
+  );
+
+  void it("reports a missing cgroup v2 hierarchy", async () => {
+    const paths: CgroupPaths = { proc: join(dir, "proc"), cgroup: join(dir, "cgroup") };
+    const result = await CgroupDelegation.acquire(paths);
+    assert.match(result.ok ? "" : result.reason, /no cgroup v2/);
+  });
+});
+
+void describe("confinement settings", () => {
+  void it("parses modes and users", () => {
+    assert.equal(parseConfineMode("cgroup"), "cgroup");
+    assert.equal(parseConfineMode("yes"), undefined);
+    assert.equal(parseSandboxUser("required"), "required");
+    assert.deepEqual(parseSandboxUser("1001"), { uid: 1001, gid: 1001 });
+    assert.deepEqual(parseSandboxUser("1001:100"), { uid: 1001, gid: 100 });
+    assert.equal(parseSandboxUser("bob"), undefined);
+  });
+});

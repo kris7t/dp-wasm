@@ -49,7 +49,7 @@ flowchart LR
 
 - **Coordinator:** runs trusted TypeScript. It owns the job queue, the scheduler, the pools, every deadline and the result schema. It routes grader requests to student VMs, and it is the only component that decides a test's status.
 - **Host processes (Node):** long-lived child processes, each running several VM _slots_.
-  - **Sandbox hosts** run student VMs. They are untrusted, run under the Node permission model, and can optionally be confined by a cgroup.
+  - **Sandbox hosts** run student VMs. They are untrusted, run under the Node permission model, are confined by a cgroup when one can be delegated, and run as an unprivileged user when the coordinator can switch users.
   - **Grader hosts** run grader VMs. They are separate from sandbox hosts, so a student who manages to crash a process can't take a grader down with it.
   - A host is recycled after a crash, after missing heartbeats, or after a configured number of VMs.
 - **Runtime adapters:** start a runtime in a worker, and implement compile, load and call. They also provide the in-language support libraries: the student-side stub and the grader library.
@@ -123,13 +123,25 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
 
 ### Resource limits
 
-| Resource                                    | Enforcement                                                                                                                                                      |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                         |
-| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`) |
-| Memory per host process                     | Slot count × (Wasm maximum + runtime overhead, about 250 MB for Popcorn); optionally cgroup `MemoryMax`                                                          |
-| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core); optionally cgroup `CPUQuota`                                                                     |
-| Output and payloads                         | Truncated or rejected by the host                                                                                                                                |
+| Resource                                    | Enforcement                                                                                                                                                                              |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                 |
+| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                         |
+| Memory per host process                     | cgroup `memory.max` = slots × Wasm maximum + (slots + warm VMs) × overhead (320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below)                                   |
+| Processes and threads                       | cgroup `pids.max` (when confined)                                                                                                                                                        |
+| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below) |
+| Output and payloads                         | Truncated or rejected by the host                                                                                                                                                        |
+
+### cgroup confinement
+
+The pool confines each sandbox host process in its own cgroup v2, written directly through the cgroup filesystem; there is no dependency on systemd or helper binaries.
+
+- **Availability:** `auto` (the default) uses cgroups when the coordinator's cgroup is writable, has the memory and pids controllers, and contains nothing but the coordinator and its ancestors (e.g. `npm`, a wrapper shell, a container's init). Elsewhere it runs unconfined: on Windows and macOS, in a desktop session's shared cgroup, or in a container with the usual read-only cgroup mount. `cgroup` makes confinement mandatory; `none` turns it off.
+- **Setup:** the coordinator and its ancestors move into a `dp-wasm-coordinator` leaf, because cgroup v2 forbids processes in a cgroup that delegates controllers. Each host process gets a `sandbox-*` child with its limits, and is moved there before it receives any work.
+- **Getting a delegated cgroup:** on systemd hosts, `systemd-run --user --scope -p Delegate=yes dp-grade …`. In containers, a writable cgroup mount (e.g. Podman, sysbox, or privileged Docker); plain Docker mounts it read-only, which leaves the container's own limits (`--memory`, `--pids-limit`) as the boundary.
+- **CPU:** a quota (`cpu.max`) is enforced per 100 ms period across all threads of a cgroup; once a period's budget is spent, every thread waits for the next period. Starting a VM takes about 200 ms of wall time but 800 ms of CPU (about four cores: the BEAM's threads and Emscripten's per-thread initialization), so with a 2-core quota the warm pool's boots exhausted each period's budget and froze the running tests' schedulers with them; grading got 2–3× slower and wall-clock deadlines unfair. Weights (`cpu.weight`) are work-conserving instead: no throttling while CPUs are idle, proportional shares under contention. `cpu.max.burst` (Linux 5.14+) would be the way to add a hard cap that tolerates boot bursts, if one is ever needed.
+- **Configuration:** `--confine` and `--sandbox-user`, or the `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER` environment variables (flags take precedence), so that a container image can make both mandatory (`cgroup`, `required`) and fail at startup when they can't be provided.
+- **Users:** when the coordinator runs as root (e.g. in a container), host processes run as `nobody` (configurable). They then can't write the cgroup files to escape their limits, nor signal or trace the coordinator. The installation must be readable by that user.
 
 Popcorn VMs take about 0.3 s to start. Each host keeps a **warm pool** of started, empty VMs, so leasing one costs only loading the artifact.
 
@@ -404,6 +416,6 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
 - Compiling grader scripts once per assignment instead of evaluating them for every job.
-- cgroup confinement of sandbox host processes (`MemoryMax`, `CPUQuota`); process memory is not limited yet beyond the per-VM Wasm caps.
+- A container image (multi-stage: cook the bundle with Elixir/OTP, build with Node, run on a minimal Node base).
 - Telling a student-caused VM crash apart from a host-process crash caused by someone else, so that the latter becomes a retryable `infrastructure_error`.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.
