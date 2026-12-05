@@ -23,7 +23,12 @@ npm run grade -- examples/fib examples/fib/submissions/good.exs -g hidden
 
 `dp-grade <assignment-dir> <submission-file-or-dir>...` grades each
 submission and writes the results as JSON (to stdout, or `-o <file>`), with a
-one-line summary per submission on stderr. Options: `-j <n>` grades `n`
+one-line summary per submission on stderr. A submission is a file, or a file
+with the submission's extension in a given directory; it is identified by its
+path as given, so that one directory per student works, and a file given
+twice is refused. With `--glob`, the arguments are glob patterns (quote
+them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
+there is no limit on the length of the command line. Options: `-j <n>` grades `n`
 submissions in parallel (default 2; each gets sandbox processes of its own), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.

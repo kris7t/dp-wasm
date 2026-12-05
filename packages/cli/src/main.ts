@@ -4,8 +4,8 @@
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
-import { open, readdir, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { open, writeFile } from "node:fs/promises";
+import { extname } from "node:path";
 import { parseArgs } from "node:util";
 
 import { compileGraders, maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
@@ -19,7 +19,12 @@ import {
 } from "@dp-wasm/node";
 import type { JobResult } from "@dp-wasm/protocol";
 
+import { submissionFiles } from "./submissions.ts";
+
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+
+Submissions are files, or the files with the submission's extension in
+directories; each is identified in the results by its path as given.
 
 Options:
   -o, --out <file>        Write results as JSON to <file> (default: stdout)
@@ -27,6 +32,10 @@ Options:
   -g, --grader <name>     Run this grader; repeat or separate names with commas.
                           Only the tests of the selected graders are scored.
                           Default: all graders of the assignment, in order
+      --glob              Treat submission arguments as glob patterns (quote
+                          them), e.g. 'submissions/*/fib.ex', expanded by
+                          dp-grade rather than the shell: no limit on the
+                          length of the command line
       --confine <mode>    Confine sandbox processes in cgroups: auto (when a
                           delegated cgroup v2 subtree is available), cgroup
                           (required), none. Default: $DP_WASM_CONFINE, or auto
@@ -48,6 +57,7 @@ async function main(): Promise<number> {
       out: { type: "string", short: "o" },
       concurrency: { type: "string", short: "j", default: "2" },
       grader: { type: "string", short: "g", multiple: true },
+      glob: { type: "boolean", default: false },
       confine: { type: "string" },
       "sandbox-user": { type: "string" },
       debug: { type: "boolean", default: false },
@@ -71,7 +81,13 @@ async function main(): Promise<number> {
     selected === undefined ? {} : { graders: selected },
   );
   const extension = extname(assignment.manifest.submission.fileName);
-  const files = await submissionFiles(inputs, extension);
+  let files: string[];
+  try {
+    files = await submissionFiles({ inputs, extension, glob: values.glob });
+  } catch (error) {
+    process.stderr.write(`dp-grade: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  }
   if (files.length === 0) {
     process.stderr.write(`dp-grade: no ${extension} submissions found\n`);
     return 2;
@@ -125,15 +141,18 @@ async function main(): Promise<number> {
   );
 
   const results: JobResult[] = new Array<JobResult>(files.length);
+  // Summary lines align on the longest path.
+  const width = Math.max(...files.map((file) => file.length));
   let next = 0;
   const worker = async () => {
     for (let i = next++; i < files.length; i = next++) {
       const file = files[i] ?? "";
       const source = await readSubmission(file, assignment.manifest.submission.maxBytes);
-      const spec = { ...jobSpec(assignment, basename(file), source), graders };
+      // Identified by its path as given: names alone may repeat across directories.
+      const spec = { ...jobSpec(assignment, file, source), graders };
       const result = await runJob(pool, spec);
       results[i] = result;
-      process.stderr.write(`${summary(result)}\n`);
+      process.stderr.write(`${summary(result, width)}\n`);
     }
   };
   try {
@@ -185,26 +204,7 @@ async function readSubmission(file: string, maxBytes: number): Promise<string> {
   }
 }
 
-/** Files given directly, plus files with the submission's extension in given directories. */
-async function submissionFiles(inputs: string[], extension: string): Promise<string[]> {
-  const files: string[] = [];
-  for (const input of inputs) {
-    if ((await stat(input)).isDirectory()) {
-      const entries = await readdir(input, { withFileTypes: true });
-      files.push(
-        ...entries
-          .filter((e) => e.isFile() && extname(e.name) === extension)
-          .map((e) => join(input, e.name))
-          .sort(),
-      );
-    } else {
-      files.push(input);
-    }
-  }
-  return files;
-}
-
-function summary(result: JobResult): string {
+function summary(result: JobResult, width: number): string {
   const score = `${String(result.score)}/${String(result.maxScore)}`;
   const seconds = (result.durationMs / 1000).toFixed(1);
   const failed = result.tests.filter((t) => t.status !== "passed").length;
@@ -213,7 +213,7 @@ function summary(result: JobResult): string {
       ? `${String(result.tests.length - failed)}/${String(result.tests.length)} tests passed`
       : (result.error ?? result.compile.diagnostics[0] ?? "").split("\n")[0];
   const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
-  return `${result.submission.padEnd(24)} ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}${retried}`;
+  return `${result.submission.padEnd(width)}  ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}${retried}`;
 }
 
 process.exitCode = await main().catch((error: unknown) => {

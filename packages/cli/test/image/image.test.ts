@@ -75,8 +75,9 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
         .parse(JSON.parse(run.stdout))
         .map((result) => [result.submission, result]),
     );
+    // Identified by their paths as found in the directory given.
     const result = (name: string) => {
-      const found = results.get(name);
+      const found = results.get(`fib/submissions/${name}`);
       assert.ok(found, `no result for ${name}`);
       return found;
     };
