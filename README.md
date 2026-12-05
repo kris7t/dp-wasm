@@ -49,7 +49,8 @@ docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
 
 The image requires cgroup confinement and runs sandbox processes as `nobody`.
 `--cap-add SYS_ADMIN` lets its entrypoint make the container's cgroup
-namespace writable; it drops the capability before starting the grader.
+namespace writable; before starting the grader, it drops that and every other
+capability except `SETUID`, `SETGID` and `KILL`.
 `--security-opt apparmor=unconfined` is needed where AppArmor denies the mount
 (e.g. Ubuntu); the entrypoint switches back to the runtime's default profile
 (`docker-default`, or Podman's `containers-default-*`) before starting the

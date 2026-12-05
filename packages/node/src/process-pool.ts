@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
@@ -95,6 +95,8 @@ const LEASE_ATTEMPTS = 2;
 const MiB = 1024 * 1024;
 const BASE_MEMORY = 128 * MiB;
 const NOBODY = { uid: 65534, gid: 65534 };
+const CAP_SETGID = 6n;
+const CAP_SETUID = 7n;
 
 /**
  * Runs VMs in long-lived child processes under Node's permission model:
@@ -293,18 +295,35 @@ export class ProcessPool implements VmProvider {
 }
 
 function resolveUser(user: SandboxUser): { uid: number; gid: number } | null {
-  const root = process.getuid?.() === 0;
   switch (user) {
     case "none":
       return null;
     case "auto":
-      return root ? NOBODY : null;
+      return canSwitchUser() ? NOBODY : null;
     case "required":
-      if (!root) throw new Error("switching the sandbox user requires running as root");
+      if (!canSwitchUser()) {
+        throw new Error(
+          "switching the sandbox user requires running as root with CAP_SETUID and CAP_SETGID",
+        );
+      }
       return NOBODY;
     default:
       return user;
   }
+}
+
+/**
+ * Whether this process may start processes as another user: it must be root
+ * with `CAP_SETUID` and `CAP_SETGID`, which a container may have dropped.
+ */
+function canSwitchUser(): boolean {
+  if (process.getuid?.() !== 0) return false;
+  if (process.platform !== "linux") return true;
+  const status = readFileSync("/proc/self/status", "utf8");
+  const effective = /^CapEff:\s*([0-9a-f]+)$/m.exec(status)?.[1];
+  if (effective === undefined) return true;
+  const capabilities = BigInt(`0x${effective}`);
+  return [CAP_SETGID, CAP_SETUID].every((bit) => ((capabilities >> bit) & 1n) === 1n);
 }
 
 class HostProcess {

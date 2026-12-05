@@ -2,9 +2,11 @@
 //!
 //! Docker mounts a container's (private) cgroup namespace read-only. With
 //! `CAP_SYS_ADMIN`, this remounts it read-write so that the grader can confine
-//! its sandbox processes in child cgroups. It then drops `CAP_SYS_ADMIN` from
-//! all capability sets before executing the program, so nothing that handles
-//! assignments or submissions ever holds it.
+//! its sandbox processes in child cgroups. Before executing the program, it
+//! drops every capability the grader doesn't need (it keeps `CAP_SETUID`,
+//! `CAP_SETGID` and `CAP_KILL`, if present) from all capability sets, so
+//! nothing that handles assignments or submissions holds `CAP_SYS_ADMIN`, nor
+//! the rest of a container runtime's default set.
 //!
 //! The default AppArmor profiles of container runtimes deny mounts, so the
 //! container has to start unconfined (`--security-opt apparmor=unconfined`)
@@ -16,8 +18,8 @@
 //! read-write (e.g. a Kubernetes pod configured for it), if `DP_WASM_CONFINE`
 //! is `none`, or if the container lacks `CAP_SYS_ADMIN` (then it runs without
 //! privileges, and the grader decides whether it can do without cgroups). The
-//! runtime's AppArmor setting is then left alone, and only `CAP_SYS_ADMIN` is
-//! dropped, if the container has it at all.
+//! runtime's AppArmor setting is then left alone; capabilities are reduced
+//! all the same.
 
 mod apparmor;
 mod capabilities;
@@ -87,8 +89,11 @@ fn main() -> ExitCode {
         }
     }
 
-    if let Err(error) = capabilities::drop_sys_admin() {
-        eprintln!("dp-wasm-init: dropping CAP_SYS_ADMIN: {error}");
+    if let Err(error) = capabilities::reduce_to_grader_needs() {
+        eprintln!(
+            "dp-wasm-init: dropping capabilities: {error} (dropping them from the bounding set \
+             needs CAP_SETPCAP)"
+        );
         return ExitCode::FAILURE;
     }
     let error = Command::new(&program).args(args).exec();
