@@ -1,45 +1,60 @@
 defmodule Sandbox.Term do
   @moduledoc false
-  # Encoding of call arguments and decoding of results from the student VM.
+  # Grader-VM side of the value contract (see DpPopcorn.Transfer).
 
-  alias Sandbox.Opaque
+  alias Sandbox.{Handle, UnknownAtom}
 
   @doc """
-  Decodes ETF from the student VM. `[:safe]` refuses atoms this VM has never
-  seen (the grader's own atoms exist once its script is parsed). Pids,
-  references, ports and funs become `Sandbox.Opaque` handles; handles forged
-  by the student VM are rejected.
+  Decodes a reply from the student VM. `[:safe]` refuses atoms unknown to
+  this VM; genuine atoms arrive wrapped and are restored here, unknown ones
+  as `Sandbox.UnknownAtom`. Raw pids, references, ports or funs can only come
+  from a forged stub and are rejected.
   """
-  @spec decode(binary()) :: {:ok, term()} | :error
-  def decode(etf) do
-    {:ok, etf |> :erlang.binary_to_term([:safe]) |> wrap()}
+  @spec decode(binary(), String.t()) :: {:ok, term()} | :error
+  def decode(etf, test) do
+    {:ok, etf |> :erlang.binary_to_term([:safe]) |> restore(test)}
   rescue
     ArgumentError -> :error
   catch
     :forged -> :error
   end
 
-  @doc "Encodes call arguments, turning `Sandbox.Opaque` handles back into their values."
-  @spec encode(term()) :: binary()
-  def encode(term), do: term |> unwrap() |> :erlang.term_to_binary()
+  defp restore({:"$a", name}, _test) when is_binary(name) do
+    String.to_existing_atom(name)
+  rescue
+    ArgumentError -> %UnknownAtom{name: name}
+  end
 
-  defp wrap(t) when is_pid(t) or is_reference(t) or is_port(t) or is_function(t),
-    do: %Opaque{etf: :erlang.term_to_binary(t)}
+  defp restore({:"$h", id}, test) when is_integer(id), do: %Handle{test: test, id: id}
+  defp restore([h | t], test), do: [restore(h, test) | restore(t, test)]
 
-  defp wrap(%{__struct__: Opaque}), do: throw(:forged)
-  defp wrap([h | t]), do: [wrap(h) | wrap(t)]
-  defp wrap(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.map(&wrap/1) |> List.to_tuple()
-  defp wrap(t) when is_map(t), do: Map.new(t, fn {k, v} -> {wrap(k), wrap(v)} end)
-  defp wrap(t), do: t
+  defp restore(t, test) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.map(&restore(&1, test)) |> List.to_tuple()
 
-  defp unwrap(%Opaque{etf: etf}), do: :erlang.binary_to_term(etf, [:safe])
-  defp unwrap([h | t]), do: [unwrap(h) | unwrap(t)]
+  defp restore(t, test) when is_map(t),
+    do: Map.new(t, fn {k, v} -> {restore(k, test), restore(v, test)} end)
 
-  defp unwrap(t) when is_tuple(t),
-    do: t |> Tuple.to_list() |> Enum.map(&unwrap/1) |> List.to_tuple()
+  defp restore(t, _test) when is_pid(t) or is_reference(t) or is_port(t) or is_function(t),
+    do: throw(:forged)
 
-  defp unwrap(t) when is_map(t) and not is_struct(t),
-    do: Map.new(t, fn {k, v} -> {unwrap(k), unwrap(v)} end)
+  defp restore(t, _test), do: t
 
-  defp unwrap(t), do: t
+  @doc "Checks that the handles in call arguments belong to `test`."
+  @spec check_handles!(term(), String.t()) :: :ok
+  def check_handles!(%Handle{test: test}, test), do: :ok
+
+  def check_handles!(%Handle{} = handle, _test),
+    do: raise(ArgumentError, "#{inspect(handle)} belongs to another test")
+
+  def check_handles!([h | t], test) do
+    check_handles!(h, test)
+    check_handles!(t, test)
+  end
+
+  def check_handles!(t, test) when is_tuple(t), do: check_handles!(Tuple.to_list(t), test)
+
+  def check_handles!(t, test) when is_map(t),
+    do: check_handles!(Map.to_list(t), test)
+
+  def check_handles!(_t, _test), do: :ok
 end

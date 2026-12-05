@@ -1,13 +1,14 @@
 defmodule DpPopcorn.Student do
   @moduledoc """
   Student-VM side: compiles the submission once (in its own VM), loads the
-  compiled modules into each test's fresh VM, and executes calls.
+  compiled modules into each test's fresh VM and starts the test's session,
+  and passes calls to the session.
 
-  Requests and replies are ETF; module and function names in the compile
-  info are strings, so graders can decode it without creating atoms.
+  Requests and replies are ETF; replies use `DpPopcorn.Transfer`'s encoding,
+  so graders can decode them without creating atoms.
   """
 
-  alias DpPopcorn.Isolate
+  alias DpPopcorn.{Isolate, Session, Transfer}
 
   def compile(source, file) do
     {result, _output} =
@@ -26,7 +27,10 @@ defmodule DpPopcorn.Student do
         %{
           ok: true,
           artifact: encode(for {mod, bin} <- modules, do: {mod, bin}),
-          info: encode(%{modules: Enum.map(modules, fn {mod, _} -> describe(mod) end)}),
+          info:
+            encode(
+              Transfer.encode(%{modules: Enum.map(modules, fn {mod, _} -> describe(mod) end)})
+            ),
           diagnostics: Enum.map(diagnostics, &format_diagnostic/1)
         }
 
@@ -39,6 +43,7 @@ defmodule DpPopcorn.Student do
     end
   end
 
+  @doc "Loads the compiled modules; returns the test's session."
   def load(artifact) do
     {result, _output} =
       Isolate.run(fn ->
@@ -48,14 +53,22 @@ defmodule DpPopcorn.Student do
       end)
 
     case result do
-      {:ok, _} -> %{ok: true}
-      {:error, reason} -> %{ok: false, error: inspect(reason)}
+      {:ok, _} -> {:ok, Session.start()}
+      {:error, reason} -> {:error, inspect(reason)}
     end
   end
 
-  def call(payload) do
-    {mod, fun, args} = decode(payload)
-    {result, output} = Isolate.run(fn -> apply(mod, fun, args) end)
+  @doc "Runs a call, next or fetch request in the session."
+  def call(session, payload) do
+    {result, output} =
+      cond do
+        is_nil(session) or not Process.alive?(session) ->
+          {{:error, Transfer.encode(:session_lost)}, ""}
+
+        true ->
+          Session.request(session, decode(payload))
+      end
+
     %{payload: encode(result), output: output}
   end
 

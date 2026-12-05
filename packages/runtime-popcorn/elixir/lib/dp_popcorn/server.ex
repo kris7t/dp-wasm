@@ -5,11 +5,12 @@ defmodule DpPopcorn.Server do
   base64 because the bridge has no byte type in Popcorn 1.0.2.
 
     * `["compile", source, file]` (student VM)
-    * `["load", artifact]` (student VM)
-    * `["call", payload]` (student VM)
+    * `["load", artifact]` (student VM): also starts the test's session
+    * `["call", payload]` (student VM): a call, next or fetch request
     * `["grade", source, file, info | nil]` (grader VM)
 
-  Work runs in separate processes so that the server can always reply. None
+  Compiling and grading run in separate processes so that the server can
+  always reply. Calls are handled one at a time, in the session process. None
   of this is trusted by the host: student code can redefine this module.
   """
   use GenServer
@@ -19,17 +20,21 @@ defmodule DpPopcorn.Server do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: :dp_runner)
 
   @impl true
-  def init(nil), do: {:ok, nil}
+  def init(nil), do: {:ok, %{session: nil}}
 
   @impl true
   def handle_call(["compile", source, file], from, state),
     do: async(from, fn -> Student.compile(source, file) end, state)
 
-  def handle_call(["load", artifact], from, state),
-    do: async(from, fn -> Student.load(artifact) end, state)
+  def handle_call(["load", artifact], _from, state) do
+    case Student.load(artifact) do
+      {:ok, session} -> {:reply, %{ok: true}, %{state | session: session}}
+      {:error, error} -> {:reply, %{ok: false, error: error}, state}
+    end
+  end
 
-  def handle_call(["call", payload], from, state),
-    do: async(from, fn -> Student.call(payload) end, state)
+  def handle_call(["call", payload], _from, state),
+    do: {:reply, Student.call(state.session, payload), state}
 
   def handle_call(["grade", source, file, info], from, state),
     do: async(from, fn -> grade(source, file, info) end, state)

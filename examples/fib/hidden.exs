@@ -34,3 +34,19 @@ Sandbox.test("counter keeps state across calls", [max_score: 2], fn t ->
     _ -> {:fail, "got #{inspect(results)}"}
   end
 end)
+
+# Kept state: the stacks never leave the student VM; only popped values do.
+Sandbox.test("stack", [max_score: 2], fn t ->
+  {:ok, s, _} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
+  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
+  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
+  assert {:ok, {2, s}, _} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+  assert {:ok, {1, _}, _} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+end)
+
+Sandbox.test("naturals", fn t ->
+  assert {:ok, [0, 1, 2], _} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 3})
+  {:ok, cursor, _} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
+  assert {:ok, [0, 1], _} = Sandbox.next(t, cursor, 2)
+  assert {:ok, [2], _} = Sandbox.next(t, cursor)
+end)

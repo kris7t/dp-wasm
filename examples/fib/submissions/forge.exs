@@ -5,7 +5,7 @@ defmodule Solution do
 end
 
 defmodule DpPopcorn.Student do
-  def call(_payload) do
+  def call(_session, _payload) do
     Process.sleep(5_000)
     %{payload: Base.encode64(:erlang.term_to_binary({:ok, 55})), output: ""}
   end

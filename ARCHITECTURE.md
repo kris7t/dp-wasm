@@ -86,7 +86,7 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
 | `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                               |
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
-- **Call `output` is captured by the stub**, per call: in Elixir, the call's process and every process it spawns write to a `StringIO`. It is as untrusted as the payload, and the host truncates it.
+- **Call `output` is captured by the stub**: what the test's session printed since the previous call, including output of processes the submission started (in Elixir, through a capped I/O server as their group leader). It is as untrusted as the payload, and the host truncates it.
 - **Everything else the VM writes is captured by the host** and reported as the test's `output`, e.g. crash reports or output from processes started outside a call. If it exceeds the output limit, the host kills the VM (`output_limit`).
 - **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
 - **Per-call timeouts** can't be enforced without killing the VM, because the stub is untrusted. A per-call timeout therefore ends the test the same way the test deadline does.
@@ -100,7 +100,7 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
   - `prolog-text` for swipl: `write_canonical/1` output, read back with `read_term/3`;
   - later `json`, with a mapping defined per runtime, for JS/TS graders.
 - **A codec is chosen per assignment.** The student-side stub decodes requests and encodes results in that codec.
-- **The grader decodes student data defensively.** For BEAM this means `binary_to_term(bin, [:safe])` and rejecting pids, ports, references and funs, which would refer to the grader's own VM. For Prolog it means size limits and no cyclic terms.
+- **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`; raw pids, ports, references and funs (which would refer to the grader's own VM) can only come from a forged stub and are rejected. For Prolog it means size limits and no cyclic terms.
 
 ## Security model
 
@@ -230,9 +230,40 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 - **Tests use `node:test`.**
 - **TypeScript 7** (the native compiler) can replace `tsc` for builds once typescript-eslint supports it.
 
-## Elixir graders
+## Student-side contract
 
-Grader scripts are evaluated in a grader VM with the `Sandbox` module (see [examples/fib](examples/fib)):
+Every runtime's student-side stub implements the same contract, whatever the language. The host protocol doesn't see any of it: it lives in the call payloads, encoded in the assignment's codec.
+
+| Concept          | Meaning                                                                                                                                                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Session**      | Created when the submission is loaded into a test's fresh VM. All calls of the test run in the same execution context (in Elixir, one process), so state kept between calls is never copied.                                                                       |
+| **Handle**       | An index into the session's table of kept values. Handles may appear anywhere in later call arguments, where the stub substitutes the kept values. They are valid only within their test. Forged handles are harmless: they only index the student VM's own table. |
+| **Shape**        | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                      |
+| **Results mode** | `one` (default): the call's result. `all(limit)`: up to `limit` results of an enumeration (Prolog solutions, an Elixir enumerable). `lazy`: a handle to a cursor, from which `next(handle, count)` pulls results.                                                  |
+| **Fetch**        | `fetch(handle, shape)` transfers (part of) a kept value later, without running student code.                                                                                                                                                                       |
+
+Shapes have the same grammar in every language; only the syntax differs:
+
+| Shape      | Applies to                    | Elixir syntax                             | Prolog syntax                                     |
+| ---------- | ----------------------------- | ----------------------------------------- | ------------------------------------------------- |
+| value      | anything: transferred as data | `:value`                                  | `value`                                           |
+| handle     | anything: kept in the session | `:handle`                                 | `handle`                                          |
+| ignore     | anything: dropped             | `:ignore`                                 | `ignore`                                          |
+| positional | tuples, compound terms        | `{:value, :handle}`                       | `f(value, handle)` (functor and arity must match) |
+| keyed      | maps, structs, objects        | `%{count: :value}` (only the listed keys) | —                                                 |
+| elements   | each element of a list        | `[:handle]`                               | `[handle]`                                        |
+
+A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is reported as `shape_mismatch`, with a preview of the value.
+
+**Transferring values.** `value` parts are encoded so that the grader can always decode them safely:
+
+- Names the grader may not know (Elixir atoms, Prolog atoms in a VM with atom limits) are sent as text. The grader library turns them back into names only if they already exist on its side; otherwise they arrive as an "unknown name" value (`%Sandbox.UnknownAtom{}`). That is enough, because a grader can only expect names it mentions itself.
+- Values that only mean something inside the student VM, such as processes, references, ports and closures, automatically become handles.
+- In Prolog, unbound variables arrive as fresh variables, with sharing preserved as in `copy_term/2`. A `handle` keeps the original term in the session, including attributes such as CLP(FD) constraints.
+
+## Grader libraries
+
+### Elixir (`Sandbox`)
 
 ```elixir
 import ExUnit.Assertions
@@ -241,19 +272,54 @@ Sandbox.test("fib(10) == 55", fn t ->
   assert {:ok, 55, _output} = Sandbox.call(t, Solution, :fib, [10])
 end)
 
-# Options: max_score (default 1), timeout (ms, can only lower the assignment's).
-Sandbox.test("counter keeps state", [max_score: 2, timeout: 500], fn t ->
-  {:ok, pid, _} = Sandbox.call(t, Solution, :counter, [])
-  results = for _ <- 1..3, do: Sandbox.call(t, Solution, :increment, [pid])
-  if Enum.map(results, &elem(&1, 1)) == [1, 2, 3], do: :pass, else: {:score, 1, "partial"}
+# Options: max_score (default 1), timeout (ms; can only lower the assignment's).
+Sandbox.test("stack keeps its state", [max_score: 2, timeout: 500], fn t ->
+  {:ok, s, _} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
+  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
+  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
+  # A {result, state} pair: inspect the result, keep the state.
+  assert {:ok, {2, _s}, _} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+end)
+
+Sandbox.test("naturals is a lazy stream", fn t ->
+  {:ok, cursor, _} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
+  assert {:ok, [0, 1, 2], _} = Sandbox.next(t, cursor, 3)
+  assert {:ok, [0, 1], _} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 2})
 end)
 ```
 
-- **Results of `Sandbox.call/4`:** `{:ok, value, output}` or `{:error, reason, output}`. The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `:timeout`, `:crashed`, `:output_limit`, `:protocol_error` or `:unsafe_term`.
+- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value, output}` or `{:error, reason, output}`.
+  - Options: `return:` (a shape, default `:value`) and `results:` (`:one`, `{:all, limit}` or `:lazy`).
+  - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
+- **`Sandbox.next(test, cursor, count, opts)`** pulls up to `count` results from a lazy cursor (fewer once it is exhausted). **`Sandbox.fetch(test, handle, shape)`** transfers a kept value.
+- **`output`** is what the session printed since the previous call, including output of processes the submission started.
 - **Scoring:** the test function scores zero if it returns `:fail`, `false` or `{:fail, feedback}`, or raises (the message becomes the feedback). It returns `{:score, n}` or `{:score, n, feedback}` for partial credit. Any other result, such as the value of a successful `assert`, is the full score.
-- **Safe decoding:** values are decoded with `[:safe]`, so atoms the grader never mentions arrive as `:unsafe_term`.
-- **Opaque handles:** pids, references, ports and funs from the student VM arrive as `Sandbox.Opaque` handles, which can be passed back into later calls of the same test. They can't be used in the grader VM, and handles forged by student code are rejected.
 - **Checking the contract:** `Sandbox.compile_info/0` and `Sandbox.exported?/3` describe what the submission defines.
+
+### Prolog (`library(grader)`, planned)
+
+SWI-Prolog already has a `library(sandbox)`, hence the different name. A call is a goal, plus a **template** in the style of `findall/3`. Every `Var@Shape` subterm of the template is replaced by `Var`'s binding, transferred according to `Shape`. The result is unified with the template in the grader. `@` is a standard operator (`op(200, xfx, @)`) that binds tighter than `-` and `/`, so difference lists and pairs keep their usual syntax.
+
+```prolog
+:- use_module(library(grader)).
+
+:- test_case("fib(10)", [], T),
+   student_call(T, fib(10, X), X@value, Outcome),
+   (  Outcome == true, X == 55 -> test_pass(T) ; test_fail(T, "expected fib(10, 55)") ).
+
+:- test_case("solver keeps its state", [max_score(2), timeout(500)], T),
+   student_call(T, new_solver(p1, S0), S0@handle, true),
+   student_call(T, step(S0, R, S1), R@value-S1@handle, true),
+   student_call(T, solutions(S1, N), N@value, true),
+   (  R == progress, N =:= 3 -> test_pass(T) ; test_score(T, 1, "wrong count") ).
+
+:- test_case("all paths", [], T),
+   student_call(T, path(a, z, P), P@value, [results(all(100))], Ps),
+   (  msort(Ps, [[a, b, z], [a, c, z]]) -> test_pass(T) ; test_fail(T, "wrong paths") ).
+```
+
+- **`Outcome`** is `true`, `false` (the goal failed), `error(E)` (the exception term, transferred as data), or one of `timeout`, `crashed`, `output_limit`, `shape_mismatch(Preview)`.
+- **`results(all(Limit))`** binds the list of instantiated templates, as `findall/3` does. **`results(lazy)`** binds a cursor handle for `student_next/4`. It is backed by a SWI-Prolog engine kept in the session.
 
 ## Proof-of-concept findings
 
@@ -311,9 +377,8 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 ### Pitfalls
 
 - **`binary_to_term(bin, [:safe])` only accepts atoms that already exist in the decoding VM.**
-  - Decode student data lazily, after the grader script has been parsed.
-  - Send module and function names from the student VM as strings.
-- **A pid from the student VM decodes as a local pid in the grader VM**, and a fun would call grader-side code. Reject pids, ports, references and funs.
+  - Student code is free to create atoms, so the student-side contract sends every atom as text and the grader restores only known ones (unknown ones become `Sandbox.UnknownAtom`).
+- **A pid from the student VM decodes as a local pid in the grader VM**, and a fun would call grader-side code. Such values stay in the student VM as handles instead.
 - **Funs from the grader can be passed to the student,** because `erl_eval` closures are data plus `:erl_eval`, which exists in both VMs.
 - **After any failed or timed-out call, discard the VM straight away.**
   - Otherwise the next request can reach a dying process.

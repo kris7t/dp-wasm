@@ -18,6 +18,12 @@ defmodule Solution do
     end
   end
 
+  def new_stack, do: []
+  def push(stack, x), do: [x | stack]
+  def pop([x | stack]), do: {x, stack}
+
+  def naturals, do: Stream.iterate(0, &(&1 + 1))
+
   defp loop(n) do
     receive do
       {:inc, from} ->

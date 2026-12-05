@@ -2,33 +2,36 @@ defmodule Sandbox do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
   separate student VMs, one per test case, and is reached only through
-  `call/4`.
+  `call/5`, `next/4` and `fetch/3`.
 
       Sandbox.test "fib(10)", fn t ->
-        case Sandbox.call(t, Solution, :fib, [10]) do
-          {:ok, 55, _output} -> :pass
-          other -> {:fail, "expected 55, got: \#{inspect(other)}"}
-        end
+        assert {:ok, 55, _output} = Sandbox.call(t, Solution, :fib, [10])
       end
 
-  Every value coming back from the student VM is untrusted data. Values are
-  decoded with `:erlang.binary_to_term/2` in `[:safe]` mode, so atoms the
-  grader never mentions cannot be received (`:unsafe_term`). Pids, ports,
-  references and funs arrive as `Sandbox.Opaque` handles, which can be passed
-  back to the student VM in later calls of the same test.
+  All calls of a test run in one session in the test's student VM. A call's
+  result is transferred according to its shape (`Sandbox.Shape`): `:value`
+  parts are sent to the grader, `:handle` parts stay in the student VM and
+  arrive as `Sandbox.Handle`s that later calls can take as arguments. Pids,
+  references, ports and funs always stay in the student VM as handles.
+
+  Transferred values are untrusted data. Atoms the grader VM doesn't know
+  arrive as `Sandbox.UnknownAtom`s.
   """
 
-  alias Sandbox.{Term, Test}
+  alias Sandbox.{Handle, Shape, Term, Test}
 
   @type reason ::
           {:raise, exception :: String.t(), message :: String.t()}
           | {:throw, String.t()}
           | {:exit, String.t()}
+          | {:shape_mismatch, preview :: String.t()}
+          | {:invalid_handle, pos_integer()}
+          | {:not_a_cursor, pos_integer()}
+          | :session_lost
           | :timeout
           | :crashed
           | :output_limit
           | :protocol_error
-          | :unsafe_term
 
   @type result :: {:ok, term(), output :: String.t()} | {:error, reason(), output :: String.t()}
 
@@ -87,21 +90,64 @@ defmodule Sandbox do
   @doc """
   Calls `mod.fun(args...)` in the test's student VM.
 
-  Arguments are sent as Erlang terms. Besides plain data, they may contain
-  `Sandbox.Opaque` handles received earlier in the same test, and funs
-  defined in the grader script (closures over `:erl_eval`, which exists in
-  both VMs).
+  Arguments are sent as Erlang terms. Besides data, they may contain
+  `Sandbox.Handle`s of the same test, and funs defined in the grader script
+  (closures over `:erl_eval`, which exists in both VMs).
 
-  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`, the
-  student VM is gone and every later call in the same test fails the same way.
+  ## Options
+
+    * `:return` - the shape of the result (`Sandbox.Shape`); defaults to `:value`.
+    * `:results` - `:one` (default); `{:all, limit}` to take up to `limit`
+      elements of an enumerable result, each shaped by `:return`; or `:lazy`
+      for a handle to a cursor over an enumerable result (see `next/4`).
+
+  `output` is what the session printed since the previous call. After
+  `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` the student VM
+  is gone, and every later call in the same test fails the same way.
   """
-  @spec call(Test.t(), module(), atom(), list()) :: result()
-  def call(%Test{id: id}, mod, fun, args) when is_atom(mod) and is_atom(fun) and is_list(args) do
-    payload = {mod, fun, args} |> Term.encode() |> Base.encode64()
+  @spec call(Test.t(), module(), atom(), list(), keyword()) :: result()
+  def call(%Test{} = test, mod, fun, args, opts \\ [])
+      when is_atom(mod) and is_atom(fun) and is_list(args) do
+    shape = Shape.validate!(Keyword.get(opts, :return, :value))
+    results = validate_results!(Keyword.get(opts, :results, :one))
+    Term.check_handles!(args, test.id)
+    request(test, {:call, mod, fun, args, shape, results})
+  end
+
+  @doc """
+  Pulls up to `count` elements from a cursor returned by a `results: :lazy`
+  call; fewer once the enumeration is exhausted. The `:return` option shapes
+  each element.
+  """
+  @spec next(Test.t(), Handle.t(), pos_integer(), keyword()) :: result()
+  def next(%Test{} = test, %Handle{} = cursor, count \\ 1, opts \\ [])
+      when is_integer(count) and count > 0 do
+    shape = Shape.validate!(Keyword.get(opts, :return, :value))
+    Term.check_handles!(cursor, test.id)
+    request(test, {:next, cursor.id, count, shape})
+  end
+
+  @doc "Transfers (part of) a kept value, without running student code."
+  @spec fetch(Test.t(), Handle.t(), Shape.t()) :: result()
+  def fetch(%Test{} = test, %Handle{} = handle, shape \\ :value) do
+    Term.check_handles!(handle, test.id)
+    request(test, {:fetch, handle.id, Shape.validate!(shape)})
+  end
+
+  defp validate_results!(:one), do: :one
+  defp validate_results!(:lazy), do: :lazy
+
+  defp validate_results!({:all, limit}) when is_integer(limit) and limit >= 0,
+    do: {:all, limit}
+
+  defp validate_results!(other), do: raise(ArgumentError, "invalid results: #{inspect(other)}")
+
+  defp request(%Test{id: id}, request) do
+    payload = request |> :erlang.term_to_binary() |> Base.encode64()
 
     case host_request(%{type: "call", test_id: id, payload: payload}) do
       %{"outcome" => "ok", "payload" => payload, "output" => output} ->
-        decode_result(payload, output)
+        decode_result(payload, output, id)
 
       %{"outcome" => "timeout"} ->
         {:error, :timeout, ""}
@@ -120,16 +166,16 @@ defmodule Sandbox do
     end
   end
 
-  defp decode_result(payload, output) do
+  defp decode_result(payload, output, test) do
     with {:ok, etf} <- Base.decode64(payload),
-         {:ok, result} <- Term.decode(etf) do
+         {:ok, result} <- Term.decode(etf, test) do
       case result do
         {:ok, value} -> {:ok, value, output}
         {:error, reason} -> {:error, reason, output}
         _ -> {:error, :protocol_error, output}
       end
     else
-      :error -> {:error, :unsafe_term, output}
+      :error -> {:error, :protocol_error, output}
     end
   end
 
@@ -156,7 +202,7 @@ defmodule Sandbox do
       {:raw, base64} ->
         info =
           with {:ok, etf} <- Base.decode64(base64),
-               {:ok, %{modules: modules} = info} when is_list(modules) <- Term.decode(etf) do
+               {:ok, %{modules: modules} = info} when is_list(modules) <- Term.decode(etf, nil) do
             info
           else
             _ -> %{modules: []}

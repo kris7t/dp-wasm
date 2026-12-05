@@ -49,7 +49,7 @@ void describe(
       const result = results.get("good");
       assert.equal(result?.status, "graded");
       assert.equal(result.score, result.maxScore);
-      assert.equal(result.maxScore, 12);
+      assert.equal(result.maxScore, 15);
     });
 
     void it("reports compile errors without running graders", () => {
@@ -65,9 +65,12 @@ void describe(
     });
 
     void it("contains malicious submissions", () => {
-      // A pid becomes an opaque handle, an unknown atom an :unsafe_term.
+      // A pid stays in the student VM as a handle; an unknown atom arrives as UnknownAtom.
       assert.equal(test("evil", "fib(10) == 55").status, "failed");
-      assert.match(test("evil", "fib(1)").feedback ?? "", /unsafe_term/);
+      assert.match(
+        test("evil", "fib(1)").feedback ?? "",
+        /UnknownAtom<:an_atom_the_grader_has_never_seen>/,
+      );
       // System.halt and memory exhaustion end the VM, not the host process.
       assert.equal(test("evil", "fib(-1) raises ArgumentError").status, "crashed");
       assert.match(test("evil", "fib(20)").detail ?? "", /eheap_alloc/);
