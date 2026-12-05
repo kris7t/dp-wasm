@@ -79,8 +79,8 @@ defmodule Sandbox do
       and the like) gets the full score if it completes.
     * Otherwise, the body returns `:pass` for the full score, `{:score, score}`
       or `{:score, score, feedback}` for partial credit, and `:fail` or
-      `{:fail, feedback}` for none. Any other value, `true` and `false`
-      included, is a grader error (see below): a test that returns, say, a
+      `{:fail, feedback}` for none, with a string as the feedback. Any other
+      value, `true` and `false` included, is a grader error (see below): a test that returns, say, a
       student call's result or a comparison by mistake never awards credit.
     * A failed assertion scores zero, with its message as the feedback; so
       does a student stream that fails (`Sandbox.StreamError`).
@@ -157,12 +157,24 @@ defmodule Sandbox do
   # The score, the feedback and the grader's error, if any, of running a test.
   defp outcome(fun, test) do
     case fun.(test) do
-      :pass -> {test.max_score, nil, nil}
-      :fail -> {0, nil, nil}
-      {:fail, feedback} -> {0, feedback, nil}
-      {:score, score} when is_number(score) -> {score, nil, nil}
-      {:score, score, feedback} when is_number(score) -> {score, feedback, nil}
-      other -> {0, nil, not_a_result(other)}
+      :pass ->
+        {test.max_score, nil, nil}
+
+      :fail ->
+        {0, nil, nil}
+
+      # Checked here, so that a malformed result is a grader error too.
+      {:fail, feedback} when is_binary(feedback) ->
+        {0, feedback, nil}
+
+      {:score, score} when is_number(score) ->
+        {score, nil, nil}
+
+      {:score, score, feedback} when is_number(score) and is_binary(feedback) ->
+        {score, feedback, nil}
+
+      other ->
+        {0, nil, not_a_result(other)}
     end
   rescue
     error in [ExUnit.AssertionError, StreamError] ->
@@ -176,8 +188,9 @@ defmodule Sandbox do
 
   defp not_a_result(value) do
     "the test returned #{inspect(value, limit: 10, printable_limit: 200)}, which is not a " <>
-      "result: end it with an assertion, or return :pass, :fail, {:fail, feedback} or " <>
-      "{:score, score}"
+      "result: end it with an assertion, or return :pass, :fail, {:fail, feedback}, " <>
+      "{:score, score} or {:score, score, feedback}, with a number as the score and a " <>
+      "string as the feedback"
   end
 
   # The exception, and where in the grader it happened: the frames of the
@@ -395,10 +408,10 @@ defmodule Sandbox do
   # or with an error of the grader's.
   @spec end_test(Test.t(), number(), String.t() | nil, String.t() | nil) :: :ok
   def end_test(%Test{id: id}, score, feedback \\ nil, grader_error \\ nil)
-      when is_number(score) do
+      when is_number(score) and (is_binary(feedback) or feedback == nil) do
     request =
       %{type: "endTest", test_id: id, score: score}
-      |> put_present(:feedback, feedback && to_string(feedback))
+      |> put_present(:feedback, feedback)
       |> put_present(:grader_error, grader_error)
 
     case host_request(request) do

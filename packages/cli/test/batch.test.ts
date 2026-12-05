@@ -76,15 +76,28 @@ void describe("report", () => {
       detail: "** (KeyError) key :x not found\n    hidden.exs:12: DpGrader.Script.f/1",
     }),
     test("slow", { status: "timeout", score: 0, detail: "Student VM time limit exceeded." }),
+    test("stuck", { status: "grader_timeout", score: 0, detail: "Grader timed out." }),
   ]);
 
   void it("summarizes a submission, with partial credit and grader errors", () => {
     assert.equal(
       summary(result, { width: 20, plannedTests: 4 }),
       "subs/alice/fib.ex     graded                    2/3    1.5s  " +
-        "1/4 tests passed, 1 with partial credit, 1 failed in the grader",
+        "1/5 tests passed, 1 with partial credit, 1 failed in the grader, " +
+        "1 timed out in the grader",
     );
     assert.ok(needsReview(result));
+  });
+
+  void it("asks for review only when a test's outcome wasn't the submission's", () => {
+    const only = (status: TestResult["status"]) =>
+      needsReview(graded("s.ex", [test("t", { status, score: 0 })]));
+    assert.deepEqual(
+      (["failed", "timeout", "crashed", "grader_error", "grader_timeout", "error"] as const).map(
+        only,
+      ),
+      [false, false, false, true, true, true],
+    );
   });
 
   void it("says how many tests a submission that doesn't compile missed", () => {
@@ -107,6 +120,7 @@ void describe("report", () => {
       "  hidden: stack        0/1  grader_error: ** (KeyError) key :x not found",
       "      hidden.exs:12: DpGrader.Script.f/1",
       "  hidden: slow         0/1  timeout: Student VM time limit exceeded.",
+      "  hidden: stuck        0/1  grader_timeout: Grader timed out.",
     ]);
   });
 });

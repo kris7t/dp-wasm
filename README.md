@@ -31,9 +31,10 @@ fully pass gets a line with its score and why (the grader's feedback, e.g.
 a failed assertion, or what went wrong). The exit code is 1 if a result
 needs a look at the grading rather than the submission: an infrastructure
 error, a submission that couldn't be read (its result says why; the others
-are still graded), or a grader that failed in a test (`grader_error`, e.g.
-an exception other than a failed assertion, with where in the grader it
-happened). Graders should check what the student VM returns with
+are still graded), or a test whose outcome the submission didn't decide: the
+grader failed (`grader_error`, e.g. an exception other than a failed
+assertion, with where in the grader it happened), ran out of its own time
+(`grader_timeout`), or the test couldn't run (`error`). Graders should check what the student VM returns with
 assertions (`assert {:ok, x} = Sandbox.call(…)`), not bare matches. With `--glob`, the arguments are glob patterns (quote
 them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
 there is no limit on the length of the command line. Options: `-j <n>` grades `n`

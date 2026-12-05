@@ -448,6 +448,10 @@ void describe(
                 :pass
             end
 
+            Sandbox.test "fails with feedback that isn't a string" do
+              _ -> {:fail, %{reason: "missing counter"}}
+            end
+
             Sandbox.test "has a bug of its own" do
               _ ->
                 rubric = %{points: 1}
@@ -467,10 +471,15 @@ void describe(
           ["returns a comparison", "grader_error", 0],
           ["fails an assertion", "failed", 0],
           ["matches a student's result without asserting", "grader_error", 0],
+          ["fails with feedback that isn't a string", "grader_error", 0],
           ["has a bug of its own", "grader_error", 0],
         ],
       );
-      const [, mistake, , comparison, assertion, match, bug] = result.tests;
+      const [, mistake, , comparison, assertion, match, feedback, bug] = result.tests;
+      assert.match(
+        feedback?.detail ?? "",
+        /^the test returned \{:fail, %\{reason: "missing counter"\}\}, which is not a result/,
+      );
       assert.match(comparison?.detail ?? "", /^the test returned true, which is not a result/);
       assert.match(
         mistake?.detail ?? "",

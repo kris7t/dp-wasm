@@ -30,11 +30,16 @@ function notes(result: JobResult, plannedTests: number): string {
     const { tests } = result;
     const passed = tests.filter((t) => t.status === "passed").length;
     const partial = tests.filter((t) => t.status === "failed" && t.score > 0).length;
-    const graderErrors = tests.filter((t) => t.status === "grader_error").length;
+    const count = (status: TestResult["status"], what: string) => {
+      const n = tests.filter((t) => t.status === status).length;
+      return n === 0 ? [] : [`${String(n)} ${what}`];
+    };
     return [
       `${String(passed)}/${String(tests.length)} tests passed`,
       ...(partial === 0 ? [] : [`${String(partial)} with partial credit`]),
-      ...(graderErrors === 0 ? [] : [`${String(graderErrors)} failed in the grader`]),
+      ...count("grader_error", "failed in the grader"),
+      ...count("grader_timeout", "timed out in the grader"),
+      ...count("error", "couldn't run"),
     ].join(", ");
   }
   const reason = firstLine(result.error ?? result.compile.diagnostics[0] ?? "");
@@ -73,15 +78,27 @@ function label(test: TestResult): string {
 }
 
 /**
+ * Test outcomes the submission didn't decide: the grader failed, ran out of
+ * its own time, or the test couldn't run (e.g. its grader VM was lost, or
+ * the job ran out of time). A student VM's timeout or crash is the
+ * submission's.
+ */
+const NOT_THE_SUBMISSIONS: ReadonlySet<TestResult["status"]> = new Set([
+  "grader_error",
+  "grader_timeout",
+  "error",
+]);
+
+/**
  * Whether a result needs someone to look at the grading rather than the
  * submission: the infrastructure failed, the submission couldn't be read,
- * or the grader failed in a test.
+ * or a test's outcome wasn't the submission's doing.
  */
 export function needsReview(result: JobResult): boolean {
   return (
     result.status === "infrastructure_error" ||
     result.status === "input_error" ||
-    result.tests.some((t) => t.status === "grader_error")
+    result.tests.some((t) => NOT_THE_SUBMISSIONS.has(t.status))
   );
 }
 
