@@ -54,7 +54,7 @@ void describe(
       const result = results.get("good");
       assert.equal(result?.status, "graded");
       assert.equal(result.score, result.maxScore);
-      assert.equal(result.maxScore, 15);
+      assert.equal(result.maxScore, 14);
       assert.equal(test("good", "greet returns :ok").stdout, "Hello, Ada!\n");
     });
 
@@ -161,6 +161,35 @@ void describe(
       assert.equal(overflow.stderr, "é");
       assert.equal(quiet?.stdout, undefined);
       assert.equal(quiet?.stderr, undefined);
+    });
+
+    void it("fails calls to functions the submission does not define", async () => {
+      const spec = jobSpec(assignment, "missing", "defmodule Solution do\nend\n");
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "missing",
+            fileName: "missing.exs",
+            include: [],
+            source: `
+            require Sandbox
+
+            Sandbox.test "fib" do
+              t ->
+                {:error, {:raise, "UndefinedFunctionError", message}} =
+                  Sandbox.call(t, Solution, :fib, [1])
+
+                {:fail, message}
+            end
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      const [fib] = result.tests;
+      assert.equal(fib?.status, "failed");
+      assert.match(fib.feedback ?? "", /Solution\.fib\/1 is undefined or private/);
     });
 
     void it("enumerates shaped Elixir streams on demand in the student session", async () => {

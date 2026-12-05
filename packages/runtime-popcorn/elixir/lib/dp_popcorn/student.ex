@@ -27,10 +27,6 @@ defmodule DpPopcorn.Student do
         %{
           ok: true,
           artifact: encode(for {mod, bin} <- modules, do: {mod, bin}),
-          info:
-            encode(
-              Transfer.encode(%{modules: Enum.map(modules, fn {mod, _} -> describe(mod) end)})
-            ),
           diagnostics: Enum.map(diagnostics, &format_diagnostic/1)
         }
 
@@ -68,17 +64,6 @@ defmodule DpPopcorn.Student do
       end
 
     %{payload: encode(result)}
-  end
-
-  defp describe(mod) do
-    functions =
-      try do
-        mod.__info__(:functions)
-      rescue
-        _ -> mod.module_info(:exports)
-      end
-
-    {inspect(mod), for({name, arity} <- functions, do: {Atom.to_string(name), arity})}
   end
 
   defp format_diagnostic(%{severity: severity, message: message} = diagnostic) do

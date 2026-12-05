@@ -28,9 +28,10 @@ submissions in parallel (default 2), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
-The JSON includes the student VM's `stdout` and `stderr` under `compile` and
-on each test result that produced output. Each VM has a combined output limit
-of 64 KiB by default. If it exceeds the limit, the host stops it and keeps
+The JSON is for teachers only: it contains hidden test names, grader
+feedback and student output. It includes the student VM's `stdout` and
+`stderr` under `compile` and on each test result that produced output. Each
+VM has a combined output limit of 64 KiB by default. If it exceeds the limit, the host stops it and keeps
 the output collected up to that point.
 
 The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for

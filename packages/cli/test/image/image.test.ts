@@ -58,7 +58,7 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.doesNotMatch(run.stderr, /dp-wasm-init/);
     assert.match(run.stderr, new RegExp(`^sandbox: no cgroup confinement \\(.*\\)${USERS}$`, "m"));
     const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
-    assert.equal(result?.score, 15);
+    assert.equal(result?.score, 14);
   });
 
   void it("grades confined, as separate unprivileged users", async () => {
@@ -80,7 +80,7 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
       assert.ok(found, `no result for ${name}`);
       return found;
     };
-    assert.deepEqual([result("good.exs").score, result("good.exs").maxScore], [15, 15]);
+    assert.deepEqual([result("good.exs").score, result("good.exs").maxScore], [14, 14]);
     assert.equal(result("broken.exs").status, "compile_error");
     assert.equal(result("evil.exs").score, 0);
     for (const { submission, status, error } of results.values()) {

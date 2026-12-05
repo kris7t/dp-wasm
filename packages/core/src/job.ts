@@ -101,8 +101,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
 }
 
 type Compiled =
-  | { ok: true; result: CompileResult; artifact: Uint8Array; info: Uint8Array }
-  | { ok: false; result: CompileResult };
+  { ok: true; result: CompileResult; artifact: Uint8Array } | { ok: false; result: CompileResult };
 
 async function compile(
   provider: VmProvider,
@@ -146,17 +145,13 @@ async function compile(
     .slice(0, MAX_DIAGNOSTICS)
     .map((d) => truncate(d, MAX_TEXT));
   if (!compiled.ok) return failed(diagnostics);
-  if (
-    compiled.artifact.byteLength > limits.payloadBytes ||
-    compiled.info.byteLength > limits.payloadBytes
-  ) {
+  if (compiled.artifact.byteLength > limits.payloadBytes) {
     return failed([`The compiled submission exceeds ${String(limits.payloadBytes)} bytes.`]);
   }
   return {
     ok: true,
     result: { ok: true, diagnostics, ...output },
     artifact: compiled.artifact,
-    info: compiled.info,
   };
 }
 
@@ -192,7 +187,7 @@ async function grade(
   provider: VmProvider,
   spec: JobSpec,
   grader: GraderSource,
-  compiled: { artifact: Uint8Array; info: Uint8Array },
+  compiled: { artifact: Uint8Array },
   jobDeadline: Deadline,
   tests: TestResult[],
   log: string[],
@@ -216,7 +211,6 @@ async function grade(
     const run = within(
       vm.runGrader(
         { fileName: grader.fileName, source: grader.source, include: grader.include },
-        compiled.info,
         session,
         jobDeadline.remaining(),
       ),

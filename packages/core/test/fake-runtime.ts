@@ -22,7 +22,7 @@ import {
   type VmOutputChunk,
 } from "@dp-wasm/core";
 
-export type GraderScript = (host: GraderHost, info: Uint8Array | null) => Promise<void>;
+export type GraderScript = (host: GraderHost) => Promise<void>;
 
 const text = new TextDecoder();
 export const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
@@ -81,7 +81,7 @@ export class FakeVm implements Vm {
   ): Promise<
     | Outcome<never>
     | Outcome<
-        | { ok: true; artifact: Uint8Array; info: Uint8Array; diagnostics: string[] }
+        | { ok: true; artifact: Uint8Array; diagnostics: string[] }
         | { ok: false; diagnostics: string[] }
       >
   > {
@@ -95,7 +95,7 @@ export class FakeVm implements Vm {
     if (source.includes("COMPILE HANG")) return new Promise(() => undefined);
     return Promise.resolve({
       ok: true,
-      value: { ok: true, artifact: bytes(source), info: bytes("info"), diagnostics: ["warning"] },
+      value: { ok: true, artifact: bytes(source), diagnostics: ["warning"] },
     });
   }
 
@@ -153,14 +153,13 @@ export class FakeVm implements Vm {
 
   async runGrader(
     code: GraderCode,
-    info: Uint8Array | null,
     host: GraderHost,
   ): Promise<Outcome<{ ok: true } | { ok: false; error: string }>> {
     this.#runtime.includes.push(code.include.map((f) => f.fileName));
     const script = this.#runtime.graders.get(code.source);
     if (script === undefined) return { ok: true, value: { ok: false, error: "no such grader" } };
     try {
-      await script(host, info);
+      await script(host);
       return { ok: true, value: { ok: true } };
     } catch (error) {
       return { ok: true, value: { ok: false, error: String(error) } };

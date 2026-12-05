@@ -69,8 +69,7 @@ function setup(graders: Record<string, GraderScript>, warm = 0) {
 void describe("runJob", () => {
   void it("grades tests, each in a fresh VM with the compiled submission loaded", async () => {
     const { runtime, provider } = setup({
-      public: async (host, info) => {
-        assert.equal(info === null ? null : str(info), "info");
+      public: async (host) => {
         const a = await begin(host, "echo", 2);
         assert.equal(await call(host, a, "echo:hi"), "hi");
         assert.equal(await call(host, a, "state"), "loaded=SOURCE");

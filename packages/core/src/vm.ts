@@ -38,8 +38,6 @@ export type CompileOutcome =
       ok: true;
       /** Untrusted; only ever loaded into student VMs. */
       artifact: Uint8Array;
-      /** Codec-encoded description of the submission (e.g. its modules) for graders. */
-      info: Uint8Array;
       diagnostics: string[];
     }
   | { ok: false; diagnostics: string[] };
@@ -83,12 +81,7 @@ export interface Vm {
    * the script sends are passed to `host`; requests from VMs not running a
    * grader are ignored.
    */
-  runGrader(
-    code: GraderCode,
-    info: Uint8Array | null,
-    host: GraderHost,
-    timeoutMs: number,
-  ): Promise<Outcome<GraderRun>>;
+  runGrader(code: GraderCode, host: GraderHost, timeoutMs: number): Promise<Outcome<GraderRun>>;
   /** Kills the VM immediately. Idempotent. */
   dispose(): void;
 }

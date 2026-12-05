@@ -59,10 +59,9 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 ## Grading a submission
 
 1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only. If compilation fails, the job ends with `compile_error` and no grader runs.
-   - The compile result also carries an untrusted _interface description_, such as the modules and exports or the predicates defined, so graders can check the required contract.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Start the grader.** Lease a grader VM, evaluate the grader script, and give it the compile result. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
+2. **Start the grader.** Lease a grader VM and evaluate the grader script. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
 3. **Run test cases.** For each test case, the grader:
    - sends `beginTest`, and the host leases a warm student VM and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
@@ -258,6 +257,8 @@ interface JobResult {
 }
 ```
 
+**The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
+
 ## Repository layout
 
 npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 24.
@@ -348,7 +349,7 @@ end
 - **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
 - **`{:stream, element_shape}`** works anywhere in a return or fetch shape. The grader gets a standard lazy enumerable it can use with `Enum` and `Stream` inside the test. Each traversal starts a fresh reduction of the original enumerable in the student VM, applies the element shape there, and transfers one item per IPC request as needed. Halting the grader's traversal closes the corresponding student traversal. Enumeration errors raise `Sandbox.StreamError` with the call error as its `reason`.
 - **Scoring:** the test function scores zero if it returns `:fail`, `false` or `{:fail, feedback}`, or raises (the message becomes the feedback). It returns `{:score, n}` or `{:score, n, feedback}` for partial credit. Any other result, such as the value of a successful `assert`, is the full score.
-- **Checking the contract:** `Sandbox.compile_info/0` and `Sandbox.exported?/3` describe what the submission defines.
+- **Checking the contract:** only through calls. Award marks for behaviour the grader observes, never for what the student VM claims about the submission. A missing function fails each call that needs it with a `{:raise, "UndefinedFunctionError", message}` reason.
 
 ### Prolog (`library(grader)`, planned)
 
@@ -449,6 +450,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 
 ## Open items
 
+- The remaining steps of the [security hardening plan](docs/security-hardening.md).
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).

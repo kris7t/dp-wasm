@@ -70,7 +70,6 @@ const CompileReply = z.union([
   z.object({
     ok: z.literal(true),
     artifact: z.string(),
-    info: z.string(),
     diagnostics: Diagnostics,
   }),
   z.object({ ok: z.literal(false), diagnostics: Diagnostics }),
@@ -141,9 +140,8 @@ class PopcornVm implements Vm {
     if (!reply.value.ok)
       return { ok: true, value: { ok: false, diagnostics: reply.value.diagnostics } };
     const artifact = fromBase64(reply.value.artifact);
-    const info = fromBase64(reply.value.info);
-    if (artifact === null || info === null) return protocolError("invalid base64");
-    return { ok: true, value: { ok: true, artifact, info, diagnostics: reply.value.diagnostics } };
+    if (artifact === null) return protocolError("invalid base64");
+    return { ok: true, value: { ok: true, artifact, diagnostics: reply.value.diagnostics } };
   }
 
   async load(
@@ -190,7 +188,6 @@ class PopcornVm implements Vm {
 
   async runGrader(
     code: GraderCode,
-    info: Uint8Array | null,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
@@ -208,7 +205,6 @@ class PopcornVm implements Vm {
         code.source,
         code.fileName,
         code.include.map((file) => [file.fileName, file.source]),
-        info === null ? null : toBase64(info),
       ];
       return await this.#call(GradeReply, request, timeoutMs);
     } finally {

@@ -224,41 +224,6 @@ defmodule Sandbox do
     end
   end
 
-  @doc """
-  What the submission defines: `%{modules: [{"Solution", [{"fib", 1}]}]}`,
-  with names as strings.
-  """
-  @spec compile_info() :: %{modules: [{String.t(), [{String.t(), arity()}]}]}
-  def compile_info do
-    case Process.get(:dp_compile_info) do
-      {:raw, base64} ->
-        info =
-          with {:ok, etf} <- Base.decode64(base64),
-               {:ok, %{modules: modules} = info} when is_list(modules) <- Term.decode(etf, nil) do
-            info
-          else
-            _ -> %{modules: []}
-          end
-
-        Process.put(:dp_compile_info, info)
-        info
-
-      nil ->
-        %{modules: []}
-
-      info ->
-        info
-    end
-  end
-
-  @doc "Whether the submission defines the public function `mod.fun/arity`."
-  @spec exported?(module(), atom(), arity()) :: boolean()
-  def exported?(mod, fun, arity) do
-    name = inspect(mod)
-    fun = Atom.to_string(fun)
-    Enum.any?(compile_info().modules, fn {m, funs} -> m == name and {fun, arity} in funs end)
-  end
-
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
