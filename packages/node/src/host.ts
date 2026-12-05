@@ -18,7 +18,7 @@ import {
 } from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
-import type { UserId } from "./confinement.ts";
+import type { UserId } from "./sandbox-users.ts";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 
 const HEARTBEAT_MS = 5_000;

@@ -20,9 +20,8 @@ import {
   Confiner,
   fromEnvironment,
   parseConfineMode,
-  parseSandboxUser,
-  type SandboxUser,
 } from "./confinement.ts";
+import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
 import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
 
 export interface ProcessPoolOptions {

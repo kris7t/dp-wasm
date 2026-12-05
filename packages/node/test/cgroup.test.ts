@@ -230,16 +230,57 @@ void describe("UidAllocator", () => {
     const uids = await runningUids();
     if (process.platform === "linux") assert.ok(uids.has(process.getuid?.() ?? -1));
 
-    const proc = await mkdtemp(join(tmpdir(), "dp-wasm-proc-"));
+    const proc = await fakeProc();
     try {
       await mkdir(join(proc, "7"));
       await writeFile(join(proc, "7/status"), "Name:\tx\nUid:\t5\t6\t7\t8\nGid:\t1\t1\t1\t1\n");
       // Gone meanwhile.
       await mkdir(join(proc, "9"));
-      await mkdir(join(proc, "self"));
       assert.deepEqual([...(await runningUids(proc))].sort(), [5, 6, 7, 8]);
     } finally {
       await rm(proc, { recursive: true, force: true });
     }
   });
+
+  void it(
+    "fails if it can't read a process's status",
+    { skip: process.getuid?.() === 0 && "root can read anyway" },
+    async () => {
+      const proc = await fakeProc();
+      try {
+        await mkdir(join(proc, "7"));
+        await writeFile(join(proc, "7/status"), "Uid:\t5\t5\t5\t5\n");
+        await chmod(join(proc, "7/status"), 0o000);
+        await assert.rejects(runningUids(proc), /can't tell which sandbox uids are free: EACCES/);
+      } finally {
+        await rm(proc, { recursive: true, force: true });
+      }
+    },
+  );
+
+  void it("fails if /proc hides processes of other users", async () => {
+    const proc = await fakeProc("rw,hidepid=invisible");
+    try {
+      await assert.rejects(runningUids(proc), /mounted with hidepid=invisible/);
+    } finally {
+      await rm(proc, { recursive: true, force: true });
+    }
+    const visible = await fakeProc("rw,hidepid=0");
+    try {
+      assert.deepEqual([...(await runningUids(visible))], []);
+    } finally {
+      await rm(visible, { recursive: true, force: true });
+    }
+  });
 });
+
+/** A fake /proc, mounted with `options`, without processes. */
+async function fakeProc(options = "rw"): Promise<string> {
+  const proc = await mkdtemp(join(tmpdir(), "dp-wasm-proc-"));
+  await mkdir(join(proc, "self"));
+  await writeFile(
+    join(proc, "self/mountinfo"),
+    `1 0 0:1 / / rw - ext4 /dev/sda1 rw\n56 48 0:27 / ${proc} rw,nosuid - proc proc ${options}\n`,
+  );
+  return proc;
+}

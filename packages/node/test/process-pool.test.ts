@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Worker } from "node:worker_threads";
 
 import { ProcessPool } from "@dp-wasm/node";
 
@@ -25,4 +26,33 @@ void describe("ProcessPool", () => {
       }
     },
   );
+
+  void it("is confined only on the main thread, which owns the process's cgroups and uids", async () => {
+    // Workers inherit `--conditions=source`, so they import the same sources.
+    const worker = new Worker(
+      `
+      const { parentPort } = require("node:worker_threads");
+      import("@dp-wasm/node").then(async ({ ProcessPool }) => {
+        const report = [];
+        try {
+          new ProcessPool({ user: { first: 10, last: 11 }, confine: "none" });
+        } catch (error) {
+          report.push(error.message);
+        }
+        const pool = new ProcessPool({ user: "none", confine: "auto" });
+        report.push(JSON.stringify((await pool.confinement()).cgroup));
+        await pool.close();
+        parentPort.postMessage(report);
+      });
+      `,
+      { eval: true },
+    );
+    const report = await new Promise<string[]>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+    });
+    await worker.terminate();
+    assert.match(report[0] ?? "", /can only be handed out on the main thread/);
+    assert.match(report[1] ?? "", /not on the main thread/);
+  });
 });

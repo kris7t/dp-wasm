@@ -75,7 +75,9 @@ const acquisitions = new Map<string, Promise<Delegation>>();
 
 /**
  * A writable cgroup subtree with the memory and pids (and possibly cpu)
- * controllers. There is one per process, shared by all its pools.
+ * controllers. There is one per process, shared by all its pools, which must
+ * therefore all be on the main thread: worker threads have the same pid, but
+ * none of its state (see `Confiner`).
  */
 export class CgroupDelegation {
   readonly root: string;
