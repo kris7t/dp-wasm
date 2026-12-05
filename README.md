@@ -76,9 +76,29 @@ root that can't give them users of their own refuses to start. Both settings can
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
 
-The `auto` defaults suit development. For real submissions, require both
-(`--confine cgroup --sandbox-user required`, as the container image does), and
-add the outer limits described under [Docker](#docker): host processes are
+On Linux, `DP_WASM_SANDBOX_HELPER` points to an absolute path to `dp-wasm-init`.
+It launches both kinds of host process with a filesystem policy that allows
+reads of installed code, runtime assets and selected system paths. Keep
+assignments, submissions and reports outside the allowed trees. Landlock ABI
+1 (Linux 5.13) supplies read isolation, and ABI 3 (Linux 6.2) adds truncation
+protection. The running kernel must enable Landlock and the container runtime
+must allow its syscalls.
+
+`DP_WASM_LANDLOCK=auto` uses Landlock when available and reports the reason if
+it is unavailable. `required` aborts when the policy cannot be applied, and
+`none` starts Node directly. Native development defaults to `auto`. To use the
+helper in a Linux checkout, build it with the pinned Rust toolchain:
+
+```sh
+(cd docker/init && cargo build --locked)
+DP_WASM_SANDBOX_HELPER="$PWD/docker/init/target/debug/dp-wasm-init" \
+  DP_WASM_LANDLOCK=required npm run grade -- examples/fib examples/fib/submissions/good.exs
+```
+
+For real submissions, require all three layers
+(`--confine cgroup --sandbox-user required` and `DP_WASM_LANDLOCK=required`,
+as the container image does) and add the outer limits described under
+[Docker](#docker). Host processes are
 denied network access by Node's permission model, but that is only a second
 layer.
 
@@ -94,8 +114,12 @@ docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
   -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
 ```
 
-The image requires cgroup confinement and runs each sandbox process as an
-unprivileged user of its own.
+The image requires cgroup confinement, Landlock, and a distinct unprivileged
+user per sandbox process. If Landlock is unavailable, add
+`-e DP_WASM_LANDLOCK=auto` to allow a fallback. Before grading real
+submissions in that mode, mount grader and submission files under a directory
+that the coordinator can traverse and the sandbox users cannot. A read-only
+mount still allows reads.
 `--cap-add SYS_ADMIN` lets its entrypoint make the container's cgroup
 namespace writable; before starting the grader, it drops that and every other
 capability except `SETUID`, `SETGID` and `KILL`.
@@ -123,7 +147,8 @@ docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL 
 (`SETUID`/`SETGID` let the grader run sandbox processes as unprivileged users; `KILL`
 lets it stop a hung one.) Without per-process cgroups, a submission that
 exhausts memory can only be stopped at the container's limit, where the
-kernel prefers to kill sandbox host processes. See "Container image" in the
+kernel prefers to kill sandbox host processes because the helper sets their
+OOM score before Node starts. See "Container image" in the
 architecture for the details.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) lints and tests

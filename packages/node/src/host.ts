@@ -3,11 +3,12 @@
  * for the process itself): spawning it under Node's permission model,
  * supervising it with heartbeats, and stopping it.
  */
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
 
 import {
   type Channel,
@@ -18,8 +19,9 @@ import {
 } from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
-import type { UserId } from "./sandbox-users.ts";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
+import { type Landlock, probeLandlock } from "./landlock.ts";
+import type { UserId } from "./sandbox-users.ts";
 
 const HEARTBEAT_MS = 5_000;
 
@@ -27,6 +29,7 @@ const HEARTBEAT_MS = 5_000;
 export interface HostLaunch {
   /** Directories it may read. */
   readPaths: string[];
+  landlock?: Promise<Landlock>;
   inheritStderr: boolean;
   /** Largest message accepted from it; it is killed for a larger one. */
   maxMessageBytes: number;
@@ -120,6 +123,8 @@ export class HostProcess {
   }
 
   async #start(launch: HostLaunch, sandbox: HostSandbox): Promise<void> {
+    const landlock = await launch.landlock;
+    if (this.#stopping()) throw stopped();
     // Whether each thing that could still run as the user is gone, once it
     // is: the user is given back only when all of it is.
     const gone: Promise<boolean>[] = [];
@@ -143,7 +148,7 @@ export class HostProcess {
     // Killed meanwhile, e.g. because its job ended.
     if (this.#stopping()) throw stopped();
 
-    const child = this.#spawn(launch, user);
+    const child = this.#spawn(launch, user, landlock);
     if (child.pid === undefined) {
       const [error] = (await once(child, "error")) as [unknown];
       throw notStarted(error);
@@ -195,28 +200,36 @@ export class HostProcess {
     return !this.alive;
   }
 
-  #spawn(launch: HostLaunch, user: UserId | undefined): ChildProcess {
+  #spawn(
+    launch: HostLaunch,
+    user: UserId | undefined,
+    landlock: Landlock | undefined,
+  ): ChildProcess {
     const args = [
       "--permission",
       // VMs run in worker threads; the permission model applies there too.
       "--allow-worker",
       ...launch.readPaths.map((path) => `--allow-fs-read=${join(path, "*")}`),
       "--disallow-code-generation-from-strings",
-      // Only to make itself the preferred OOM victim (see host-process.ts).
-      "--allow-fs-write=/proc/self/oom_score_adj",
       "--no-warnings",
       ...conditionFlags(),
       fileURLForSibling("host-process"),
       JSON.stringify(this.capacity),
     ];
+    const helper = landlock?.helper;
+    const mode = landlock !== undefined && "unavailable" in landlock ? "--no-landlock" : undefined;
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, args, {
-        // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
-        stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
-        env: {},
-        ...(user ?? {}),
-      });
+      child = spawn(
+        helper ?? process.execPath,
+        helper ? sandboxArgs(launch.readPaths, args, mode) : args,
+        {
+          // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
+          stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
+          env: {},
+          ...(user ?? {}),
+        },
+      );
     } catch (error) {
       throw notStarted(error);
     }
@@ -294,6 +307,29 @@ function notStarted(error: unknown): Error {
   return new Error(`the host process didn't start: ${message}`, { cause: error });
 }
 
+/** Checks that Node starts under the policy before launching hosts. */
+export async function checkHostLandlock(readPaths: string[]): Promise<Landlock> {
+  const landlock = await probeLandlock();
+  if ("abi" in landlock) {
+    await promisify(execFile)(landlock.helper, sandboxArgs(readPaths, ["--eval", ""]), {
+      env: {},
+      timeout: 10_000,
+    });
+  }
+  return landlock;
+}
+
+function sandboxArgs(readPaths: string[], nodeArgs: string[], mode?: "--no-landlock"): string[] {
+  return [
+    "sandbox-exec",
+    ...(mode === undefined ? [] : [mode]),
+    ...(mode === "--no-landlock" ? [] : readPaths.flatMap((path) => ["--read", path])),
+    "--",
+    process.execPath,
+    ...nodeArgs,
+  ];
+}
+
 /** Path of a module next to this one, as source (`.ts`) or built (`.js`). */
 function fileURLForSibling(name: string): string {
   const extension = import.meta.filename.endsWith(".ts") ? ".ts" : ".js";
@@ -323,4 +359,12 @@ export function installationRoot(): string {
     if (parent === dir) return import.meta.dirname;
     dir = parent;
   }
+}
+
+export function defaultHostReadPaths(): string[] {
+  const root = installationRoot();
+  const packages = join(root, "packages");
+  return [existsSync(packages) ? packages : import.meta.dirname, join(root, "node_modules")].filter(
+    (path) => existsSync(path),
+  );
 }

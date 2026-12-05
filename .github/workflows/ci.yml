@@ -110,8 +110,8 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      # The runner has cgroup v2 and AppArmor, so the entrypoint's remount and
-      # profile restoration are exercised for real.
+      # Exercise the entrypoint's cgroup remount, AppArmor restoration, and
+      # required Landlock under the runner's default Docker seccomp profile.
       - name: Smoke test
         run: npm run test:image
         env:

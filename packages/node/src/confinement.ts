@@ -10,6 +10,7 @@ import * as z from "zod";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
 import type { HostCapacity, HostSandbox } from "./host.ts";
+import type { Landlock } from "./landlock.ts";
 import {
   resolveUsers,
   type SandboxUser,
@@ -38,12 +39,14 @@ export function fromEnvironment<T>(
   return parsed;
 }
 
-/** How host processes are confined, as determined by {@link Confiner.confinement}. */
+/** How host processes are confined. */
 export interface Confinement {
   /** The delegated cgroup, or why there is none. */
   cgroup: { root: string } | { unavailable: string };
   /** The users host processes run as, if switched. */
   users: UserAssignment | null;
+  /** The Landlock ABI in use, or why it is unavailable. */
+  landlock: Landlock;
 }
 
 const MiB = 1024 * 1024;
@@ -106,7 +109,7 @@ export class Confiner implements HostSandbox {
   }
 
   /** Rejects if `confine: "cgroup"` was requested but no delegated cgroup is available. */
-  async confinement(): Promise<Confinement> {
+  async confinement(): Promise<Omit<Confinement, "landlock">> {
     const delegation = await this.#delegation;
     if (!(delegation instanceof CgroupDelegation)) {
       this.#requireCgroups(delegation.unavailable);

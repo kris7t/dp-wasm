@@ -24,8 +24,11 @@
 mod apparmor;
 mod capabilities;
 mod cgroup;
+mod landlock;
+mod sandbox_exec;
 
 use std::env;
+use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
@@ -56,11 +59,45 @@ impl Confine {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let Some(program) = args.next() else {
-        eprintln!("usage: dp-wasm-init program [arguments...]");
-        return ExitCode::from(2);
-    };
+    match args.next().as_deref().and_then(|mode| mode.to_str()) {
+        Some("container-init") => {
+            if let Some(program) = args.next() {
+                return container_init(program, args);
+            }
+        }
+        Some("sandbox-exec") => return sandbox_exec::run(args),
+        Some("landlock-probe") if args.next().is_none() => {
+            return match landlock_abi() {
+                Ok(abi) => {
+                    println!("{abi}");
+                    ExitCode::SUCCESS
+                }
+                Err(exit) => exit,
+            };
+        }
+        _ => {}
+    }
+    eprintln!("usage: dp-wasm-init container-init program [arguments...]");
+    eprintln!("       {}", sandbox_exec::USAGE);
+    eprintln!("       dp-wasm-init landlock-probe");
+    ExitCode::from(2)
+}
 
+fn landlock_abi() -> Result<libc::c_long, ExitCode> {
+    match landlock::availability() {
+        Ok(landlock::Availability::Available(abi)) => Ok(abi),
+        Ok(landlock::Availability::Unavailable(reason)) => {
+            eprintln!("dp-wasm-init: {reason}");
+            Err(ExitCode::from(78))
+        }
+        Err(error) => {
+            eprintln!("dp-wasm-init: querying the Landlock ABI: {error}");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn container_init(program: OsString, args: impl Iterator<Item = OsString>) -> ExitCode {
     let confine = Confine::from_environment();
     if confine != Confine::None && !cgroup::writable() {
         if capabilities::holds_sys_admin() {
@@ -96,6 +133,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    exec(program, args)
+}
+
+fn exec(program: OsString, args: impl Iterator<Item = OsString>) -> ExitCode {
     let error = Command::new(&program).args(args).exec();
     eprintln!(
         "dp-wasm-init: executing {}: {error}",

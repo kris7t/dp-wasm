@@ -4,13 +4,14 @@
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
-import { open, writeFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { open, stat, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { compileGraders, maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
 import {
   type Confinement,
+  type Assignment,
   jobSpec,
   loadAssignment,
   ProcessPool,
@@ -133,6 +134,9 @@ async function main(): Promise<number> {
     throw error;
   });
   process.stderr.write(`${describe(confinement)}\n`);
+  if ("unavailable" in confinement.landlock && confinement.landlock.unavailable !== "disabled") {
+    await warnAboutInputPermissions(confinement, assignment, files);
+  }
 
   // Once for all submissions; a grader that doesn't compile stops here.
   const graders = await compileGraders(pool, runtime, assignment.graders, limits).catch(
@@ -190,7 +194,37 @@ function describe(confinement: Confinement): string {
     const { first, last } = users.range;
     user = `, each sandbox process as a user of its own (uids ${String(first)}-${String(last)})`;
   }
-  return `sandbox: ${cgroup}${user}`;
+  const landlock =
+    "abi" in confinement.landlock
+      ? `Landlock ABI ${String(confinement.landlock.abi)}`
+      : `no Landlock (${confinement.landlock.unavailable})`;
+  return `sandbox: ${cgroup}${user}, ${landlock}`;
+}
+
+async function warnAboutInputPermissions(
+  confinement: Confinement,
+  assignment: Assignment,
+  submissions: string[],
+): Promise<void> {
+  if (confinement.users === null) {
+    process.stderr.write("dp-grade: sandbox processes share the coordinator's filesystem user\n");
+    return;
+  }
+  const sources = assignment.manifest.graders.flatMap((grader) => [
+    grader.file,
+    ...grader.include,
+    ...grader.compileOnly,
+  ]);
+  for (const path of [
+    ...["assignment.json", ...sources].map((file) => join(assignment.dir, file)),
+    ...submissions,
+  ]) {
+    const info = await stat(path).catch(() => undefined);
+    if (info !== undefined && (info.mode & 0o004) !== 0) {
+      process.stderr.write(`dp-grade: ${path} has the world-readable bit set without Landlock\n`);
+      return;
+    }
+  }
 }
 
 /**

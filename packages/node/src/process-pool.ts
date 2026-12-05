@@ -3,6 +3,8 @@
  * process of its own, started ahead of time where possible and killed when
  * the job ends.
  */
+import { resolve } from "node:path";
+
 import {
   abortable,
   HostLostError,
@@ -22,7 +24,8 @@ import {
   parseConfineMode,
 } from "./confinement.ts";
 import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
-import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
+import { checkHostLandlock, defaultHostReadPaths, type HostCapacity, HostProcess } from "./host.ts";
+import type { Landlock } from "./landlock.ts";
 
 export interface ProcessPoolOptions {
   /**
@@ -45,7 +48,7 @@ export interface ProcessPoolOptions {
   prewarm?: { runtime: string; options: Record<VmRole, VmOptions> };
   /**
    * Directories host processes may read (code and runtime assets). Defaults
-   * to the directory that contains this installation's `node_modules`.
+   * to this installation's packages and `node_modules`.
    */
   readPaths?: string[];
   /** Pass host processes' stderr through (for debugging). */
@@ -91,7 +94,7 @@ const MiB = 1024 * 1024;
 
 /**
  * Runs VMs in child processes under Node's permission model: no filesystem
- * writes (but their own `oom_score_adj`), reads limited to code and runtime
+ * writes, reads limited to code and runtime
  * assets, no network (denied since Node 25; host processes refuse to run
  * otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no
  * eval.
@@ -105,6 +108,7 @@ export class ProcessPool implements VmProvider {
   readonly #options: Required<Omit<ProcessPoolOptions, "user" | "prewarm">> &
     Pick<ProcessPoolOptions, "prewarm">;
   readonly #confiner: Confiner;
+  #landlock?: Promise<Landlock>;
   /** Started host processes not yet given to a job. */
   readonly #idle: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
   /** Host processes of jobs. */
@@ -118,7 +122,7 @@ export class ProcessPool implements VmProvider {
       prestart: options.prestart ?? 1,
       warm: options.warm ?? { student: 1, grader: 1 },
       ...(options.prewarm === undefined ? {} : { prewarm: options.prewarm }),
-      readPaths: options.readPaths ?? [installationRoot()],
+      readPaths: options.readPaths?.map((path) => resolve(path)) ?? defaultHostReadPaths(),
       inheritStderr: options.inheritStderr ?? false,
       confine: options.confine ?? fromEnvironment("DP_WASM_CONFINE", parseConfineMode) ?? "auto",
       vmMemoryBytes: options.vmMemoryBytes ?? { student: 256 * MiB, grader: 512 * MiB },
@@ -134,11 +138,15 @@ export class ProcessPool implements VmProvider {
   }
 
   /**
-   * How host processes will be confined. Rejects if `confine: "cgroup"` was
-   * requested but no delegated cgroup is available.
+   * How host processes will be confined. Rejects if a required layer is unavailable.
    */
-  confinement(): Promise<Confinement> {
-    return this.#confiner.confinement();
+  async confinement(): Promise<Confinement> {
+    const confinement = await this.#confiner.confinement();
+    return { ...confinement, landlock: await this.#filesystemConfinement() };
+  }
+
+  #filesystemConfinement(): Promise<Landlock> {
+    return (this.#landlock ??= checkHostLandlock(this.#options.readPaths));
   }
 
   /**
@@ -277,7 +285,10 @@ export class ProcessPool implements VmProvider {
       this.#remove(host);
     });
     const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
-    host.ready = host.start({ readPaths, inheritStderr, maxMessageBytes, log }, this.#confiner);
+    host.ready = host.start(
+      { readPaths, landlock: this.#filesystemConfinement(), inheritStderr, maxMessageBytes, log },
+      this.#confiner,
+    );
     return host;
   }
 

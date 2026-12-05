@@ -4,7 +4,6 @@
  * Started by the process pool under Node's permission model.
  */
 import { createWriteStream } from "node:fs";
-import { writeFile } from "node:fs/promises";
 
 import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
@@ -43,13 +42,6 @@ if (problem !== null) {
 }
 
 installWebWorkerGlobals();
-
-// Have the kernel's OOM killer pick this process before the coordinator when
-// memory runs out outside its own cgroup, e.g. at a container's memory limit.
-// Raising one's own oom_score_adj needs no privileges.
-if (process.platform === "linux") {
-  await writeFile("/proc/self/oom_score_adj", "1000").catch(() => undefined);
-}
 
 const config = HostConfig.parse(JSON.parse(process.argv[2] ?? "{}"));
 const provider = new LocalVmProvider({

@@ -18,6 +18,7 @@ const image = process.env["DP_WASM_IMAGE"];
 const example = join(import.meta.dirname, "../../../../examples/fib");
 const CONFINED = ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"];
 const USERS = ", each sandbox process as a user of its own \\(uids 2000000000-2000999999\\)";
+const LANDLOCK = ", Landlock ABI [1-9][0-9]*$";
 
 interface Run {
   code: number;
@@ -28,12 +29,14 @@ interface Run {
 /** Grades `submissions` of the example assignment in a fresh container. */
 async function grade(options: string[], submissions: string): Promise<Run> {
   const args = ["run", "--rm", "--network", "none", "-v", `${example}:/work/fib:ro`, ...options];
+  return docker([...args, image ?? "", "fib", submissions, "-j", "2"]);
+}
+
+async function docker(args: string[]): Promise<Run> {
   try {
-    const { stdout, stderr } = await promisify(execFile)(
-      "docker",
-      [...args, image ?? "", "fib", submissions, "-j", "2"],
-      { maxBuffer: 64 * 1024 * 1024 },
-    );
+    const { stdout, stderr } = await promisify(execFile)("docker", args, {
+      maxBuffer: 64 * 1024 * 1024,
+    });
     return { code: 0, stdout, stderr };
   } catch (error) {
     const { code, stdout, stderr } = error as { code?: number; stdout: string; stderr: string };
@@ -56,7 +59,10 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     );
     assert.equal(run.code, 0, run.stderr);
     assert.doesNotMatch(run.stderr, /dp-wasm-init/);
-    assert.match(run.stderr, new RegExp(`^sandbox: no cgroup confinement \\(.*\\)${USERS}$`, "m"));
+    assert.match(
+      run.stderr,
+      new RegExp(`^sandbox: no cgroup confinement \\(.*\\)${USERS}${LANDLOCK}`, "m"),
+    );
     const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
     assert.equal(result?.score, 14);
   });
@@ -66,7 +72,7 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.equal(run.code, 0, run.stderr);
     assert.match(
       run.stderr,
-      new RegExp(`^sandbox: cgroup confinement in /sys/fs/cgroup/${USERS}$`, "m"),
+      new RegExp(`^sandbox: cgroup confinement in /sys/fs/cgroup/${USERS}${LANDLOCK}`, "m"),
     );
 
     const results = new Map(
@@ -87,5 +93,63 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     for (const { submission, status, error } of results.values()) {
       assert.notEqual(status, "infrastructure_error", `${submission}: ${error ?? ""}`);
     }
+  });
+
+  void it("requires Landlock and supports automatic fallback", async () => {
+    const options = ["-e", "DP_WASM_CONFINE=auto", "-e", "DP_WASM_SANDBOX_HELPER="];
+    const required = await grade(options, "fib/submissions/good.exs");
+    assert.notEqual(required.code, 0);
+    assert.match(required.stderr, /Landlock is not available: DP_WASM_SANDBOX_HELPER is unset/);
+
+    const fallback = await grade(
+      [...options, "-e", "DP_WASM_LANDLOCK=auto"],
+      "fib/submissions/good.exs",
+    );
+    assert.equal(fallback.code, 0, fallback.stderr);
+    assert.match(fallback.stderr, /no Landlock \(DP_WASM_SANDBOX_HELPER is unset\)/);
+    assert.match(fallback.stderr, /has the world-readable bit set without Landlock/);
+  });
+
+  void it("denies file reads and writes in the kernel under Docker's default profile", async () => {
+    // Run regular Node I/O under the helper and check the same fixtures are
+    // accessible to the same user before applying the Landlock policy.
+    const app = "/app/packages/cli/dist/main.js";
+    const secretFiles = ["/work/fib/hidden.exs", "/work/fib/submissions/good.exs"];
+    const script = `
+      const { readFileSync, writeFileSync } = require('node:fs');
+      const assert = require('node:assert/strict');
+      readFileSync(${JSON.stringify(app)});
+      const readAndWrite = [
+        ...${JSON.stringify(secretFiles)}.map(path => () => readFileSync(path)),
+        () => writeFileSync('/scratch/probe', 'test'),
+      ];
+      if (process.argv[1] === 'unconfined') {
+        for (const access of readAndWrite) access();
+        assert.equal(readFileSync('/proc/self/oom_score_adj', 'utf8').trim(), '1000');
+      } else {
+        for (const access of readAndWrite) assert.throws(access, { code: 'EACCES' });
+      }
+    `;
+    const common = [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--user",
+      "2000000000:2000000000",
+      "--tmpfs",
+      "/scratch:mode=1777",
+      "-v",
+      `${example}:/work/fib:ro`,
+      "--entrypoint",
+      "/usr/local/bin/dp-wasm-init",
+      image ?? "",
+      "sandbox-exec",
+    ];
+    const node = ["--", "/nodejs/bin/node", "--eval", script];
+    const unconfined = await docker([...common, "--no-landlock", ...node, "unconfined"]);
+    assert.equal(unconfined.code, 0, unconfined.stderr);
+    const confined = await docker([...common, "--read", "/app/packages", ...node, "confined"]);
+    assert.equal(confined.code, 0, confined.stderr);
   });
 });

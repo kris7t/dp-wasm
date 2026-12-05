@@ -3,11 +3,12 @@ name = "dp-wasm-init"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Entrypoint of the dp-wasm container image: prepares cgroup confinement, then drops CAP_SYS_ADMIN"
+description = "Prepares the dp-wasm container and confines its sandbox host processes"
 license = "UNLICENSED"
 publish = false
 
 [dependencies]
+libc = "0.2.191"
 rustix = { version = "1.1.6", features = ["fs", "mount", "thread"] }
 
 [profile.release]

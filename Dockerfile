@@ -39,8 +39,8 @@ COPY --from=build /app /app
 COPY --from=bundle /src/bundle /app/packages/runtime-popcorn/bundle
 COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init
 # Confinement is mandatory in this image: grading fails instead of running
-# student code without cgroup limits or as root. Override with
-# -e DP_WASM_CONFINE=auto to run without cgroups where they are read-only.
-ENV DP_WASM_CONFINE=cgroup DP_WASM_SANDBOX_USER=required NODE_ENV=production
+# student code without cgroup limits, Landlock or its own unprivileged user.
+ENV DP_WASM_CONFINE=cgroup DP_WASM_SANDBOX_USER=required DP_WASM_LANDLOCK=required \
+    DP_WASM_SANDBOX_HELPER=/usr/local/bin/dp-wasm-init NODE_ENV=production
 WORKDIR /work
-ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "/nodejs/bin/node", "/app/packages/cli/dist/main.js"]
+ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "container-init", "/nodejs/bin/node", "/app/packages/cli/dist/main.js"]
