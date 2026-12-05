@@ -17,6 +17,7 @@ import * as z from "zod";
 const image = process.env["DP_WASM_IMAGE"];
 const example = join(import.meta.dirname, "../../../../examples/fib");
 const CONFINED = ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"];
+const USERS = ", students as 65534:65534, graders as 65533:65533";
 
 interface Run {
   code: number;
@@ -55,17 +56,17 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     );
     assert.equal(run.code, 0, run.stderr);
     assert.doesNotMatch(run.stderr, /dp-wasm-init/);
-    assert.match(run.stderr, /^sandbox: no cgroup confinement \(.*\), as uid 65534:65534$/m);
+    assert.match(run.stderr, new RegExp(`^sandbox: no cgroup confinement \\(.*\\)${USERS}$`, "m"));
     const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
     assert.equal(result?.score, 15);
   });
 
-  void it("grades confined, as nobody", async () => {
+  void it("grades confined, as separate unprivileged users", async () => {
     const run = await grade(CONFINED, "fib/submissions");
     assert.equal(run.code, 0, run.stderr);
     assert.match(
       run.stderr,
-      /^sandbox: cgroup confinement in \/sys\/fs\/cgroup\/, as uid 65534:65534$/m,
+      new RegExp(`^sandbox: cgroup confinement in /sys/fs/cgroup/${USERS}$`, "m"),
     );
 
     const results = new Map(

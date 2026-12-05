@@ -107,8 +107,12 @@ void describe("confinement settings", () => {
     assert.equal(parseConfineMode("cgroup"), "cgroup");
     assert.equal(parseConfineMode("yes"), undefined);
     assert.equal(parseSandboxUser("required"), "required");
-    assert.deepEqual(parseSandboxUser("1001"), { uid: 1001, gid: 1001 });
-    assert.deepEqual(parseSandboxUser("1001:100"), { uid: 1001, gid: 100 });
-    assert.equal(parseSandboxUser("bob"), undefined);
+    assert.deepEqual(parseSandboxUser("1001:100,1002"), {
+      student: { uid: 1001, gid: 100 },
+      grader: { uid: 1002, gid: 1002 },
+    });
+    assert.equal(parseSandboxUser("1001"), undefined);
+    assert.equal(parseSandboxUser("1001,1001:5"), undefined);
+    assert.equal(parseSandboxUser("bob,alice"), undefined);
   });
 });

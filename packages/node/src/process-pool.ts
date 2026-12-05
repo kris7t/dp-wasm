@@ -44,10 +44,12 @@ export interface ProcessPoolOptions {
   /** Memory a VM needs besides its Wasm memory (V8, threads, runtime files). Default 320 MiB. */
   vmOverheadBytes?: number;
   /**
-   * User the host processes run as: `auto` switches to `nobody` (65534) when
-   * running as root and keeps the current user otherwise; `required` is like
-   * `auto` but fails unless running as root. Defaults to the
-   * `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
+   * Users the host processes run as, one per role, so that a student
+   * escaping the sandbox can't signal or trace grader processes: `auto`
+   * switches to `nobody` (65534) for students and 65533 for graders when
+   * running as root with `CAP_SETUID` and `CAP_SETGID`, and keeps the current
+   * user otherwise; `required` is like `auto` but fails unless it can switch.
+   * Defaults to the `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
    */
   user?: SandboxUser;
   /** Receives notable events, such as a host process being OOM-killed. */
@@ -55,7 +57,12 @@ export interface ProcessPoolOptions {
 }
 
 export type ConfineMode = "auto" | "cgroup" | "none";
-export type SandboxUser = "auto" | "required" | "none" | { uid: number; gid: number };
+export interface UserId {
+  uid: number;
+  gid: number;
+}
+export type SandboxUsers = Record<VmRole, UserId>;
+export type SandboxUser = "auto" | "required" | "none" | SandboxUsers;
 
 /** Parses a `--confine` value or `DP_WASM_CONFINE`. */
 export function parseConfineMode(value: string): ConfineMode | undefined {
@@ -64,11 +71,19 @@ export function parseConfineMode(value: string): ConfineMode | undefined {
 
 /**
  * Parses a `--sandbox-user` value or `DP_WASM_SANDBOX_USER`: `auto`,
- * `required`, `none` or `<uid>[:<gid>]`.
+ * `required`, `none`, or the students' and the graders' users as
+ * `<uid>[:<gid>],<uid>[:<gid>]`, which must differ.
  */
 export function parseSandboxUser(value: string): SandboxUser | undefined {
   if (value === "auto" || value === "required" || value === "none") return value;
-  const match = /^(\d+)(?::(\d+))?$/.exec(value);
+  const [student, grader, ...rest] = value.split(",").map(parseUserId);
+  if (student === undefined || grader === undefined || rest.length > 0) return undefined;
+  if (student.uid === grader.uid) return undefined;
+  return { student, grader };
+}
+
+function parseUserId(value: string): UserId | undefined {
+  const match = /^(\d+)(?::(\d+))?$/.exec(value.trim());
   if (match === null) return undefined;
   const uid = Number(match[1]);
   return { uid, gid: match[2] === undefined ? uid : Number(match[2]) };
@@ -86,15 +101,19 @@ function fromEnvironment<T>(name: string, parse: (value: string) => T | undefine
 export interface Confinement {
   /** The delegated cgroup, or why there is none. */
   cgroup: { root: string } | { unavailable: string };
-  /** The user host processes run as, if switched. */
-  user: { uid: number; gid: number } | null;
+  /** The users host processes run as, per role, if switched. */
+  users: SandboxUsers | null;
 }
 
 const HEARTBEAT_MS = 5_000;
 const LEASE_ATTEMPTS = 2;
 const MiB = 1024 * 1024;
 const BASE_MEMORY = 128 * MiB;
-const NOBODY = { uid: 65534, gid: 65534 };
+/** Default users: `nobody` for students, the id below it for graders. */
+const DEFAULT_USERS: SandboxUsers = {
+  student: { uid: 65534, gid: 65534 },
+  grader: { uid: 65533, gid: 65533 },
+};
 const CAP_SETGID = 6n;
 const CAP_SETUID = 7n;
 
@@ -106,7 +125,7 @@ const CAP_SETUID = 7n;
  */
 export class ProcessPool implements VmProvider {
   readonly #options: Required<Omit<ProcessPoolOptions, "user">>;
-  readonly #user: { uid: number; gid: number } | null;
+  readonly #users: SandboxUsers | null;
   readonly #delegation: Promise<CgroupDelegation | { unavailable: string }>;
   readonly #groups: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
   readonly #waiting: Record<VmRole, (() => void)[]> = { student: [], grader: [] };
@@ -126,7 +145,7 @@ export class ProcessPool implements VmProvider {
       vmOverheadBytes: options.vmOverheadBytes ?? 320 * MiB,
       log: options.log ?? (() => undefined),
     };
-    this.#user = resolveUser(
+    this.#users = resolveUsers(
       options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
     );
     this.#delegation =
@@ -147,9 +166,9 @@ export class ProcessPool implements VmProvider {
       if (this.#options.confine === "cgroup") {
         throw new Error(`cgroup confinement is not available: ${delegation.unavailable}`);
       }
-      return { cgroup: delegation, user: this.#user };
+      return { cgroup: delegation, users: this.#users };
     }
-    return { cgroup: { root: delegation.root }, user: this.#user };
+    return { cgroup: { root: delegation.root }, users: this.#users };
   }
 
   async lease(runtime: string, options: VmOptions): Promise<Vm> {
@@ -245,7 +264,7 @@ export class ProcessPool implements VmProvider {
       stdio: ["ignore", "ignore", this.#options.inheritStderr ? "inherit" : "ignore", "ipc"],
       serialization: "advanced",
       env: {},
-      ...(this.#user ?? {}),
+      ...(this.#users?.[host.role] ?? {}),
     });
     host.attach(child);
     child.once("exit", () => {
@@ -294,19 +313,19 @@ export class ProcessPool implements VmProvider {
   }
 }
 
-function resolveUser(user: SandboxUser): { uid: number; gid: number } | null {
+function resolveUsers(user: SandboxUser): SandboxUsers | null {
   switch (user) {
     case "none":
       return null;
     case "auto":
-      return canSwitchUser() ? NOBODY : null;
+      return canSwitchUser() ? DEFAULT_USERS : null;
     case "required":
       if (!canSwitchUser()) {
         throw new Error(
           "switching the sandbox user requires running as root with CAP_SETUID and CAP_SETGID",
         );
       }
-      return NOBODY;
+      return DEFAULT_USERS;
     default:
       return user;
   }

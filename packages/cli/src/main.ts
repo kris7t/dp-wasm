@@ -31,9 +31,11 @@ Options:
       --confine <mode>    Confine sandbox processes in cgroups: auto (when a
                           delegated cgroup v2 subtree is available), cgroup
                           (required), none. Default: $DP_WASM_CONFINE, or auto
-      --sandbox-user <u>  User for sandbox processes: auto (nobody when running
-                          as root), required (nobody; fail unless root), none,
-                          or <uid>[:<gid>]. Default: $DP_WASM_SANDBOX_USER, or auto
+      --sandbox-user <u>  Users for sandbox processes: auto (when running as
+                          root: nobody for students, 65533 for graders),
+                          required (the same; fail unless possible), none, or
+                          <uid>[:<gid>],<uid>[:<gid>] for students and graders.
+                          Default: $DP_WASM_SANDBOX_USER, or auto
       --debug             Show sandbox host processes' stderr
   -h, --help              Show this help
 `;
@@ -80,7 +82,7 @@ async function main(): Promise<number> {
   const user = sandboxUser === undefined ? undefined : parseSandboxUser(sandboxUser);
   if (sandboxUser !== undefined && user === undefined) {
     process.stderr.write(
-      "dp-grade: --sandbox-user must be auto, required, none or <uid>[:<gid>]\n",
+      "dp-grade: --sandbox-user must be auto, required, none or two different <uid>[:<gid>]\n",
     );
     return 2;
   }
@@ -132,10 +134,10 @@ function describe(confinement: Confinement): string {
     "root" in confinement.cgroup
       ? `cgroup confinement in ${confinement.cgroup.root}`
       : `no cgroup confinement (${confinement.cgroup.unavailable})`;
+  const { users } = confinement;
+  const id = ({ uid, gid }: { uid: number; gid: number }) => `${String(uid)}:${String(gid)}`;
   const user =
-    confinement.user === null
-      ? ""
-      : `, as uid ${String(confinement.user.uid)}:${String(confinement.user.gid)}`;
+    users === null ? "" : `, students as ${id(users.student)}, graders as ${id(users.grader)}`;
   return `sandbox: ${cgroup}${user}`;
 }
 

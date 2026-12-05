@@ -31,7 +31,8 @@ tests are scored), and `--debug` shows the sandbox host processes' stderr.
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 `systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.
-When running as root, they run as `nobody` (`--sandbox-user`; `required`
+When running as root, they run as unprivileged users, `nobody` (65534) for
+students and 65533 for graders (`--sandbox-user`; `required`
 fails unless that is possible). Both settings can also come from
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
@@ -47,7 +48,8 @@ docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
   -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
 ```
 
-The image requires cgroup confinement and runs sandbox processes as `nobody`.
+The image requires cgroup confinement and runs sandbox processes as
+unprivileged users (65534 for students, 65533 for graders).
 `--cap-add SYS_ADMIN` lets its entrypoint make the container's cgroup
 namespace writable; before starting the grader, it drops that and every other
 capability except `SETUID`, `SETGID` and `KILL`.
@@ -65,7 +67,7 @@ docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL 
   -e DP_WASM_CONFINE=auto -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions
 ```
 
-(`SETUID`/`SETGID` let the grader run sandbox processes as `nobody`; `KILL`
+(`SETUID`/`SETGID` let the grader run sandbox processes as unprivileged users; `KILL`
 lets it stop a hung one.) Set the container's own limits as usual
 (`--memory`, `--pids-limit`, `--network none`). See "Container image" in the
 architecture for the details.
