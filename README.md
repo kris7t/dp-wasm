@@ -6,7 +6,7 @@ for the design and the findings of the proof of concept it is based on.
 
 ## Setup
 
-Requires Node.js 24 or later, and Elixir 1.20.4 on Erlang/OTP 29 to build the
+Requires Node.js 26 or later, and Elixir 1.20.4 on Erlang/OTP 29 to build the
 Popcorn runtime bundle (the versions Popcorn 1.0.2 is built against).
 
 ```sh
@@ -54,6 +54,12 @@ fails unless that is possible). Both settings can also come from
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
 
+The `auto` defaults suit development. For real submissions, require both
+(`--confine cgroup --sandbox-user required`, as the container image does), and
+add the outer limits described under [Docker](#docker): host processes are
+denied network access by Node's permission model, but that is only a second
+layer.
+
 An assignment is a directory with an `assignment.json` and grader scripts; see
 [examples/fib](examples/fib) and the "Grader libraries" section of the architecture.
 
@@ -62,6 +68,7 @@ An assignment is a directory with an `assignment.json` and grader scripts; see
 ```sh
 docker build -t dp-wasm .
 docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  --network none --memory 8g --pids-limit 2048 --cpus 4 \
   -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
 ```
 
@@ -75,18 +82,26 @@ capability except `SETUID`, `SETGID` and `KILL`.
 (`docker-default`, or Podman's `containers-default-*`) before starting the
 grader. Without them, grading fails with an explanation.
 
+The other options are the container-wide limits, which bound everything the
+per-process cgroups don't (the coordinator included); size them for the
+concurrency (`-j`). Nothing in the image needs the network: Node's permission
+model already denies it to sandbox host processes, and `--network none` keeps
+an escape past it offline too.
+
 To grade without cgroups instead, set `-e DP_WASM_CONFINE=auto`; then the
 container needs no extra privileges at all, and can even drop most of the
 default ones:
 
 ```sh
 docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+  --network none --memory 8g --pids-limit 2048 --cpus 4 \
   -e DP_WASM_CONFINE=auto -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions
 ```
 
 (`SETUID`/`SETGID` let the grader run sandbox processes as unprivileged users; `KILL`
-lets it stop a hung one.) Set the container's own limits as usual
-(`--memory`, `--pids-limit`, `--network none`). See "Container image" in the
+lets it stop a hung one.) Without per-process cgroups, a submission that
+exhausts memory can only be stopped at the container's limit, where the
+kernel prefers to kill sandbox host processes. See "Container image" in the
 architecture for the details.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) lints and tests

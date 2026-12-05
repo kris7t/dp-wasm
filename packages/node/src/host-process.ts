@@ -1,7 +1,7 @@
 /**
  * Entry point of a sandbox host process: runs VMs in worker threads and
- * serves them to the coordinator over stdin and the pipe at `CHANNEL_FD`. Started by {@link ProcessPool}
- * under Node's permission model.
+ * serves them to the coordinator over stdin and the pipe at `CHANNEL_FD`.
+ * Started by the process pool under Node's permission model.
  */
 import { createWriteStream } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -15,6 +15,14 @@ import { installWebWorkerGlobals } from "./web-worker.ts";
 
 const HostConfig = z.strictObject({ warm: z.int().nonnegative() });
 export type HostConfig = z.infer<typeof HostConfig>;
+
+// The permission model denies network access since Node 25, unless
+// --allow-net is given. Refuse to run without it rather than serve VMs with
+// network access (e.g. on an older Node, where `has("net")` is unknown).
+if (!deniesNetwork()) {
+  console.error("[host] refusing to run: Node's permission model must deny network access");
+  process.exit(1);
+}
 
 installWebWorkerGlobals();
 
@@ -38,3 +46,13 @@ serveVmProvider(peer, provider);
 peer.onClose(() => {
   void provider.close().finally(() => process.exit(0));
 });
+
+function deniesNetwork(): boolean {
+  try {
+    // Only present under --permission, whatever the types say.
+    const permission = process.permission as typeof process.permission | undefined;
+    return permission !== undefined && !permission.has("net");
+  } catch {
+    return false;
+  }
+}

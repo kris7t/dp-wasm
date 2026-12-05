@@ -114,8 +114,9 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
   - **Popcorn's `run_js`** is always callable from Elixir and makes the host evaluate a JS string. The host must override it, and the process should also run with `--disallow-code-generation-from-strings`.
   - **Emscripten's socket emulation** is linked in and implemented on top of `WebSocket`.
 - **Defense in depth:**
-  - Sandbox hosts run with `--permission`: no filesystem writes, reads limited to the runtime assets, no network, no child processes, no addons and no eval.
+  - Sandbox hosts run with `--permission`: no filesystem writes, reads limited to the runtime assets, no network (denied by the permission model since Node 25; host processes refuse to start unless it is), no child processes, no addons and no eval.
   - Worker scopes have their network APIs deleted.
+- **Node's permission model is not a boundary.** Node describes it as a seat belt against trusted code's mistakes, with no guarantees against malicious code. [Node.js permissions](https://nodejs.org/api/permissions.html) So the operating system provides the boundary around host processes: unprivileged users, cgroups, and, in the container, separate namespaces (`--network none`), seccomp and AppArmor. Real submissions need confinement and separate users (`--confine cgroup --sandbox-user required`, the image's defaults); `auto` is for development.
 - **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
   - The host validates the shape and size of each reply and enforces all deadlines with its own clocks.
   - The grader library decodes defensively.
@@ -271,7 +272,7 @@ interface JobResult {
 
 ## Repository layout
 
-npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 24.
+npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 26.
 
 | Package                               | Environment | Contents                                                                                                                            |
 | ------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -461,10 +462,9 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 
 ## Open items
 
-- The remaining steps of the [security hardening plan](docs/security-hardening.md).
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
 - Compiling grader scripts once per assignment instead of evaluating them for every job.
 - Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again in isolation (see `retried`), but the cause is unknown.
-- REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.
+- REST service: persistence, priorities (pre-submission vs. final), authentication, LTI. The server needs the network, but its host processes must not get it: run them in a network namespace without interfaces, e.g. in a separate grading container with `--network none` that the server talks to over a socket or a queue, with Node's network permission as the second layer.

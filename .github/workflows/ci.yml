@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       - run: npm run format:check
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       # Popcorn 1.0.2 is built against Elixir 1.20 on OTP 29.
       - uses: erlef/setup-beam@v1
@@ -107,7 +107,7 @@ jobs:
           cache-to: type=gha,mode=max
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
       - run: npm ci
       # The runner has cgroup v2 and AppArmor, so the entrypoint's remount and

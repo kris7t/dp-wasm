@@ -335,7 +335,7 @@ void describe(
       });
       assert.equal(result.status, "graded");
       const [structs] = result.tests;
-      assert.equal(structs?.status, "passed", structs?.feedback);
+      assert.equal(structs?.status, "passed", structs?.feedback ?? "");
     });
 
     void it("rejects replies outside the transfer encoding", async () => {
@@ -405,7 +405,7 @@ void describe(
       });
       assert.equal(result.status, "graded");
       const [forged] = result.tests;
-      assert.equal(forged?.status, "passed", forged?.feedback);
+      assert.equal(forged?.status, "passed", forged?.feedback ?? "");
     });
 
     void it("enumerates shaped Elixir streams on demand in the student session", async () => {
@@ -489,7 +489,7 @@ void describe(
         ],
       });
       assert.equal(result.status, "grader_error");
-      assert.equal(result.tests[0]?.status, "passed", result.tests[0]?.feedback);
+      assert.equal(result.tests[0]?.status, "passed", result.tests[0]?.feedback ?? "");
       assert.equal(result.tests[1]?.status, "timeout");
       assert.equal(result.tests[1].feedback, "observed cumulative stream timeout");
       assert.ok((result.tests[1].studentVmMs ?? 0) >= 850);

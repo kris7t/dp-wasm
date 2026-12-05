@@ -27,14 +27,14 @@ RUN MIX_ENV=prod mix popcorn.cook --out-dir /src/bundle \
     && find /src/bundle \( -name '*.br' -o -name '*.gz' \) -delete
 
 # ---- Build the TypeScript packages ----
-FROM node:24.23.0-trixie-slim AS build
+FROM node:26.13.1-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
 COPY packages packages
 RUN npm ci && npx tsc -b && npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----
-FROM gcr.io/distroless/nodejs24-debian13
+FROM gcr.io/distroless/nodejs26-debian13
 COPY --from=build /app /app
 COPY --from=bundle /src/bundle /app/packages/runtime-popcorn/bundle
 COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init

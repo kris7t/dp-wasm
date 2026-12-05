@@ -2,7 +2,7 @@
 
 ## Repository conventions
 
-- Use Node.js 24 or later and run npm commands from the workspace root. Use `npm ci` for a clean install from `package-lock.json`.
+- Use Node.js 26 or later and run npm commands from the workspace root. Use `npm ci` for a clean install from `package-lock.json`.
 - Start with [README.md](README.md) for the CLI and development workflow and [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries, the grading lifecycle, and the security model.
 - Keep `packages/protocol`, `packages/core`, and `packages/runtime-*` portable across Node and browsers. Use Web APIs there and put Node hosting and filesystem code in `packages/node`. The batch CLI lives in `packages/cli`.
 - Use erasable TypeScript and explicit `.ts` extensions on relative imports. Development and tests use `node --conditions=source` to load source directly. `npm run build` uses `tsc -b` to emit `dist/`.
