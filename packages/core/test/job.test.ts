@@ -393,6 +393,20 @@ void describe("compileGraders", () => {
     });
   });
 
+  void it("refuses a plan its grader couldn't begin, e.g. a negative maximum score", async () => {
+    const { provider } = setup({
+      g: [test("fine", 2, () => Promise.resolve()), test("typo", -1, () => Promise.resolve())],
+    });
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+      message: /^grader g does not compile: test "typo" is invalid: .*maxScore/s,
+    });
+    const result = await runJob(provider, job);
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /test "typo" is invalid/);
+    assert.equal(result.maxScore, 0);
+  });
+
   void it("lets a job compile a grader that wasn't compiled ahead", async () => {
     const { runtime, provider } = setup({});
     const result = await runJob(provider, spec("S", ["GRADER ERROR"]));

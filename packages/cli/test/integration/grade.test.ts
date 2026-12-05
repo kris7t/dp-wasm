@@ -460,6 +460,25 @@ void describe(
       );
     });
 
+    void it("rejects a test's max_score outside the protocol's range", async () => {
+      const grader = {
+        name: "weights",
+        fileName: "weights.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "typo", max_score: -1 do
+          _ -> :pass
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        { message: /the max_score of test "typo" must be a number from 0 to 1000000, got: -1/ },
+      );
+    });
+
     void it("rejects tests that end with a bare student call", async () => {
       const grader = {
         name: "bare",

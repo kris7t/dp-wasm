@@ -1,4 +1,4 @@
-import type { GraderHost } from "@dp-wasm/protocol";
+import type { GraderHost, PlannedTest } from "@dp-wasm/protocol";
 
 export type VmRole = "student" | "grader";
 
@@ -88,14 +88,7 @@ export type GraderBuild =
  * A test a grader defines, known once the grader is compiled: a job runs
  * each in a fresh grader VM, and records each, also if it couldn't run.
  */
-export interface PlannedTest {
-  name: string;
-  maxScore: number;
-  /** The test's student VM time budget, if it lowers the assignment's. */
-  timeoutMs?: number | undefined;
-  /** The test's grader wall-clock budget, if it overrides the assignment's. */
-  graderTimeoutMs?: number | undefined;
-}
+export type { PlannedTest };
 
 /**
  * One running instance of a runtime. VMs are single-use: lease one, use it for

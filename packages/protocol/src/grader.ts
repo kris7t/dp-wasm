@@ -28,6 +28,14 @@ export const BeginTestRequest = z.strictObject({
 });
 export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 
+/**
+ * A test a grader defines, as compiling the grader reports it: what its
+ * `beginTest` will request, under the same constraints, so a plan can be
+ * checked before any job runs it.
+ */
+export const PlannedTest = BeginTestRequest.omit({ type: true });
+export type PlannedTest = z.infer<typeof PlannedTest>;
+
 export const CallRequest = z.strictObject({
   type: z.literal("call"),
   testId: z.string(),

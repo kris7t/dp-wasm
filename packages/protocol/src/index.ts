@@ -22,6 +22,7 @@ export {
   GraderReply,
   graderReplySchema,
   GraderRequest,
+  PlannedTest,
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";
 export {

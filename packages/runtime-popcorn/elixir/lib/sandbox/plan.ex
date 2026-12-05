@@ -71,12 +71,18 @@ defmodule Sandbox.Plan do
               "not in another module (#{inspect(module)})"
     end
 
-    unless is_binary(name), do: raise(ArgumentError, "a test name must be a string")
+    unless is_binary(name) and name != "" and String.length(name) <= 500,
+      do: raise(ArgumentError, "a test name must be a string of 1 to 500 characters")
+
     unless Keyword.keyword?(opts), do: raise(ArgumentError, "test options must be a keyword list")
     Keyword.validate!(opts, [:max_score, :timeout, :grader_timeout])
 
-    unless is_number(Keyword.get(opts, :max_score, 1)) do
-      raise ArgumentError, "the max_score of test #{inspect(name)} must be a number"
+    max_score = Keyword.get(opts, :max_score, 1)
+
+    unless is_number(max_score) and max_score >= 0 and max_score <= 1_000_000 do
+      raise ArgumentError,
+            "the max_score of test #{inspect(name)} must be a number from 0 to 1000000, " <>
+              "got: #{inspect(max_score)}"
     end
 
     data!(opts, "the options of test #{inspect(name)}")
