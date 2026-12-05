@@ -8,6 +8,7 @@ export {
   parseMemorySize,
   Visibility,
 } from "./assignment.ts";
+export { Timeout } from "./duration.ts";
 export {
   BeginTestReply,
   BeginTestRequest,

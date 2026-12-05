@@ -16,14 +16,18 @@ const minimal = {
 
 void describe("parseMemorySize", () => {
   void it("parses units", () => {
-    assert.equal(parseMemorySize("256M"), 256 * 1024 * 1024);
-    assert.equal(parseMemorySize("2g"), 2 * 1024 ** 3);
-    assert.equal(parseMemorySize("64K"), 64 * 1024);
     assert.equal(parseMemorySize(4096), 4096);
+    assert.equal(parseMemorySize("256 MiB"), 256 * 1024 ** 2);
+    assert.equal(parseMemorySize("1.5 GB"), 1_500_000_000);
   });
 
   void it("rejects garbage", () => {
     assert.throws(() => parseMemorySize("lots"), ManifestError);
+    assert.throws(() => parseMemorySize("64 MB extra"), ManifestError);
+    assert.throws(() => parseMemorySize("0 MiB"), ManifestError);
+    assert.throws(() => parseMemorySize("256M"), ManifestError);
+    assert.throws(() => parseMemorySize("1 iB"), ManifestError);
+    assert.throws(() => parseMemorySize("1 EiB"), ManifestError);
     assert.throws(() => parseMemorySize(-1), ManifestError);
   });
 });
@@ -38,18 +42,28 @@ void describe("parseAssignmentManifest", () => {
   void it("parses limits", () => {
     const manifest = parseAssignmentManifest({
       ...minimal,
-      limits: { testTimeoutMs: 500, graderTimeoutMs: 5_000, memory: "128M" },
+      limits: {
+        compileTimeout: "1.5s",
+        loadTimeout: "0.5 min",
+        testTimeout: "500ms",
+        graderTimeout: 5_000,
+        jobTimeout: "2 minutes",
+        memory: "128 MiB",
+      },
     });
+    assert.equal(manifest.limits.compileTimeoutMs, 1_500);
+    assert.equal(manifest.limits.loadTimeoutMs, 30_000);
     assert.equal(manifest.limits.testTimeoutMs, 500);
     assert.equal(manifest.limits.graderTimeoutMs, 5_000);
+    assert.equal(manifest.limits.jobTimeoutMs, 120_000);
     assert.equal(manifest.limits.memoryBytes, 128 * 1024 * 1024);
   });
 
   void it("reports the offending field", () => {
     assert.throws(() => parseAssignmentManifest({ ...minimal, runtime: "" }), /runtime/);
     assert.throws(
-      () => parseAssignmentManifest({ ...minimal, limits: { testTimeout: 1 } }),
-      /testTimeout/,
+      () => parseAssignmentManifest({ ...minimal, limits: { testTimeoutSeconds: 1 } }),
+      /testTimeoutSeconds/,
     );
     assert.throws(
       () =>
@@ -60,5 +74,18 @@ void describe("parseAssignmentManifest", () => {
       /graders\[0\]\.visibility/,
     );
     assert.throws(() => parseAssignmentManifest({ ...minimal, graders: [] }), /at graders/);
+  });
+
+  void it("rejects suffixed keys and invalid timeouts", () => {
+    assert.throws(
+      () => parseAssignmentManifest({ ...minimal, limits: { testTimeoutMs: 1 } }),
+      /testTimeoutMs/,
+    );
+    for (const testTimeout of ["1", "", "2 elephants", "0s", "-1s", "9999999999999999s", 0, 0.5]) {
+      assert.throws(
+        () => parseAssignmentManifest({ ...minimal, limits: { testTimeout } }),
+        /testTimeout/,
+      );
+    }
   });
 });

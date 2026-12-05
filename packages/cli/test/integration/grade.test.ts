@@ -224,7 +224,7 @@ void describe(
                 assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
             end
 
-            Sandbox.test "student budget", timeout: 850 do
+            Sandbox.test "student budget", timeout: "850ms" do
               t ->
                 {:ok, items} = Sandbox.call(t, Solution, :slow_items, [], return: {:stream, :value})
                 Process.sleep(950)
@@ -234,7 +234,7 @@ void describe(
                 {:fail, "observed cumulative stream timeout"}
             end
 
-            Sandbox.test "stalled grader", grader_timeout: 1500 do
+            Sandbox.test "stalled grader", grader_timeout: "1.5s" do
               _ ->
                 IO.puts("grader started")
                 Process.sleep(:infinity)

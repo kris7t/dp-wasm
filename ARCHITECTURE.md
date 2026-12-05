@@ -192,13 +192,13 @@ examples/fib/
   "submission": { "fileName": "solution.exs", "maxBytes": 100000 },
   // Every limit is optional; these are the defaults.
   "limits": {
-    "compileTimeoutMs": 10000,
-    "loadTimeoutMs": 5000,
-    "testTimeoutMs": 2000, // cumulative student VM request time; beginTest may lower it
-    "graderTimeoutMs": 15000, // default grader wall time per test; beginTest can override it
-    "jobTimeoutMs": 120000,
-    "memory": "256M",
-    "graderMemory": "512M",
+    "compileTimeout": "10s",
+    "loadTimeout": "5s",
+    "testTimeout": "2s", // cumulative student VM request time; beginTest may lower it
+    "graderTimeout": "15s", // default grader wall time per test; beginTest can override it
+    "jobTimeout": "2m",
+    "memory": "256 MiB",
+    "graderMemory": "512 MiB",
     "outputBytes": 65536,
     "payloadBytes": 1048576,
   },
@@ -224,7 +224,7 @@ examples/fib/
 
 **Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files; code only hidden graders need belongs in files only they include.
 
-The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name.
+The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name. Manifest timeouts accept `ms` duration strings rounded to whole milliseconds or integer milliseconds. Memory accepts SI sizes such as `"1 GB"`, IEC sizes such as `"256 MiB"`, or integer bytes. [ms](https://github.com/vercel/ms), [bytes-iec](https://github.com/Saevon/bytes.js)
 
 A job produces this result; the host owns the schema:
 
@@ -324,8 +324,8 @@ Sandbox.test "fib(10) == 55" do
   t -> assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
 end
 
-# Options include max_score, timeout (student VM ms), and grader_timeout (wall ms).
-Sandbox.test "stack keeps its state", max_score: 2, timeout: 500 do
+# Options include max_score, timeout (student VM time), and grader_timeout (wall time).
+Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   t ->
     {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
     {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
@@ -341,7 +341,7 @@ Sandbox.test "naturals is a lazy stream" do
 end
 ```
 
-- **`Sandbox.test`** binds the test handle in the arrow clause. Use `Sandbox.run_test(name, opts, fun)` when the test body is already a callback.
+- **`Sandbox.test`** binds the test handle in the arrow clause. Use `Sandbox.run_test(name, opts, fun)` when the test body is already a callback. Both accept duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 - **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
@@ -366,7 +366,7 @@ Put each output annotation directly where the variable occurs in the goal, as `V
    ;  test_fail(T, "expected fib(10, 55)")
    ).
 
-:- test_case("solver keeps its state", [max_score(2), timeout(500)], T),
+:- test_case("solver keeps its state", [max_score(2), timeout("500ms"), grader_timeout("2s")], T),
    (  student_call(T, new_solver(p1, S0@handle)),
       student_call(T, step(S0, R@value-S1@handle)),
       student_call(T, solutions(S1, N@value)),
@@ -379,6 +379,8 @@ Put each output annotation directly where the variable occurs in the goal, as `V
    findall(P, student_call(T, path(a, z, P@value)), Ps),
    (  msort(Ps, [[a, b, z], [a, c, z]]) -> test_pass(T) ; test_fail(T, "wrong paths") ).
 ```
+
+The planned `timeout/1` and `grader_timeout/1` options accept duration strings for the student VM budget and the grader wall-clock budget, respectively.
 
 Use normal Prolog control constructs to consume answers, such as `once/1` for the first answer and `findall/3` to collect them. A student-side engine can retain the goal's choice points between IPC requests. In the grader, `setup_call_cleanup/3` can release the engine when the query is exhausted, cut, or unwound by an exception. Student exceptions and sandbox failures surface as grader exceptions. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates), [cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup/3)
 

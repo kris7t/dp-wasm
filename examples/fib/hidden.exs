@@ -3,7 +3,7 @@ import ExUnit.Assertions
 require Sandbox
 
 for n <- [0, 1, 20], do: FibChecks.fib_test(n)
-FibChecks.fib_test(90, max_score: 2, timeout: 500)
+FibChecks.fib_test(90, max_score: 2, timeout: "500ms")
 
 Sandbox.test "fib(-1) raises ArgumentError" do
   t ->

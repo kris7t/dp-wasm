@@ -36,8 +36,12 @@ the output collected up to that point.
 The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for
 the job. Job-level `studentVmMs` sums student VM request time across tests,
 and `gradingWallMs` covers the grading phase after compilation. The manifest's
-`graderTimeoutMs` defaults to 15 seconds per test. Elixir graders can pass
-`grader_timeout: ms` to the `Sandbox.test` macro to override it.
+`graderTimeout` defaults to `"15s"` per test. Elixir graders can pass an
+override such as `grader_timeout: "30s"` to `Sandbox.test`.
+
+Manifest timeouts accept duration strings such as `"500ms"` and `"2m"`, or
+integer milliseconds. Memory accepts sizes such as `"256 MiB"` and `"1 GB"`,
+or integer bytes.
 
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run

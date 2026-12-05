@@ -56,10 +56,12 @@ defmodule Sandbox do
   ## Options
 
     * `:max_score` - defaults to 1.
-    * `:timeout` - cumulative milliseconds for student VM requests in the test;
-      can only lower the assignment's budget.
-    * `:grader_timeout` - overrides the wall-clock budget for this test, in
-      milliseconds. On expiry the coordinator stops the grader VM.
+    * `:timeout` - cumulative time for student VM requests in the test, such as
+      `"500ms"` or `"2s"`. It can only lower the assignment's budget.
+    * `:grader_timeout` - overrides the wall-clock budget for this test, such as
+      `"10s"`. On expiry the coordinator stops the grader VM.
+
+  Integer timeouts are still accepted as milliseconds.
   """
   defmacro test(name, opts \\ [], do: clauses) do
     unless is_list(clauses) and clauses != [] and

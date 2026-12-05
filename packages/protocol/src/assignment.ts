@@ -1,18 +1,19 @@
+import bytes from "bytes-iec";
 import * as z from "zod";
+
+import { Timeout } from "./duration.ts";
 
 const MiB = 1024 * 1024;
 
-/** Parses sizes like `"256M"`, `"2G"`, `"64K"` or a plain byte count. */
+/** Parses SI and IEC sizes and plain byte counts. */
 export function parseMemorySize(value: string | number): number {
-  if (typeof value === "number") {
-    if (Number.isSafeInteger(value) && value > 0) return value;
-    throw new ManifestError(`invalid memory size: ${String(value)}`);
+  try {
+    const size = bytes.parse(typeof value === "string" ? value.trim() : value);
+    if (size !== null && Number.isSafeInteger(size) && size > 0) return size;
+  } catch {
+    // Report parser errors as invalid memory sizes too.
   }
-  const match = /^(\d+)([KMG]?)$/i.exec(value.trim());
-  if (match === null) throw new ManifestError(`invalid memory size: ${value}`);
-  const [, digits = "", unit = ""] = match;
-  const scale = { "": 1, K: 1024, M: MiB, G: 1024 * MiB }[unit.toUpperCase()] ?? 1;
-  return Number(digits) * scale;
+  throw new ManifestError(`invalid memory size: ${String(value)}`);
 }
 
 const positiveInt = z.int().positive();
@@ -60,23 +61,29 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   payloadBytes: 1 * MiB,
 });
 
-/** `limits` as written in `assignment.json`: memory sizes as strings, defaults filled in. */
+/** Manifest limits, normalized to milliseconds and bytes with defaults filled in. */
 export const Limits = z
   .strictObject({
-    compileTimeoutMs: positiveInt.default(DEFAULT_LIMITS.compileTimeoutMs),
-    loadTimeoutMs: positiveInt.default(DEFAULT_LIMITS.loadTimeoutMs),
-    testTimeoutMs: positiveInt.default(DEFAULT_LIMITS.testTimeoutMs),
-    graderTimeoutMs: positiveInt.default(DEFAULT_LIMITS.graderTimeoutMs),
-    jobTimeoutMs: positiveInt.default(DEFAULT_LIMITS.jobTimeoutMs),
+    compileTimeout: Timeout.default(DEFAULT_LIMITS.compileTimeoutMs),
+    loadTimeout: Timeout.default(DEFAULT_LIMITS.loadTimeoutMs),
+    testTimeout: Timeout.default(DEFAULT_LIMITS.testTimeoutMs),
+    graderTimeout: Timeout.default(DEFAULT_LIMITS.graderTimeoutMs),
+    jobTimeout: Timeout.default(DEFAULT_LIMITS.jobTimeoutMs),
     memory: memorySize.optional(),
     graderMemory: memorySize.optional(),
     outputBytes: positiveInt.default(DEFAULT_LIMITS.outputBytes),
     payloadBytes: positiveInt.default(DEFAULT_LIMITS.payloadBytes),
   })
-  .transform(({ memory, graderMemory, ...rest }): Limits => ({
-    ...rest,
-    memoryBytes: memory ?? DEFAULT_LIMITS.memoryBytes,
-    graderMemoryBytes: graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
+  .transform((limits): Limits => ({
+    compileTimeoutMs: limits.compileTimeout,
+    loadTimeoutMs: limits.loadTimeout,
+    testTimeoutMs: limits.testTimeout,
+    graderTimeoutMs: limits.graderTimeout,
+    jobTimeoutMs: limits.jobTimeout,
+    memoryBytes: limits.memory ?? DEFAULT_LIMITS.memoryBytes,
+    graderMemoryBytes: limits.graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
+    outputBytes: limits.outputBytes,
+    payloadBytes: limits.payloadBytes,
   }));
 
 export const Visibility = z.enum(["public", "hidden"]);

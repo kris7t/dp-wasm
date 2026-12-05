@@ -5,8 +5,8 @@
     "maxBytes": 20000
   },
   "limits": {
-    "testTimeoutMs": 1000,
-    "memory": "256M"
+    "testTimeout": "1s",
+    "memory": "256 MiB"
   },
   "graders": [
     {

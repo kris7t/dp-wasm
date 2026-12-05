@@ -3,12 +3,13 @@
  * protocol. Events arrive through Popcorn's `onEvent` as plain objects with
  * snake_case keys; replies go back to the requesting process with `trySend`.
  */
-import type {
-  BeginTestReply,
-  CallReply,
-  EndTestReply,
-  GraderHost,
-  GraderRequest,
+import {
+  type BeginTestReply,
+  type CallReply,
+  type EndTestReply,
+  type GraderHost,
+  type GraderRequest,
+  Timeout,
 } from "@dp-wasm/protocol";
 import * as z from "zod";
 
@@ -27,8 +28,8 @@ const Event = z.discriminatedUnion("type", [
     reply_to: z.unknown(),
     name: z.string(),
     max_score: z.number(),
-    timeout_ms: z.int().positive().optional(),
-    grader_timeout_ms: z.int().positive().optional(),
+    timeout_ms: Timeout.optional(),
+    grader_timeout_ms: Timeout.optional(),
   }),
   z.strictObject({
     type: z.literal("call"),
