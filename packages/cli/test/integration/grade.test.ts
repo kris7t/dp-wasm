@@ -272,6 +272,42 @@ void describe(
       assert.match(log.join("\n"), /retired a student host process: no VM within 1 ms/);
     });
 
+    void it("keeps a slot taken while a VM boots for an abandoned lease", async () => {
+      const single = new ProcessPool({ studentProcesses: 1, slotsPerProcess: 1, warm: 0 });
+      const options = {
+        role: "student",
+        memoryBytes: assignment.manifest.limits.memoryBytes,
+        outputBytes: 1024,
+        payloadBytes: 1024,
+      } as const;
+      const timed = async (signal?: AbortSignal) => {
+        const started = performance.now();
+        const vm = await single.lease("popcorn", options, signal);
+        const ms = performance.now() - started;
+        vm.dispose();
+        await vm.exited;
+        return ms;
+      };
+      try {
+        await timed(); // Starts the host process.
+        const bootMs = await timed();
+
+        // Abandoned long before its VM boots.
+        await assert.rejects(single.lease("popcorn", options, AbortSignal.timeout(20)), {
+          name: "TimeoutError",
+        });
+        // The only slot stays taken until the abandoned VM has booted and
+        // stopped, so this boots after it, not alongside it (about 1x).
+        const waitedMs = await timed();
+        assert.ok(
+          waitedMs > 1.5 * bootMs,
+          `waited ${waitedMs.toFixed(0)} ms; one boot takes ${bootMs.toFixed(0)} ms`,
+        );
+      } finally {
+        await single.close();
+      }
+    });
+
     void it("transfers only data structures the grader accepts", async () => {
       const spec = jobSpec(
         assignment,

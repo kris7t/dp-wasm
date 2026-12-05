@@ -135,11 +135,18 @@ export class ProcessPool implements VmProvider {
       // Waiting for a free slot is bounded by `signal` only: a full pool is
       // not a lost host.
       const host = await this.#acquire(options.role, signal);
+      let abandoned: Promise<unknown> | undefined;
       try {
-        const vm = await this.#leaseFrom(host, runtime, options, signal);
+        const vm = await this.#leaseFrom(host, runtime, options, signal, (settled) => {
+          abandoned = settled;
+        });
         return this.#trackSlot(host, vm);
       } catch (error) {
-        this.#release(host);
+        // A VM may still be booting for an abandoned lease: its slot stays
+        // taken until it is gone, so the host never runs more VMs than it has
+        // slots for.
+        if (abandoned === undefined) this.#release(host);
+        else this.#releaseWhen(host, abandoned, "a VM booted for an abandoned lease did not stop");
         if (!(error instanceof HostLostError) || signal?.aborted || attempt >= LEASE_ATTEMPTS) {
           throw error;
         }
@@ -163,7 +170,8 @@ export class ProcessPool implements VmProvider {
           this.#isolated.add(host);
           hosts.set(options.role, host);
         }
-        return this.#leaseFrom(host, runtime, options, signal);
+        // The isolated host isn't slot-counted, and is killed after the job.
+        return this.#leaseFrom(host, runtime, options, signal, () => undefined);
       },
       close: () => {
         closed = true;
@@ -184,6 +192,7 @@ export class ProcessPool implements VmProvider {
     runtime: string,
     options: VmOptions,
     signal: AbortSignal | undefined,
+    onAbandoned: (settled: Promise<unknown>) => void,
   ): Promise<Vm> {
     const { leaseTimeoutMs } = this.#options;
     const timeout = new AbortController();
@@ -194,10 +203,26 @@ export class ProcessPool implements VmProvider {
     }, leaseTimeoutMs);
     const bounded =
       signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
+    let leased: Promise<Vm> | undefined;
     try {
       await abortable(host.ready, bounded);
-      return await host.provider.lease(runtime, options, bounded);
+      // Not aborted by `bounded` itself: if the lease is abandoned, the VM
+      // that may still arrive is disposed here, and `onAbandoned` learns
+      // when that is done.
+      leased = host.provider.lease(runtime, options);
+      return await abortable(leased, bounded);
     } catch (error) {
+      if (leased !== undefined && bounded.aborted) {
+        onAbandoned(
+          leased.then(
+            (late) => {
+              late.dispose();
+              return late.exited;
+            },
+            () => undefined,
+          ),
+        );
+      }
       if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
         this.#options.log(
           `retired a ${host.role} host process: no VM within ${String(leaseTimeoutMs)} ms`,
@@ -208,6 +233,27 @@ export class ProcessPool implements VmProvider {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Frees `host`'s slot once `done` settles; if that takes longer than a VM
+   * may take to boot and stop, frees it anyway and retires the host, which
+   * is killed once its other VMs are done.
+   */
+  #releaseWhen(host: HostProcess, done: Promise<unknown>, stuck: string): void {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.#release(host);
+    };
+    void done.then(release, release);
+    setTimeout(() => {
+      if (released) return;
+      this.#options.log(`retired a ${host.role} host process: ${stuck}`);
+      host.retiring = true;
+      release();
+    }, this.#options.leaseTimeoutMs + DISPOSE_GRACE_MS).unref();
   }
 
   /**
