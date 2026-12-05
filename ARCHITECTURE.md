@@ -23,7 +23,7 @@ The design is based on a proof of concept; its measurements, the attacks that we
 | **VM**         | One running instance of a runtime in its own worker thread or threads. It is killable at any moment with `Worker.terminate()`. A VM is used for exactly one purpose and then discarded. |
 | **Role**       | Either _student_ (runs untrusted code) or _grader_ (runs trusted grader code on untrusted data).                                                                                        |
 | **Artifact**   | The output of compiling a submission, e.g. `.beam` binaries. It is opaque to the core, **untrusted**, and only ever loaded into student VMs.                                            |
-| **Assignment** | A manifest plus a public grader and a hidden grader.                                                                                                                                    |
+| **Assignment** | A manifest plus grader scripts, each public (may be shipped to browsers) or hidden.                                                                                                     |
 | **Job**        | Grading one submission against one grader: compile, then run the grader, which runs test cases.                                                                                         |
 | **Test case**  | A named unit opened by the grader. It gets a fresh student VM, a deadline and a maximum score.                                                                                          |
 | **Call**       | One request from the grader to the student VM within a test case. Its payload is a serialized term.                                                                                     |
@@ -62,7 +62,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
    - The compile result also carries an untrusted _interface description_, such as the modules and exports or the predicates defined, so graders can check the required contract.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Start the grader.** Lease a grader VM, evaluate the grader script, and give it the compile result. Graders run in the order the manifest lists them, each in a fresh grader VM.
+2. **Start the grader.** Lease a grader VM, evaluate the grader script, and give it the compile result. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
 3. **Run test cases.** For each test case, the grader:
    - sends `beginTest`, and the host leases a warm student VM, loads the artifact and starts the deadline;
    - makes any number of `call`s, all routed to that VM;
@@ -170,13 +170,16 @@ examples/fib/
     "outputBytes": 65536,
     "payloadBytes": 1048576,
   },
-  // Run in order, each in a fresh grader VM.
+  // A job runs a selection of these (by default all, in this order).
+  // Visibility only controls confidentiality, not scoring.
   "graders": [
     { "name": "public", "file": "public.exs", "visibility": "public" },
     { "name": "hidden", "file": "hidden.exs", "visibility": "hidden" },
   ],
 }
 ```
+
+**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers.
 
 The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name.
 

@@ -18,7 +18,9 @@ const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [opt
 Options:
   -o, --out <file>        Write results as JSON to <file> (default: stdout)
   -j, --concurrency <n>   Submissions graded in parallel (default: 2)
-      --public-only       Run only public graders, as a pre-submission check would
+  -g, --grader <name>     Run this grader; repeat or separate names with commas.
+                          Only the tests of the selected graders are scored.
+                          Default: all graders of the assignment, in order
       --debug             Show sandbox host processes' stderr
   -h, --help              Show this help
 `;
@@ -29,7 +31,7 @@ async function main(): Promise<number> {
     options: {
       out: { type: "string", short: "o" },
       concurrency: { type: "string", short: "j", default: "2" },
-      "public-only": { type: "boolean", default: false },
+      grader: { type: "string", short: "g", multiple: true },
       debug: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -45,7 +47,8 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  const assignment = await loadAssignment(assignmentDir, { publicOnly: values["public-only"] });
+  const graders = values.grader?.flatMap((g) => g.split(",")).map((g) => g.trim());
+  const assignment = await loadAssignment(assignmentDir, graders === undefined ? {} : { graders });
   const extension = extname(assignment.manifest.submission.fileName);
   const files = await submissionFiles(inputs, extension);
   if (files.length === 0) {

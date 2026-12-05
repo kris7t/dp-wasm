@@ -18,17 +18,18 @@ npm run build:bundle   # cooks packages/runtime-popcorn/bundle (mix popcorn.cook
 
 ```sh
 npm run grade -- examples/fib examples/fib/submissions -o results.json
-npm run grade -- examples/fib examples/fib/submissions/good.exs --public-only
+npm run grade -- examples/fib examples/fib/submissions/good.exs -g hidden
 ```
 
 `dp-grade <assignment-dir> <submission-file-or-dir>...` grades each
 submission and writes the results as JSON (to stdout, or `-o <file>`), with a
 one-line summary per submission on stderr. Options: `-j <n>` grades `n`
-submissions in parallel (default 2), `--public-only` runs only the public
-graders, and `--debug` shows the sandbox host processes' stderr.
+submissions in parallel (default 2), `-g <name>` selects the graders to run
+(repeatable or comma-separated; default: all, in manifest order; only their
+tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
 An assignment is a directory with an `assignment.json` and grader scripts; see
-[examples/fib](examples/fib) and the "Elixir graders" section of the architecture.
+[examples/fib](examples/fib) and the "Grader libraries" section of the architecture.
 
 ## Development
 

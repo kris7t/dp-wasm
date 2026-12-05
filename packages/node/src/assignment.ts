@@ -11,8 +11,11 @@ export interface Assignment {
 }
 
 export interface LoadAssignmentOptions {
-  /** Only load public graders (as for a pre-submission check). */
-  publicOnly?: boolean;
+  /**
+   * Names of the graders to run, in order; their tests make up the score.
+   * Defaults to all graders, in the order of the manifest.
+   */
+  graders?: readonly string[];
 }
 
 /** Reads `assignment.json` and the grader scripts it lists from `dir`. */
@@ -24,9 +27,7 @@ export async function loadAssignment(
   const manifest = parseAssignmentManifest(
     JSON.parse(await readFile(join(root, "assignment.json"), "utf8")) as unknown,
   );
-  const specs = manifest.graders.filter(
-    (g) => !(options.publicOnly ?? false) || g.visibility === "public",
-  );
+  const specs = selectGraders(manifest, options.graders);
   const graders = await Promise.all(
     specs.map(async (grader) => {
       const path = resolve(root, grader.file);
@@ -40,6 +41,23 @@ export async function loadAssignment(
     }),
   );
   return { dir: root, manifest, graders };
+}
+
+function selectGraders(
+  manifest: AssignmentManifest,
+  names: readonly string[] | undefined,
+): AssignmentManifest["graders"] {
+  if (names === undefined) return manifest.graders;
+  if (names.length === 0) throw new Error("select at least one grader");
+  if (new Set(names).size !== names.length) throw new Error("graders are selected more than once");
+  return names.map((name) => {
+    const grader = manifest.graders.find((g) => g.name === name);
+    if (grader === undefined) {
+      const known = manifest.graders.map((g) => g.name).join(", ");
+      throw new Error(`unknown grader: ${name} (the assignment has: ${known})`);
+    }
+    return grader;
+  });
 }
 
 /** The job grading `source` (a submission) for `assignment`. */
