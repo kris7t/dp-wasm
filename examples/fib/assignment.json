@@ -1,6 +1,5 @@
 {
   "runtime": "popcorn",
-  "codec": "etf",
   "submission": {
     "fileName": "solution.exs",
     "maxBytes": 20000

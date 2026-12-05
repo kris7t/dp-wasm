@@ -1,7 +1,5 @@
 import * as z from "zod";
 
-import { Codec } from "./grader.ts";
-
 const MiB = 1024 * 1024;
 
 /** Parses sizes like `"256M"`, `"2G"`, `"64K"` or a plain byte count. */
@@ -98,7 +96,6 @@ export type GraderSpec = z.infer<typeof GraderSpec>;
 export const AssignmentManifest = z.strictObject({
   $schema: z.string().optional(),
   runtime: z.string().min(1),
-  codec: Codec,
   submission: z.strictObject({
     fileName: z.string().min(1),
     maxBytes: positiveInt.default(100_000),

@@ -10,7 +10,6 @@ import {
 
 const minimal = {
   runtime: "popcorn",
-  codec: "etf",
   submission: { fileName: "solution.exs" },
   graders: [{ name: "hidden", file: "hidden.exs", visibility: "hidden" }],
 };
@@ -46,7 +45,7 @@ void describe("parseAssignmentManifest", () => {
   });
 
   void it("reports the offending field", () => {
-    assert.throws(() => parseAssignmentManifest({ ...minimal, codec: "xml" }), /codec/);
+    assert.throws(() => parseAssignmentManifest({ ...minimal, runtime: "" }), /runtime/);
     assert.throws(
       () => parseAssignmentManifest({ ...minimal, limits: { testTimeout: 1 } }),
       /testTimeout/,

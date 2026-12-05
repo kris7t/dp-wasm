@@ -85,7 +85,7 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
 | `call {testId, payload}`                 | `ok {payload, output}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
 | `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                               |
 
-- **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
+- **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
 - **Call `output` is captured by the stub**: what the test's session printed since the previous call, including output of processes the submission started (in Elixir, through a capped I/O server as their group leader). It is as untrusted as the payload, and the host truncates it.
 - **Everything else the VM writes is captured by the host** and reported as the test's `output`, e.g. crash reports or output from processes started outside a call. If it exceeds the output limit, the host kills the VM (`output_limit`).
 - **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
@@ -99,7 +99,7 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
   - `etf` for Popcorn: Erlang external term format;
   - `prolog-text` for swipl: `write_canonical/1` output, read back with `read_term/3`;
   - later `json`, with a mapping defined per runtime, for JS/TS graders.
-- **A codec is chosen per assignment.** The student-side stub decodes requests and encodes results in that codec.
+- **The runtime determines the codec.** The student-side stub and the grader library ship with the runtime's adapter and use its native codec, so assignments don't name one. Once graders can run in a different runtime from the submission (JS/TS graders), a grader's runtime will select the codec: native for the submission's runtime, `json` otherwise.
 - **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`; raw pids, ports, references and funs (which would refer to the grader's own VM) can only come from a forged stub and are rejected. For Prolog it means size limits and no cyclic terms.
 
 ## Security model
@@ -149,7 +149,7 @@ An assignment is a directory; [examples/fib](examples/fib) is a complete example
 
 ```
 examples/fib/
-  assignment.json      # runtime, codec, limits, submission constraints, graders
+  assignment.json      # runtime, limits, submission constraints, graders
   public.exs           # grader with public test cases (may be shipped to browsers)
   hidden.exs           # grader with hidden test cases (server only)
   lib/fib_checks.ex    # support code included by both graders
@@ -158,7 +158,6 @@ examples/fib/
 ```jsonc
 {
   "runtime": "popcorn",
-  "codec": "etf",
   "submission": { "fileName": "solution.exs", "maxBytes": 100000 },
   // Every limit is optional; these are the defaults.
   "limits": {
@@ -247,7 +246,7 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 
 ## Student-side contract
 
-Every runtime's student-side stub implements the same contract, whatever the language. The host protocol doesn't see any of it: it lives in the call payloads, encoded in the assignment's codec.
+Every runtime's student-side stub implements the same contract, whatever the language. The host protocol doesn't see any of it: it lives in the call payloads, encoded in the runtime's codec.
 
 | Concept          | Meaning                                                                                                                                                                                                                                                            |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
