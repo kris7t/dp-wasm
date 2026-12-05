@@ -4,6 +4,7 @@
  * supervising it with heartbeats, and stopping it.
  */
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -58,6 +59,14 @@ export class HostProcess {
     this.capacity = capacity;
   }
 
+  /**
+   * Whether the process was spawned: from then on, its exit (`start`'s
+   * `onExit`) releases what was acquired for it.
+   */
+  get spawned(): boolean {
+    return this.#child !== undefined;
+  }
+
   get provider(): RemoteVmProvider {
     if (this.#provider === undefined) throw new Error("host process is not started");
     return this.#provider;
@@ -82,12 +91,23 @@ export class HostProcess {
       fileURLForSibling("host-process"),
       JSON.stringify(this.capacity),
     ];
-    const child = spawn(process.execPath, args, {
-      // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
-      stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
-      env: {},
-      ...(launch.user ?? {}),
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(process.execPath, args, {
+        // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
+        stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
+        env: {},
+        ...(launch.user ?? {}),
+      });
+    } catch (error) {
+      throw notStarted(error);
+    }
+    if (child.pid === undefined) {
+      // It didn't start, and may never emit `exit`: the caller releases what
+      // it acquired for it.
+      const [error] = (await once(child, "error")) as [unknown];
+      throw notStarted(error);
+    }
     const input = child.stdio[CHANNEL_FD];
     if (!(input instanceof Readable) || child.stdin === null) {
       throw new Error("no channel to the host process");
@@ -103,7 +123,7 @@ export class HostProcess {
       }),
     );
     child.once("exit", onExit);
-    if (child.pid !== undefined && cgroup !== null) await cgroup.add(child.pid);
+    if (cgroup !== null) await cgroup.add(child.pid);
   }
 
   #attach(child: ChildProcess, channel: Channel): void {
@@ -149,6 +169,11 @@ export class HostProcess {
     this.#child?.kill("SIGKILL");
     this.#channel?.close();
   }
+}
+
+function notStarted(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(`the host process didn't start: ${message}`, { cause: error });
 }
 
 /** Path of a module next to this one, as source (`.ts`) or built (`.js`). */

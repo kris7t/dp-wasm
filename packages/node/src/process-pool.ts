@@ -22,7 +22,9 @@ import {
   parseConfineMode,
   parseSandboxUser,
   type SandboxUser,
+  type UserId,
 } from "./confinement.ts";
+import type { SandboxCgroup } from "./cgroup.ts";
 import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
 
 export interface ProcessPoolOptions {
@@ -280,19 +282,29 @@ export class ProcessPool implements VmProvider {
     return host;
   }
 
+  /**
+   * Starts `host` with a user and a cgroup of its own. Until the process is
+   * spawned, a failure releases them here (e.g. when the range of uids is
+   * exhausted, or the spawn fails); after, its exit does.
+   */
   async #start(host: HostProcess): Promise<void> {
-    const cgroup = await this.#confiner.cgroup(host.role, host.capacity);
-    if (!host.alive) {
-      // Killed while its cgroup was set up, e.g. its job ended.
-      void this.#confiner.release(cgroup, undefined);
-      throw new Error("the host process was stopped before it started");
+    let user: UserId | undefined;
+    let cgroup: SandboxCgroup | null = null;
+    try {
+      user = this.#confiner.user(host.role);
+      cgroup = await this.#confiner.cgroup(host.role, host.capacity);
+      // Killed meanwhile, e.g. because its job ended.
+      if (!host.alive) throw new Error("the host process was stopped before it started");
+      const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
+      const acquired = { user, cgroup };
+      await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
+        this.#remove(host);
+        void this.#confiner.release(acquired.cgroup, acquired.user);
+      });
+    } catch (error) {
+      if (!host.spawned) void this.#confiner.release(cgroup, user);
+      throw error;
     }
-    const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
-    const user = this.#confiner.user(host.role);
-    await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
-      this.#remove(host);
-      void this.#confiner.release(cgroup, user);
-    });
   }
 
   #remove(host: HostProcess): void {
