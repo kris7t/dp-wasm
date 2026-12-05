@@ -99,12 +99,26 @@ void describe(
     void it("enforces deadlines even when the student-side stub is replaced", () => {
       const result = results.get("forge");
       assert.equal(result?.score, 0);
-      const forged = test("forge", "fib(10)");
+      // The first call replaces the stub; the next one gets the forged one.
+      const forged = test("forge", "counter keeps state across calls");
       assert.equal(forged.status, "timeout");
       assert.equal(
         forged.detail,
         `Student VM time limit exceeded (${String(assignment.manifest.limits.testTimeoutMs)} ms).`,
       );
+    });
+
+    void it("refuses submissions that define modules the sandbox has", async () => {
+      for (const [mod, source] of [
+        ["Enum", "defmodule Enum do\n  def fib(n), do: n\nend\n"],
+        ["Sandbox.Mine", "defmodule Sandbox.Mine do\nend\n"],
+      ]) {
+        const result = await runJob(pool, jobSpec(assignment, mod ?? "", source ?? ""));
+        assert.equal(result.status, "compile_error");
+        assert.deepEqual(result.compile.diagnostics, [
+          `error: the submission defines ${mod ?? ""}, which is reserved: use a module name of its own`,
+        ]);
+      }
     });
 
     void it("records separate streams for compilation and for each test", async () => {
@@ -563,41 +577,51 @@ void describe(
     });
 
     void it("rejects replies outside the transfer encoding", async () => {
-      // A replaced student-side stub answers each call with a crafted reply.
+      // A student-side stub replaced at run time answers each call with a crafted reply.
       const spec = jobSpec(
         assignment,
         "forged",
         `
-        defmodule DpPopcorn.Student do
-          def call(_session, payload) do
-            {:call, _mod, fun, _args, _shape} =
-              payload |> Base.decode64!() |> :erlang.binary_to_term()
+        defmodule Solution do
+          # Installed at run time: a submission may not define it.
+          @stub ~S"""
+          defmodule DpPopcorn.Student do
+            def call(_session, payload) do
+              {:call, _mod, fun, _args, _shape} =
+                payload |> Base.decode64!() |> :erlang.binary_to_term()
 
-            %{payload: Base.encode64(reply(fun))}
+              %{payload: Base.encode64(reply(fun))}
+            end
+
+            defp reply(:compressed),
+              do: :erlang.term_to_binary({:ok, String.duplicate("a", 10_000)}, [:compressed])
+
+            defp reply(:raw_struct),
+              do: :erlang.term_to_binary({:ok, %{__struct__: MapSet, map: %{}}})
+
+            defp reply(:fun_in_struct) do
+              a = &{:"$a", Atom.to_string(&1)}
+              stream = %{a.(:__struct__) => a.(Stream), a.(:enum) => [1], a.(:funs) => [&Function.identity/1]}
+              :erlang.term_to_binary({:ok, stream})
+            end
+
+            defp reply(:handle_struct) do
+              a = &{:"$a", Atom.to_string(&1)}
+              handle = %{a.(:__struct__) => a.(Sandbox.Handle), a.(:test) => "1", a.(:id) => 1}
+              :erlang.term_to_binary({:ok, handle})
+            end
+
+            defp reply(:stream_then_forged),
+              do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
+
+            defp reply(:fine), do: :erlang.term_to_binary({:ok, [{:"$a", "ok"}, {:"$h", 1}]})
           end
+          """
 
-          defp reply(:compressed),
-            do: :erlang.term_to_binary({:ok, String.duplicate("a", 10_000)}, [:compressed])
-
-          defp reply(:raw_struct),
-            do: :erlang.term_to_binary({:ok, %{__struct__: MapSet, map: %{}}})
-
-          defp reply(:fun_in_struct) do
-            a = &{:"$a", Atom.to_string(&1)}
-            stream = %{a.(:__struct__) => a.(Stream), a.(:enum) => [1], a.(:funs) => [&Function.identity/1]}
-            :erlang.term_to_binary({:ok, stream})
+          def install do
+            Code.compile_string(@stub)
+            :ok
           end
-
-          defp reply(:handle_struct) do
-            a = &{:"$a", Atom.to_string(&1)}
-            handle = %{a.(:__struct__) => a.(Sandbox.Handle), a.(:test) => "1", a.(:id) => 1}
-            :erlang.term_to_binary({:ok, handle})
-          end
-
-          defp reply(:stream_then_forged),
-            do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
-
-          defp reply(:fine), do: :erlang.term_to_binary({:ok, [{:"$a", "ok"}, {:"$h", 1}]})
         end
         `,
       );
@@ -614,6 +638,8 @@ void describe(
 
             Sandbox.test "forged" do
               t ->
+                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
+
                 for fun <- [:compressed, :raw_struct, :fun_in_struct, :stream_then_forged] do
                   assert {fun, {:error, :protocol_error}} == {fun, Sandbox.call(t, Solution, fun, [])}
                 end
