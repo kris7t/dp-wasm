@@ -1,6 +1,7 @@
 import type {
   CallValue,
   CompileOutcome,
+  GraderCode,
   GraderRun,
   Outcome,
   RuntimeAdapter,
@@ -153,8 +154,7 @@ class PopcornVm implements Vm {
   }
 
   async runGrader(
-    source: string,
-    fileName: string,
+    code: GraderCode,
     info: Uint8Array | null,
     host: GraderHost,
     timeoutMs: number,
@@ -168,7 +168,13 @@ class PopcornVm implements Vm {
       });
     });
     try {
-      const request = ["grade", source, fileName, info === null ? null : toBase64(info)];
+      const request = [
+        "grade",
+        code.source,
+        code.fileName,
+        code.include.map((file) => [file.fileName, file.source]),
+        info === null ? null : toBase64(info),
+      ];
       return await this.#call(GradeReply, request, timeoutMs);
     } finally {
       unsubscribe();

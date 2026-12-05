@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
-import type { GraderSource, JobSpec } from "@dp-wasm/core";
+import type { GraderSource, JobSpec, SourceFile } from "@dp-wasm/core";
 import { type AssignmentManifest, parseAssignmentManifest } from "@dp-wasm/protocol";
 
 export interface Assignment {
@@ -29,18 +29,25 @@ export async function loadAssignment(
   );
   const specs = selectGraders(manifest, options.graders);
   const graders = await Promise.all(
-    specs.map(async (grader) => {
-      const path = resolve(root, grader.file);
-      const rel = relative(root, path);
-      if (rel.startsWith("..") || isAbsolute(rel)) {
-        throw new Error(
-          `grader ${grader.name}: ${grader.file} is outside the assignment directory`,
-        );
-      }
-      return { name: grader.name, fileName: basename(path), source: await readFile(path, "utf8") };
-    }),
+    specs.map(async (grader) => ({
+      name: grader.name,
+      ...(await readSourceFile(root, grader.file, grader.name)),
+      include: await Promise.all(
+        grader.include.map((file) => readSourceFile(root, file, grader.name)),
+      ),
+    })),
   );
   return { dir: root, manifest, graders };
+}
+
+/** Reads a file of the assignment; its name in diagnostics is its relative path. */
+async function readSourceFile(root: string, file: string, grader: string): Promise<SourceFile> {
+  const path = resolve(root, file);
+  const fileName = relative(root, path);
+  if (fileName.startsWith("..") || isAbsolute(fileName)) {
+    throw new Error(`grader ${grader}: ${file} is outside the assignment directory`);
+  }
+  return { fileName, source: await readFile(path, "utf8") };
 }
 
 function selectGraders(

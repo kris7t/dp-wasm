@@ -7,7 +7,8 @@ defmodule DpPopcorn.Server do
     * `["compile", source, file]` (student VM)
     * `["load", artifact]` (student VM): also starts the test's session
     * `["call", payload]` (student VM): a call, next or fetch request
-    * `["grade", source, file, info | nil]` (grader VM)
+    * `["grade", source, file, [[file, source], ...], info | nil]` (grader VM):
+      compiles the included files in order, then evaluates the grader script
 
   Compiling and grading run in separate processes so that the server can
   always reply. Calls are handled one at a time, in the session process. None
@@ -36,18 +37,22 @@ defmodule DpPopcorn.Server do
   def handle_call(["call", payload], _from, state),
     do: {:reply, Student.call(state.session, payload), state}
 
-  def handle_call(["grade", source, file, info], from, state),
-    do: async(from, fn -> grade(source, file, info) end, state)
+  def handle_call(["grade", source, file, include, info], from, state),
+    do: async(from, fn -> grade(source, file, include, info) end, state)
 
   defp async(from, fun, state) do
     spawn(fn -> GenServer.reply(from, fun.()) end)
     {:noreply, state}
   end
 
-  defp grade(source, file, info) do
+  defp grade(source, file, include, info) do
     {pid, ref} =
       spawn_monitor(fn ->
         if is_binary(info), do: Process.put(:dp_compile_info, {:raw, info})
+
+        for [include_file, include_source] <- include,
+            do: Code.compile_string(include_source, include_file)
+
         Code.eval_string(source, [], file: file)
       end)
 

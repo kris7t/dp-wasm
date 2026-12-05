@@ -45,6 +45,18 @@ export interface CallValue {
 
 export type GraderRun = { ok: true } | { ok: false; error: string };
 
+export interface SourceFile {
+  /** Name used in diagnostics, e.g. a path relative to the assignment. */
+  fileName: string;
+  source: string;
+}
+
+/** A grader script and the support files it includes. */
+export interface GraderCode extends SourceFile {
+  /** Compiled in order, before the script is evaluated. */
+  include: SourceFile[];
+}
+
 /**
  * One running instance of a runtime. VMs are single-use: lease one, use it for
  * one compile, one test case or one grader run, then dispose of it.
@@ -61,12 +73,12 @@ export interface Vm {
   load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>>;
   call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<CallValue>>;
   /**
-   * Evaluates a grader script. Requests the script sends are passed to `host`;
-   * requests from VMs not running a grader are ignored.
+   * Compiles the grader's included files, then evaluates its script. Requests
+   * the script sends are passed to `host`; requests from VMs not running a
+   * grader are ignored.
    */
   runGrader(
-    source: string,
-    fileName: string,
+    code: GraderCode,
     info: Uint8Array | null,
     host: GraderHost,
     timeoutMs: number,

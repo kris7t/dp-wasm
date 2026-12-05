@@ -1,15 +1,8 @@
 # Hidden tests: run on the server only.
 import ExUnit.Assertions
 
-for {n, expected} <- [{0, 0}, {1, 1}, {20, 6765}] do
-  Sandbox.test("fib(#{n})", fn t ->
-    assert {:ok, ^expected, _} = Sandbox.call(t, Solution, :fib, [n])
-  end)
-end
-
-Sandbox.test("fib(90) is fast", [max_score: 2, timeout: 500], fn t ->
-  assert {:ok, 2_880_067_194_370_816_120, _} = Sandbox.call(t, Solution, :fib, [90])
-end)
+for n <- [0, 1, 20], do: FibChecks.fib_test(n)
+FibChecks.fib_test(90, max_score: 2, timeout: 500)
 
 Sandbox.test("fib(-1) raises ArgumentError", fn t ->
   case Sandbox.call(t, Solution, :fib, [-1]) do

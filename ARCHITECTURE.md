@@ -152,6 +152,7 @@ examples/fib/
   assignment.json      # runtime, codec, limits, submission constraints, graders
   public.exs           # grader with public test cases (may be shipped to browsers)
   hidden.exs           # grader with hidden test cases (server only)
+  lib/fib_checks.ex    # support code included by both graders
 ```
 
 ```jsonc
@@ -173,13 +174,24 @@ examples/fib/
   // A job runs a selection of these (by default all, in this order).
   // Visibility only controls confidentiality, not scoring.
   "graders": [
-    { "name": "public", "file": "public.exs", "visibility": "public" },
-    { "name": "hidden", "file": "hidden.exs", "visibility": "hidden" },
+    // `include`: support files compiled in order before the grader script.
+    {
+      "name": "public",
+      "file": "public.exs",
+      "visibility": "public",
+      "include": ["lib/fib_checks.ex"],
+    },
+    {
+      "name": "hidden",
+      "file": "hidden.exs",
+      "visibility": "hidden",
+      "include": ["lib/fib_checks.ex"],
+    },
   ],
 }
 ```
 
-**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers.
+**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files; code only hidden graders need belongs in files only they include.
 
 The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name.
 

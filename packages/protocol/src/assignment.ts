@@ -86,6 +86,12 @@ export const GraderSpec = z.strictObject({
   file: z.string().min(1),
   /** Public graders may be shipped to browsers for pre-submission checks. */
   visibility: Visibility,
+  /**
+   * Support files (paths relative to the assignment directory), compiled in
+   * order before the grader script, e.g. helpers shared by several graders.
+   * A public grader's included files are as public as the grader.
+   */
+  include: z.array(z.string().min(1)).default([]),
 });
 export type GraderSpec = z.infer<typeof GraderSpec>;
 

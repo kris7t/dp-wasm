@@ -16,12 +16,10 @@ import {
 } from "@dp-wasm/protocol";
 
 import { Deadline, EXPIRED, truncate, within } from "./deadline.ts";
-import type { Vm, VmExit, VmFailure, VmProvider } from "./vm.ts";
+import type { GraderCode, Vm, VmExit, VmFailure, VmProvider } from "./vm.ts";
 
-export interface GraderSource {
+export interface GraderSource extends GraderCode {
   name: string;
-  fileName: string;
-  source: string;
 }
 
 /** Everything needed to grade one submission. */
@@ -174,7 +172,12 @@ async function grade(
   });
   try {
     const outcome = await within(
-      vm.runGrader(grader.source, grader.fileName, compiled.info, session, jobDeadline.remaining()),
+      vm.runGrader(
+        { fileName: grader.fileName, source: grader.source, include: grader.include },
+        compiled.info,
+        session,
+        jobDeadline.remaining(),
+      ),
       jobDeadline,
     );
     await session.close(

@@ -24,7 +24,12 @@ function spec(source: string, graders: string[], limits: Partial<Limits> = {}): 
     maxBytes: 10_000,
     runtime: "fake",
     limits: { ...DEFAULT_LIMITS, testTimeoutMs: 200, jobTimeoutMs: 5_000, ...limits },
-    graders: graders.map((name) => ({ name, fileName: `${name}.exs`, source: name })),
+    graders: graders.map((name) => ({
+      name,
+      fileName: `${name}.exs`,
+      source: name,
+      include: [{ fileName: "lib/common.exs", source: "" }],
+    })),
   };
 }
 
@@ -93,6 +98,7 @@ void describe("runJob", () => {
     assert.equal(result.maxScore, 7);
     // compile + 3 tests (student) + 2 graders
     assert.equal(runtime.boots, 6);
+    assert.deepEqual(runtime.includes, [["lib/common.exs"], ["lib/common.exs"]]);
     assert.ok(
       runtime.vms.every((vm) => !vm.alive),
       "all VMs are disposed",

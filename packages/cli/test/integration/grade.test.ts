@@ -60,13 +60,13 @@ void describe(
     });
 
     void it("times out slow code per test", () => {
-      assert.equal(test("slow", "fib(10) == 55").status, "passed");
-      assert.equal(test("slow", "fib(90) is fast").status, "timeout");
+      assert.equal(test("slow", "fib(10)").status, "passed");
+      assert.equal(test("slow", "fib(90)").status, "timeout");
     });
 
     void it("contains malicious submissions", () => {
       // A pid stays in the student VM as a handle; an unknown atom arrives as UnknownAtom.
-      assert.equal(test("evil", "fib(10) == 55").status, "failed");
+      assert.equal(test("evil", "fib(10)").status, "failed");
       assert.match(
         test("evil", "fib(1)").feedback ?? "",
         /UnknownAtom<:an_atom_the_grader_has_never_seen>/,
@@ -82,7 +82,7 @@ void describe(
     void it("enforces deadlines even when the student-side stub is replaced", () => {
       const result = results.get("forge");
       assert.equal(result?.score, 0);
-      assert.equal(test("forge", "fib(10) == 55").status, "timeout");
+      assert.equal(test("forge", "fib(10)").status, "timeout");
     });
   },
 );

@@ -1,10 +1,26 @@
 {
   "runtime": "popcorn",
   "codec": "etf",
-  "submission": { "fileName": "solution.exs", "maxBytes": 20000 },
-  "limits": { "testTimeoutMs": 1000, "memory": "256M" },
+  "submission": {
+    "fileName": "solution.exs",
+    "maxBytes": 20000
+  },
+  "limits": {
+    "testTimeoutMs": 1000,
+    "memory": "256M"
+  },
   "graders": [
-    { "name": "public", "file": "public.exs", "visibility": "public" },
-    { "name": "hidden", "file": "hidden.exs", "visibility": "hidden" }
+    {
+      "name": "public",
+      "file": "public.exs",
+      "visibility": "public",
+      "include": ["lib/fib_checks.ex"]
+    },
+    {
+      "name": "hidden",
+      "file": "hidden.exs",
+      "visibility": "hidden",
+      "include": ["lib/fib_checks.ex"]
+    }
   ]
 }

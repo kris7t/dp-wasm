@@ -21,9 +21,7 @@ Sandbox.test("Solution exports the required functions", fn _t ->
   if missing == [], do: :pass, else: {:fail, "Missing: #{Enum.join(missing, ", ")}"}
 end)
 
-Sandbox.test("fib(10) == 55", fn t ->
-  assert {:ok, 55, _} = Sandbox.call(t, Solution, :fib, [10])
-end)
+FibChecks.fib_test(10)
 
 Sandbox.test("greet prints a greeting", fn t ->
   assert {:ok, :ok, "Hello, Ada!\n"} = Sandbox.call(t, Solution, :greet, ["Ada"])

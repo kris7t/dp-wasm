@@ -18,6 +18,7 @@ import { RpcClosedError, type RpcPeer } from "./rpc.ts";
 import type {
   CallValue,
   CompileOutcome,
+  GraderCode,
   GraderRun,
   Outcome,
   Vm,
@@ -42,9 +43,9 @@ const CompileParams = VmParams.extend({
 });
 const LoadParams = VmParams.extend({ artifact: Bytes, timeoutMs: z.int() });
 const CallParams = VmParams.extend({ payload: Bytes, timeoutMs: z.int() });
+const SourceFileSchema = z.strictObject({ fileName: z.string(), source: z.string() });
 const RunGraderParams = VmParams.extend({
-  source: z.string(),
-  fileName: z.string(),
+  code: SourceFileSchema.extend({ include: z.array(SourceFileSchema) }),
   info: Bytes.nullable(),
   timeoutMs: z.int(),
 });
@@ -120,7 +121,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   peer.handle("runGrader", (params) => {
     const p = RunGraderParams.parse(params);
     const host = graderHostProxy(peer, p.vmId);
-    return vm(p.vmId).runGrader(p.source, p.fileName, p.info, host, p.timeoutMs);
+    return vm(p.vmId).runGrader(p.code, p.info, host, p.timeoutMs);
   });
   peer.handle("takeOutput", (params) => vm(VmParams.parse(params).vmId).takeOutput());
   peer.handle("dispose", (params) => {
@@ -231,20 +232,14 @@ class RemoteVm implements Vm {
   }
 
   async runGrader(
-    source: string,
-    fileName: string,
+    code: GraderCode,
     info: Uint8Array | null,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
     this.graderHost = host;
     try {
-      return await this.#request(GraderRunOutcome, "runGrader", {
-        source,
-        fileName,
-        info,
-        timeoutMs,
-      });
+      return await this.#request(GraderRunOutcome, "runGrader", { code, info, timeoutMs });
     } finally {
       this.graderHost = undefined;
     }

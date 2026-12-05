@@ -9,9 +9,11 @@ export type { Channel } from "./rpc.ts";
 export type {
   CallValue,
   CompileOutcome,
+  GraderCode,
   GraderRun,
   Outcome,
   RuntimeAdapter,
+  SourceFile,
   Vm,
   VmExit,
   VmExitReason,

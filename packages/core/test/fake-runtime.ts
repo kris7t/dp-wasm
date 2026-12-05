@@ -3,11 +3,12 @@
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
  * - `call`: the payload is a command: `echo:<text>`, `hang`, `crash`, `print:<text>`.
- * - `runGrader`: the grader source names a script registered in `graders`.
+ * - `runGrader`: the grader source names a script registered in `graders`;
+ *   the included files' names are recorded in `includes`.
  */
 import type { GraderHost } from "@dp-wasm/protocol";
 
-import type { Outcome, RuntimeAdapter, Vm, VmExit, VmOptions } from "@dp-wasm/core";
+import type { GraderCode, Outcome, RuntimeAdapter, Vm, VmExit, VmOptions } from "@dp-wasm/core";
 
 export type GraderScript = (host: GraderHost, info: Uint8Array | null) => Promise<void>;
 
@@ -20,6 +21,7 @@ export class FakeRuntime implements RuntimeAdapter {
   boots = 0;
   readonly vms: FakeVm[] = [];
   readonly graders = new Map<string, GraderScript>();
+  readonly includes: string[][] = [];
 
   boot(options: VmOptions): Promise<Vm> {
     this.boots++;
@@ -110,12 +112,12 @@ export class FakeVm implements Vm {
   }
 
   async runGrader(
-    source: string,
-    _fileName: string,
+    code: GraderCode,
     info: Uint8Array | null,
     host: GraderHost,
   ): Promise<Outcome<{ ok: true } | { ok: false; error: string }>> {
-    const script = this.#runtime.graders.get(source);
+    this.#runtime.includes.push(code.include.map((f) => f.fileName));
+    const script = this.#runtime.graders.get(code.source);
     if (script === undefined) return { ok: true, value: { ok: false, error: "no such grader" } };
     try {
       await script(host, info);
