@@ -61,7 +61,7 @@ defmodule Sandbox do
         expected = FibReference.fib(n)
 
         Sandbox.test "fib(\#{n})" do
-          t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
+          t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
         end
       end
 
@@ -72,11 +72,22 @@ defmodule Sandbox do
   grader script, in loops and other expressions there, or in macros used
   there.
 
-  Each arrow clause receives the `Sandbox.Test`. The test scores zero when its
-  body returns `:fail`, `false` or `{:fail, feedback}`, or raises. The exception
-  message becomes the feedback. The body returns
-  `{:score, score}` or `{:score, score, feedback}` for partial credit. Any
-  other result, such as the value of a successful `assert`, is the full score.
+  Each arrow clause receives the `Sandbox.Test`. A test scores only what its
+  body explicitly awards:
+
+    * A body that ends with an assertion (`assert`, `refute`, `assert_raise`
+      and the like) gets the full score if it completes.
+    * Otherwise, the body returns `:pass` for the full score, `{:score, score}`
+      or `{:score, score, feedback}` for partial credit, and `:fail` or
+      `{:fail, feedback}` for none. Any other value, `true` and `false`
+      included, scores zero, with feedback saying so: a test that returns,
+      say, a student call's result or a comparison by mistake never awards
+      credit.
+    * A body that raises scores zero; the exception message becomes the
+      feedback.
+
+  A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` is a compile
+  error: it would award the score whatever the student VM returned.
 
   ## Options
 
@@ -99,6 +110,8 @@ defmodule Sandbox do
             "Sandbox.test defines a test at the top level of a grader script, " <>
               "not inside a function (#{inspect(__CALLER__.module)})"
     end
+
+    clauses = Enum.map(clauses, &explicit_result/1)
 
     # The variables of the surrounding code the body uses: their values when
     # the test is registered become arguments of the body's function.
@@ -140,11 +153,74 @@ defmodule Sandbox do
     end_test(test, score, feedback)
   end
 
-  defp score(result, _max) when result in [:fail, false], do: {0, nil}
+  defp score(:pass, max), do: {max, nil}
+  defp score(:fail, _max), do: {0, nil}
   defp score({:fail, feedback}, _max), do: {0, feedback}
   defp score({:score, score}, _max) when is_number(score), do: {score, nil}
   defp score({:score, score, feedback}, _max) when is_number(score), do: {score, feedback}
-  defp score(_other, max), do: {max, nil}
+
+  defp score(other, _max) do
+    {0,
+     "The test returned #{inspect(other, limit: 10, printable_limit: 200)}, which is not a " <>
+       "result: end it with an assertion, or return :pass, :fail, {:fail, feedback} or " <>
+       "{:score, score}."}
+  end
+
+  # Assertions return their argument's value, not a result: a test clause
+  # ending with one passes if it completes. One ending with a bare student
+  # call would pass whatever the student VM returned, so it's an error.
+  @assertions [
+    :assert,
+    :refute,
+    :assert_raise,
+    :assert_in_delta,
+    :refute_in_delta,
+    :assert_receive,
+    :assert_received,
+    :refute_receive,
+    :refute_received
+  ]
+
+  defp explicit_result({:->, meta, [[arg], body]}) do
+    {:->, meta, [[arg], explicit_body(body)]}
+  end
+
+  defp explicit_body(body) do
+    last =
+      case body do
+        {:__block__, _, [_ | _] = exprs} -> List.last(exprs)
+        expr -> expr
+      end
+
+    cond do
+      student_call?(last) ->
+        raise ArgumentError,
+              "a test ending with #{Macro.to_string(last)} would award its score whatever " <>
+                "the student VM returns: assert on the result instead, e.g. " <>
+                "assert {:ok, 55} = Sandbox.call(t, Solution.fib(10))"
+
+      assertion?(last) ->
+        quote do
+          unquote(body)
+          :pass
+        end
+
+      true ->
+        body
+    end
+  end
+
+  defp assertion?({name, _, args}) when name in @assertions and is_list(args), do: true
+
+  defp assertion?({{:., _, [{:__aliases__, _, [:ExUnit, :Assertions]}, name]}, _, _}),
+    do: name in @assertions
+
+  defp assertion?(_), do: false
+
+  defp student_call?({{:., _, [{:__aliases__, _, [:Sandbox]}, name]}, _, _}),
+    do: name in [:call, :fetch]
+
+  defp student_call?(_), do: false
 
   @doc false
   @spec begin_test(String.t(), keyword()) :: Test.t()

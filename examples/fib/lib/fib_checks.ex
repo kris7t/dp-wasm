@@ -4,8 +4,9 @@ defmodule FibChecks do
   import ExUnit.Assertions
   require Sandbox
 
-  @doc "Checks `Solution.fib(n)` against the expected answer."
+  @doc "Checks `Solution.fib(n)` against the expected answer; the test's result."
   def check_fib(test, n, expected) do
     assert {:ok, ^expected} = Sandbox.call(test, Solution.fib(n))
+    :pass
   end
 end

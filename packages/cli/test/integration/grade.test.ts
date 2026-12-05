@@ -143,6 +143,7 @@ void describe(
               t ->
                 {:ok, :ok} = Sandbox.call(t, Solution.print())
                 {:ok, :ok} = Sandbox.call(t, Solution.print())
+                :pass
             end
 
             Sandbox.test "overflow" do
@@ -377,7 +378,7 @@ void describe(
         require Sandbox
 
         Sandbox.test "a local call" do
-          t -> Sandbox.call(t, fib(10))
+          t -> {:ok, _} = Sandbox.call(t, fib(10))
         end
         `,
       };
@@ -386,6 +387,83 @@ void describe(
         {
           message:
             /Sandbox.call\/2 expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
+        },
+      );
+    });
+
+    void it("awards only explicit results", async () => {
+      const spec = jobSpec(
+        assignment,
+        "results",
+        "defmodule Solution do\n  def id(x), do: x\nend\n",
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "results",
+            fileName: "results.exs",
+            include: [],
+            source: `
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "ends with an assertion" do
+              t -> assert {:ok, 1} = Sandbox.call(t, Solution.id(1))
+            end
+
+            Sandbox.test "returns a student call's result by mistake" do
+              t -> {:ok, _} = Sandbox.call(t, Solution.id({:error, :crashed}))
+            end
+
+            Sandbox.test "returns partial credit", max_score: 2 do
+              _ -> {:score, 1}
+            end
+
+            Sandbox.test "returns a comparison" do
+              t -> Sandbox.call(t, Solution.id(1)) == {:ok, 1}
+            end
+            `,
+          },
+        ],
+      });
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.score]),
+        [
+          ["ends with an assertion", 1],
+          ["returns a student call's result by mistake", 0],
+          ["returns partial credit", 1],
+          ["returns a comparison", 0],
+        ],
+      );
+      assert.match(
+        result.tests[3]?.feedback ?? "",
+        /The test returned true, which is not a result/,
+      );
+      assert.match(
+        result.tests[1]?.feedback ?? "",
+        /The test returned \{:ok, \{:error, :crashed\}\}, which is not a result/,
+      );
+    });
+
+    void it("rejects tests that end with a bare student call", async () => {
+      const grader = {
+        name: "bare",
+        fileName: "bare.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "bare" do
+          t -> Sandbox.call(t, Solution.fib(10))
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        {
+          message:
+            /a test ending with Sandbox.call\(t, Solution.fib\(10\)\) would award its score whatever the student VM returns/,
         },
       );
     });
@@ -405,7 +483,7 @@ void describe(
             Sandbox.test "a fun in the arguments" do
               t ->
                 secret = 42
-                Sandbox.call(t, Solution.id(%{check: fn x -> x == secret end}))
+                {:ok, _} = Sandbox.call(t, Solution.id(%{check: fn x -> x == secret end}))
             end
             `,
           },
