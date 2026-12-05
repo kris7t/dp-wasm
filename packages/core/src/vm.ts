@@ -11,7 +11,7 @@ export interface VmOptions {
 }
 
 /** Why a VM stopped. `disposed` is the normal end of a VM's life. */
-export type VmExitReason = "disposed" | "crashed" | "output_limit";
+export type VmExitReason = "disposed" | "crashed" | "output_limit" | "timeout";
 
 export type VmOutputChunk = [stream: "stdout" | "stderr", text: string];
 
@@ -20,15 +20,18 @@ export interface VmExit {
   detail?: string | undefined;
   /** A bounded prefix of the VM's output, in the order the runtime delivered it. */
   output?: VmOutputChunk[] | undefined;
+  /** Cumulative student VM request time, including any interrupted call. */
+  studentVmMs?: number | undefined;
 }
 
-/** Failures of a VM operation. Timeouts are enforced by the caller, not the VM. */
+/** Failures of a VM operation. Measured and enforced by the host. */
 export interface VmFailure {
-  kind: "crashed" | "output_limit" | "protocol_error";
+  kind: "crashed" | "output_limit" | "protocol_error" | "timeout";
   detail?: string | undefined;
 }
 
 export type Outcome<T> = { ok: true; value: T } | { ok: false; failure: VmFailure };
+export type VmCallOutcome = Outcome<Uint8Array> & { studentVmMs?: number | undefined };
 
 export type CompileOutcome =
   | {
@@ -59,8 +62,8 @@ export interface GraderCode extends SourceFile {
  * One running instance of a runtime. VMs are single-use: lease one, use it for
  * one compile, one test case or one grader run, then dispose of it.
  *
- * Methods never time out on their own (`timeoutMs` only sizes internal bridge
- * timeouts); callers race them against their deadlines and dispose of the VM.
+ * The caller enforces compile, load, and grader deadlines. The adapter enforces
+ * the test's execution budget at its student runtime boundary.
  */
 export interface Vm {
   readonly runtime: string;
@@ -68,8 +71,13 @@ export interface Vm {
   readonly exited: Promise<VmExit>;
 
   compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>>;
-  load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>>;
-  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>>;
+  load(
+    artifact: Uint8Array,
+    timeoutMs: number,
+    executionBudgetMs: number,
+  ): Promise<Outcome<undefined>>;
+  /** Run one request in the loaded VM. The caller serializes requests per VM. */
+  call(payload: Uint8Array): Promise<VmCallOutcome>;
   /**
    * Compiles the grader's included files, then evaluates its script. Requests
    * the script sends are passed to `host`; requests from VMs not running a

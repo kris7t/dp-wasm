@@ -32,9 +32,11 @@ export interface Limits {
   compileTimeoutMs: number;
   /** Loading the compiled submission into a fresh VM for a test. */
   loadTimeoutMs: number;
-  /** Default deadline of a test case, covering all of its calls. */
+  /** Cumulative time budget for student VM requests in a test. */
   testTimeoutMs: number;
-  /** Deadline for grading one submission, all graders included. */
+  /** Default wall-clock budget for one grader test case. */
+  graderTimeoutMs: number;
+  /** Wall-clock deadline for grading one submission, all graders included. */
   jobTimeoutMs: number;
   /** Maximum Wasm memory of a student VM. */
   memoryBytes: number;
@@ -50,6 +52,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   compileTimeoutMs: 10_000,
   loadTimeoutMs: 5_000,
   testTimeoutMs: 2_000,
+  graderTimeoutMs: 15_000,
   jobTimeoutMs: 120_000,
   memoryBytes: 256 * MiB,
   graderMemoryBytes: 512 * MiB,
@@ -63,6 +66,7 @@ export const Limits = z
     compileTimeoutMs: positiveInt.default(DEFAULT_LIMITS.compileTimeoutMs),
     loadTimeoutMs: positiveInt.default(DEFAULT_LIMITS.loadTimeoutMs),
     testTimeoutMs: positiveInt.default(DEFAULT_LIMITS.testTimeoutMs),
+    graderTimeoutMs: positiveInt.default(DEFAULT_LIMITS.graderTimeoutMs),
     jobTimeoutMs: positiveInt.default(DEFAULT_LIMITS.jobTimeoutMs),
     memory: memorySize.optional(),
     graderMemory: memorySize.optional(),

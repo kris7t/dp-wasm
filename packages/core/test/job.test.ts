@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { type GraderHost, DEFAULT_LIMITS, type JobResult, type Limits } from "@dp-wasm/protocol";
 
@@ -130,7 +131,24 @@ void describe("runJob", () => {
         ["fast", "passed", 1],
       ],
     );
-    assert.match(result.tests[0]?.detail ?? "", /Timed out after 100 ms/);
+    assert.match(result.tests[0]?.detail ?? "", /Student VM time limit exceeded \(100 ms\)/);
+  });
+
+  void it("charges cumulative student calls and pauses the budget between calls", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        const test = await begin(host, "budget");
+        assert.equal(await call(host, test, "delay:75"), "ok");
+        await delay(250);
+        assert.equal(await call(host, test, "delay:175"), "timeout");
+        await end(host, test, 1, "observed cumulative timeout");
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "graded");
+    assert.equal(result.tests[0]?.status, "timeout");
+    assert.equal(result.tests[0].calls, 2);
+    assert.equal(result.tests[0].feedback, "observed cumulative timeout");
   });
 
   void it("lets the grader lower the test timeout but not raise it", async () => {
@@ -206,10 +224,70 @@ void describe("runJob", () => {
   });
 
   void it("enforces the job deadline on graders", async () => {
-    const { provider } = setup({ g: () => new Promise(() => undefined) });
-    const result = await runJob(provider, spec("S", ["g"], { jobTimeoutMs: 100 }));
+    const { provider } = setup({
+      g: async (host) => {
+        await begin(host, "grader stalled");
+        await new Promise(() => undefined);
+      },
+    });
+    const result = await runJob(
+      provider,
+      spec("S", ["g"], { jobTimeoutMs: 100, testTimeoutMs: 20 }),
+    );
     assert.equal(result.status, "grader_error");
     assert.match(result.error ?? "", /timed out/);
+    assert.equal(result.tests[0]?.status, "error");
+    assert.equal(result.tests[0].detail, "Grading timed out.");
+  });
+
+  void it("reports job expiry during a student call separately from the VM budget", async () => {
+    const { provider, runtime } = setup({
+      g: async (host) => {
+        const test = await begin(host, "pending call");
+        await call(host, test, "hang");
+      },
+    });
+    const result = await runJob(
+      provider,
+      spec("S", ["g"], { jobTimeoutMs: 100, testTimeoutMs: 1_000 }),
+    );
+    assert.equal(result.status, "grader_error");
+    assert.equal(result.tests[0]?.status, "error");
+    assert.equal(result.tests[0].detail, "Grading timed out.");
+    assert.ok((result.tests[0].studentVmMs ?? 0) > 0);
+    assert.ok(runtime.vms.every((vm) => !vm.alive));
+  });
+
+  void it("applies the manifest grader deadline and reports both clocks", async () => {
+    const { provider, runtime } = setup({
+      g: async (host) => {
+        const longer = await host.beginTest({
+          type: "beginTest",
+          name: "longer override",
+          maxScore: 1,
+          graderTimeoutMs: 1_000,
+        });
+        assert.ok(longer.ok);
+        assert.equal(await call(host, longer.testId, "delay:40"), "ok");
+        await delay(150);
+        await end(host, longer.testId, 1);
+        await begin(host, "default");
+        await new Promise(() => undefined);
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"], { graderTimeoutMs: 100 }));
+    assert.equal(result.status, "grader_error");
+    const [longer, stalled] = result.tests;
+    assert.equal(longer?.status, "passed");
+    assert.ok((longer.studentVmMs ?? 0) >= 30);
+    assert.ok((longer.gradingWallMs ?? 0) > (longer.studentVmMs ?? 0) + 100);
+    assert.equal(stalled?.status, "grader_timeout");
+    assert.match(stalled.detail ?? "", /default.*100 ms/);
+    assert.equal(stalled.studentVmMs, 0);
+    assert.ok((stalled.gradingWallMs ?? 0) >= 100);
+    assert.equal(result.studentVmMs, longer.studentVmMs);
+    assert.ok((result.gradingWallMs ?? 0) >= 250);
+    assert.ok(runtime.vms.every((vm) => !vm.alive));
   });
 
   void it("rejects protocol misuse by the grader", async () => {
@@ -284,7 +362,7 @@ void describe("RemoteVmProvider", () => {
     await remote.close();
     const exit = await vm.exited;
     assert.equal(exit.reason, "crashed");
-    const outcome = await vm.call(bytes("echo:x"), 100);
+    const outcome = await vm.call(bytes("echo:x"));
     assert.equal(outcome.ok, false);
     serverPeer.close();
   });

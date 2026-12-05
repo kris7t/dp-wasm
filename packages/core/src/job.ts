@@ -49,17 +49,23 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
   const tests: TestResult[] = [];
   const log: string[] = [];
   let compileResult: CompileResult = { ok: false, diagnostics: [] };
-  const finish = (status: JobStatus, compile: CompileResult, error?: string): JobResult => ({
-    submission: spec.submission,
-    status,
-    ...(error === undefined ? {} : { error }),
-    compile,
-    ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
-    tests,
-    score: tests.reduce((sum, t) => sum + t.score, 0),
-    maxScore: tests.reduce((sum, t) => sum + t.maxScore, 0),
-    durationMs: Math.round(performance.now() - started),
-  });
+  let gradingStarted: number | undefined;
+  const finish = (status: JobStatus, compile: CompileResult, error?: string): JobResult => {
+    const finished = performance.now();
+    return {
+      submission: spec.submission,
+      status,
+      ...(error === undefined ? {} : { error }),
+      compile,
+      ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
+      tests,
+      score: tests.reduce((sum, t) => sum + t.score, 0),
+      maxScore: tests.reduce((sum, t) => sum + t.maxScore, 0),
+      studentVmMs: tests.reduce((sum, t) => sum + (t.studentVmMs ?? 0), 0),
+      gradingWallMs: gradingStarted === undefined ? 0 : Math.round(finished - gradingStarted),
+      durationMs: Math.round(finished - started),
+    };
+  };
 
   try {
     const size = new TextEncoder().encode(spec.source).byteLength;
@@ -76,6 +82,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
     compileResult = compiled.result;
     if (!compiled.ok) return finish("compile_error", compiled.result);
 
+    gradingStarted = performance.now();
     for (const grader of spec.graders) {
       const outcome = await grade(provider, spec, grader, compiled, jobDeadline, tests, log);
       if (outcome.kind === "infrastructure") {
@@ -206,7 +213,7 @@ async function grade(
     tests,
   });
   try {
-    const outcome = await within(
+    const run = within(
       vm.runGrader(
         { fileName: grader.fileName, source: grader.source, include: grader.include },
         compiled.info,
@@ -215,6 +222,7 @@ async function grade(
       ),
       jobDeadline,
     );
+    const outcome = await Promise.race([run, session.graderTimedOut]);
     const exited = stopVm(vm);
     await session.close(
       outcome === EXPIRED ? "Grading timed out." : "The grader did not end the test.",
@@ -224,6 +232,7 @@ async function grade(
     if (session.infrastructureError !== undefined) {
       return { kind: "infrastructure", error: session.infrastructureError };
     }
+    if (typeof outcome === "string") return { kind: "error", error: outcome };
     if (outcome === EXPIRED) {
       return {
         kind: "error",
@@ -236,6 +245,7 @@ async function grade(
     return { kind: "ok" };
   } finally {
     vm.dispose();
+    await session.close("The grader stopped before ending the test.");
   }
 }
 
@@ -246,7 +256,12 @@ interface OpenTest {
   started: number;
   calls: number;
   vm: Vm | null;
-  deadline: Deadline | null;
+  ready: boolean;
+  executionBudgetMs: number;
+  studentVmMs: number;
+  graderDeadline: Deadline;
+  graderTimeoutMs: number;
+  pendingCalls: Promise<void>;
   /** Set when the host decided the outcome (timeout, crash, ...). */
   failure: { status: TestStatus; reply: CallReply; detail: string } | null;
 }
@@ -263,6 +278,7 @@ interface TestSessionOptions {
 
 /** Serves the grader protocol for one grader run: one open test at a time. */
 class TestSession implements GraderHost {
+  readonly graderTimedOut: Promise<string>;
   readonly #provider: VmProvider;
   readonly #spec: JobSpec;
   readonly #grader: string;
@@ -270,7 +286,9 @@ class TestSession implements GraderHost {
   readonly #jobDeadline: Deadline;
   readonly #tests: TestResult[];
   #open: OpenTest | null = null;
+  #recording: Promise<void> | null = null;
   #counter = 0;
+  #resolveGraderTimeout!: (detail: string) => void;
   /** Set when the host failed (not the student or the grader); fails the job. */
   infrastructureError: string | undefined;
 
@@ -281,13 +299,18 @@ class TestSession implements GraderHost {
     this.#artifact = options.artifact;
     this.#jobDeadline = options.jobDeadline;
     this.#tests = options.tests;
+    this.graderTimedOut = new Promise((resolve) => {
+      this.#resolveGraderTimeout = resolve;
+    });
   }
 
   async beginTest(request: BeginTestRequest): Promise<BeginTestReply> {
-    if (this.#jobDeadline.expired) return { ok: false, error: "grading timed out" };
+    if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
     if (this.#open !== null) return { ok: false, error: `test "${this.#open.name}" is still open` };
+    if (this.#recording !== null) return { ok: false, error: "the previous test is still closing" };
 
     const { limits } = this.#spec;
+    const graderTimeoutMs = request.graderTimeoutMs ?? limits.graderTimeoutMs;
     const test: OpenTest = {
       id: `${this.#grader}:${String(++this.#counter)}`,
       name: request.name,
@@ -295,7 +318,14 @@ class TestSession implements GraderHost {
       started: performance.now(),
       calls: 0,
       vm: null,
-      deadline: null,
+      ready: false,
+      executionBudgetMs: Math.min(request.timeoutMs ?? limits.testTimeoutMs, limits.testTimeoutMs),
+      studentVmMs: 0,
+      graderDeadline: new Deadline(graderTimeoutMs, () => {
+        this.#expireGrader(test);
+      }),
+      graderTimeoutMs,
+      pendingCalls: Promise.resolve(),
       failure: null,
     };
     this.#open = test;
@@ -308,20 +338,34 @@ class TestSession implements GraderHost {
         outputBytes: limits.outputBytes,
       });
     } catch (error) {
+      if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
       this.infrastructureError ??= `leasing a VM failed: ${String(error)}`;
       this.#fail(test, "error", { outcome: "crashed" }, "No VM was available.");
       return { ok: true, testId: test.id };
+    }
+    if (this.#open !== test || this.#jobDeadline.remaining() === 0) {
+      vm.dispose();
+      return { ok: false, error: "test closed while leasing a VM" };
     }
     test.vm = vm;
     void vm.exited.then((exit) => {
       if (this.#open === test) this.#onExit(test, exit);
     });
 
-    const loadDeadline = new Deadline(
-      Math.min(limits.loadTimeoutMs, this.#jobDeadline.remaining()),
-    );
-    const loaded = await within(vm.load(this.#artifact, loadDeadline.remaining()), loadDeadline);
-    loadDeadline.cancel();
+    const loadDeadline = new Deadline(limits.loadTimeoutMs);
+    const loaded = await within(
+      vm.load(
+        this.#artifact,
+        Math.min(loadDeadline.remaining(), this.#jobDeadline.remaining()),
+        test.executionBudgetMs,
+      ),
+      loadDeadline,
+      this.#jobDeadline,
+    ).finally(() => {
+      loadDeadline.cancel();
+    });
+    if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
+    if (this.#open !== test) return { ok: false, error: "test closed while loading" };
     if (loaded === EXPIRED) {
       this.#fail(test, "timeout", { outcome: "timeout" }, "Loading the submission timed out.");
     } else if (!loaded.ok) {
@@ -331,23 +375,8 @@ class TestSession implements GraderHost {
         { outcome: "crashed" },
         `Loading the submission failed: ${describeFailure(loaded.failure)}.`,
       );
-    }
-
-    // The test's own deadline starts once the submission is loaded.
-    if (test.failure === null) {
-      const timeoutMs = Math.min(
-        request.timeoutMs ?? limits.testTimeoutMs,
-        limits.testTimeoutMs,
-        this.#jobDeadline.remaining(),
-      );
-      test.deadline = new Deadline(timeoutMs, () => {
-        this.#fail(
-          test,
-          "timeout",
-          { outcome: "timeout" },
-          `Timed out after ${String(timeoutMs)} ms.`,
-        );
-      });
+    } else {
+      test.ready = true;
     }
     return { ok: true, testId: test.id };
   }
@@ -358,19 +387,32 @@ class TestSession implements GraderHost {
     if (request.payload.byteLength > this.#spec.limits.payloadBytes) {
       return { outcome: "invalid", error: "payload too large" };
     }
+    const reply = test.pendingCalls.then(() => this.#callStudent(test, request.payload));
+    test.pendingCalls = reply.then(
+      () => undefined,
+      () => undefined,
+    );
+    return reply;
+  }
+
+  async #callStudent(test: OpenTest, payload: Uint8Array): Promise<CallReply> {
+    if (this.#open !== test || this.#jobDeadline.remaining() === 0) return { outcome: "crashed" };
     if (test.failure !== null) return test.failure.reply;
-    const { vm, deadline } = test;
-    if (vm === null || deadline === null) return { outcome: "crashed" };
+    const { vm } = test;
+    if (vm === null || !test.ready) return { outcome: "crashed" };
 
     test.calls++;
-    const result = await within(vm.call(request.payload, deadline.remaining()), deadline);
-    // The deadline or a VM exit may have decided the outcome while we waited.
+    const result = await vm.call(payload);
+    test.studentVmMs = Math.max(test.studentVmMs, result.studentVmMs ?? 0);
+    // A VM exit or job closure may have decided the outcome while we waited.
     const decided = hostFailure(test);
     if (decided !== null) return decided.reply;
-    if (result === EXPIRED) return { outcome: "timeout" };
+    if (this.#open !== test || this.#jobDeadline.expired) return { outcome: "crashed" };
     if (!result.ok) {
       const { failure } = result;
       switch (failure.kind) {
+        case "timeout":
+          return this.#timedOut(test);
         case "output_limit":
           return this.#fail(test, "crashed", { outcome: "output_limit" }, "Output limit exceeded.");
         case "protocol_error":
@@ -403,6 +445,10 @@ class TestSession implements GraderHost {
   async endTest(request: EndTestRequest): Promise<EndTestReply> {
     const test = this.#open;
     if (test?.id !== request.testId) return { ok: false, error: "no such open test" };
+    if (test.graderDeadline.remaining() === 0) {
+      this.#expireGrader(test);
+      return { ok: false, error: "grader timed out" };
+    }
     await this.#record(test, request.score, request.feedback);
     return { ok: true };
   }
@@ -410,14 +456,30 @@ class TestSession implements GraderHost {
   /** Records a test the grader left open. */
   async close(detail: string): Promise<void> {
     const test = this.#open;
-    if (test === null) return;
+    if (test === null) {
+      await this.#recording;
+      return;
+    }
     test.failure ??= { status: "error", reply: { outcome: "crashed" }, detail };
     await this.#record(test, 0, undefined);
   }
 
-  async #record(test: OpenTest, score: number, feedback: string | undefined): Promise<void> {
+  #record(test: OpenTest, score: number, feedback: string | undefined): Promise<void> {
     this.#open = null;
-    test.deadline?.cancel();
+    test.graderDeadline.cancel();
+    const gradingWallMs = Math.round(performance.now() - test.started);
+    this.#recording = this.#finishTest(test, score, feedback, gradingWallMs).finally(() => {
+      this.#recording = null;
+    });
+    return this.#recording;
+  }
+
+  async #finishTest(
+    test: OpenTest,
+    score: number,
+    feedback: string | undefined,
+    gradingWallMs: number,
+  ): Promise<void> {
     const exit = test.vm === null ? undefined : await stopVm(test.vm);
     if (exit !== undefined) this.#onExit(test, exit);
 
@@ -434,6 +496,8 @@ class TestSession implements GraderHost {
       ...(failure === null ? {} : { detail: failure.detail }),
       ...studentOutput(exit?.output, this.#spec.limits.outputBytes),
       calls: test.calls,
+      studentVmMs: Math.round(Math.max(test.studentVmMs, exit?.studentVmMs ?? 0)),
+      gradingWallMs,
       durationMs: Math.round(performance.now() - test.started),
     });
   }
@@ -442,14 +506,31 @@ class TestSession implements GraderHost {
   #fail(test: OpenTest, status: TestStatus, reply: CallReply, detail: string): CallReply {
     if (test.failure !== null) return test.failure.reply;
     test.failure = { status, reply, detail };
-    test.deadline?.cancel();
     test.vm?.dispose();
     return reply;
   }
 
+  #timedOut(test: OpenTest): CallReply {
+    return this.#fail(
+      test,
+      "timeout",
+      { outcome: "timeout" },
+      `Student VM time limit exceeded (${String(test.executionBudgetMs)} ms).`,
+    );
+  }
+
+  #expireGrader(test: OpenTest): void {
+    if (this.#open !== test) return;
+    const detail = `Grader timed out in test "${test.name}" (${String(test.graderTimeoutMs)} ms).`;
+    this.#fail(test, "grader_timeout", { outcome: "crashed" }, detail);
+    this.#resolveGraderTimeout(detail);
+  }
+
   #onExit(test: OpenTest, exit: VmExit): void {
     if (exit.reason === "disposed") return;
-    if (exit.reason === "output_limit") {
+    if (exit.reason === "timeout") {
+      this.#timedOut(test);
+    } else if (exit.reason === "output_limit") {
       this.#fail(test, "crashed", { outcome: "output_limit" }, "Output limit exceeded.");
     } else {
       this.#fail(

@@ -2,20 +2,24 @@
  * A scriptable runtime for testing the job runner without Wasm.
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
- * - `call`: the payload is a command: `echo:<text>`, `hang`, `crash`, `print:<text>`.
+ * - `call`: the payload is a command: `echo:<text>`, `delay:<ms>`, `hang`, `crash`, `print:<text>`.
  * - `runGrader`: the grader source names a script registered in `graders`;
  *   the included files' names are recorded in `includes`.
  */
-import type { GraderHost } from "@dp-wasm/protocol";
+import { setTimeout as delay } from "node:timers/promises";
 
-import type {
-  GraderCode,
-  Outcome,
-  RuntimeAdapter,
-  Vm,
-  VmExit,
-  VmOptions,
-  VmOutputChunk,
+import type { GraderHost } from "@dp-wasm/protocol";
+import {
+  ExecutionBudget,
+  EXPIRED,
+  type GraderCode,
+  type Outcome,
+  type RuntimeAdapter,
+  type Vm,
+  type VmCallOutcome,
+  type VmExit,
+  type VmOptions,
+  type VmOutputChunk,
 } from "@dp-wasm/core";
 
 export type GraderScript = (host: GraderHost, info: Uint8Array | null) => Promise<void>;
@@ -46,6 +50,7 @@ export class FakeVm implements Vm {
   loaded: string | undefined;
   #exit: ((exit: VmExit) => void) | undefined;
   #exitValue: VmExit | undefined;
+  #executionBudget: ExecutionBudget | undefined;
   readonly #output: VmOutputChunk[] = [];
   readonly #runtime: FakeRuntime;
 
@@ -63,8 +68,8 @@ export class FakeVm implements Vm {
 
   #stop(exit: VmExit): void {
     if (this.#exitValue !== undefined) return;
-    this.#exitValue = exit;
-    this.#exit?.({ ...exit, output: this.#output });
+    this.#exitValue = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
+    this.#exit?.({ ...this.#exitValue, output: this.#output });
   }
 
   #dead<T>(): Outcome<T> | undefined {
@@ -94,15 +99,41 @@ export class FakeVm implements Vm {
     });
   }
 
-  load(artifact: Uint8Array): Promise<Outcome<undefined>> {
+  load(
+    artifact: Uint8Array,
+    _timeoutMs: number,
+    executionBudgetMs: number,
+  ): Promise<Outcome<undefined>> {
     this.loaded = str(artifact);
+    this.#executionBudget = new ExecutionBudget(executionBudgetMs);
     return Promise.resolve({ ok: true, value: undefined });
   }
 
-  call(payload: Uint8Array): Promise<Outcome<Uint8Array>> {
+  async call(payload: Uint8Array): Promise<VmCallOutcome> {
+    const outcome = await this.#callStudent(payload);
+    return {
+      ...outcome,
+      studentVmMs: this.#exitValue?.studentVmMs ?? this.#executionBudget?.elapsedMs,
+    };
+  }
+
+  async #callStudent(payload: Uint8Array): Promise<Outcome<Uint8Array>> {
     const dead = this.#dead<Uint8Array>();
-    if (dead !== undefined) return Promise.resolve(dead);
+    if (dead !== undefined) return dead;
+    if (this.#executionBudget === undefined) {
+      return { ok: false, failure: { kind: "protocol_error" } };
+    }
     const command = str(payload);
+    const result = await this.#executionBudget.run(() => this.#execute(command));
+    if (result !== EXPIRED) return result;
+    this.#stop({ reason: "timeout" });
+    return { ok: false, failure: { kind: "timeout" } };
+  }
+
+  #execute(command: string): Promise<Outcome<Uint8Array>> {
+    if (command.startsWith("delay:")) {
+      return delay(Number(command.slice(6)), { ok: true, value: bytes("ok") });
+    }
     if (command === "hang") {
       return new Promise((resolve) => {
         void this.exited.then(() => {

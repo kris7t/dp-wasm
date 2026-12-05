@@ -91,7 +91,12 @@ void describe(
     void it("enforces deadlines even when the student-side stub is replaced", () => {
       const result = results.get("forge");
       assert.equal(result?.score, 0);
-      assert.equal(test("forge", "fib(10)").status, "timeout");
+      const forged = test("forge", "fib(10)");
+      assert.equal(forged.status, "timeout");
+      assert.equal(
+        forged.detail,
+        `Student VM time limit exceeded (${String(assignment.manifest.limits.testTimeoutMs)} ms).`,
+      );
     });
 
     void it("records separate streams for compilation and for each test", async () => {
@@ -174,6 +179,13 @@ void describe(
           end
 
           def counts, do: {Process.get(:produced, 0), Process.get(:closed, 0)}
+
+          def slow_items do
+            Stream.repeatedly(fn ->
+              Process.sleep(500)
+              1
+            end)
+          end
         end
         `,
       );
@@ -204,12 +216,38 @@ void describe(
               assert {:shape_mismatch, _} = error.reason
               assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
             end)
+
+            Sandbox.test("student budget", [timeout: 850], fn t ->
+              {:ok, items} = Sandbox.call(t, Solution, :slow_items, [], return: {:stream, :value})
+              Process.sleep(950)
+              assert Enum.take(items, 1) == [1]
+              error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
+              assert error.reason == :timeout
+              {:fail, "observed cumulative stream timeout"}
+            end)
+
+            Sandbox.test("stalled grader", [grader_timeout: 1500], fn _ ->
+              IO.puts("grader started")
+              Process.sleep(:infinity)
+            end)
             `,
           },
         ],
       });
-      assert.equal(result.status, "graded");
+      assert.equal(result.status, "grader_error");
       assert.equal(result.tests[0]?.status, "passed", result.tests[0]?.feedback);
+      assert.equal(result.tests[1]?.status, "timeout");
+      assert.equal(result.tests[1].feedback, "observed cumulative stream timeout");
+      assert.ok((result.tests[1].studentVmMs ?? 0) >= 850);
+      assert.ok((result.tests[1].gradingWallMs ?? 0) > (result.tests[1].studentVmMs ?? 0) + 900);
+      assert.equal(result.tests[2]?.status, "grader_timeout");
+      assert.match(result.error ?? "", /stalled grader.*1500 ms/);
+      assert.match(result.log ?? "", /grader started/);
+      assert.equal(result.tests[2].studentVmMs, 0);
+      assert.equal(
+        result.studentVmMs,
+        result.tests.reduce((sum, t) => sum + (t.studentVmMs ?? 0), 0),
+      );
     });
   },
 );

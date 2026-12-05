@@ -1,4 +1,4 @@
-export { Deadline, EXPIRED, truncate, within } from "./deadline.ts";
+export { Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
 export { runJob } from "./job.ts";
 export type { GraderSource, JobSpec } from "./job.ts";
 export { LocalVmProvider } from "./local-provider.ts";
@@ -15,6 +15,7 @@ export type {
   RuntimeAdapter,
   SourceFile,
   Vm,
+  VmCallOutcome,
   VmExit,
   VmExitReason,
   VmFailure,

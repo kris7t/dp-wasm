@@ -21,6 +21,7 @@ import type {
   GraderRun,
   Outcome,
   Vm,
+  VmCallOutcome,
   VmExit,
   VmOptions,
   VmProvider,
@@ -40,8 +41,12 @@ const CompileParams = VmParams.extend({
   fileName: z.string(),
   timeoutMs: z.int(),
 });
-const LoadParams = VmParams.extend({ artifact: Bytes, timeoutMs: z.int() });
-const CallParams = VmParams.extend({ payload: Bytes, timeoutMs: z.int() });
+const LoadParams = VmParams.extend({
+  artifact: Bytes,
+  timeoutMs: z.int(),
+  executionBudgetMs: z.int().positive(),
+});
+const CallParams = VmParams.extend({ payload: Bytes });
 const SourceFileSchema = z.strictObject({ fileName: z.string(), source: z.string() });
 const RunGraderParams = VmParams.extend({
   code: SourceFileSchema.extend({ include: z.array(SourceFileSchema) }),
@@ -51,16 +56,17 @@ const RunGraderParams = VmParams.extend({
 const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 
 const VmExitSchema = z.strictObject({
-  reason: z.enum(["disposed", "crashed", "output_limit"]),
+  reason: z.enum(["disposed", "crashed", "output_limit", "timeout"]),
   detail: z.string().max(10_000).optional(),
   output: z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()])).optional(),
+  studentVmMs: z.number().nonnegative().optional(),
 });
 const ExitedEvent = VmParams.extend({ exit: VmExitSchema });
 
 const Failure = z.strictObject({
   ok: z.literal(false),
   failure: z.strictObject({
-    kind: z.enum(["crashed", "output_limit", "protocol_error"]),
+    kind: z.enum(["crashed", "output_limit", "protocol_error", "timeout"]),
     detail: z.string().max(10_000).optional(),
   }),
 });
@@ -75,7 +81,11 @@ const CompileOutcomeSchema = outcome(
   ]),
 );
 const LoadOutcome = outcome(z.undefined());
-const CallOutcome = outcome(Bytes);
+const CallTiming = { studentVmMs: z.number().nonnegative().optional() };
+const CallOutcome = z.union([
+  z.strictObject({ ok: z.literal(true), value: Bytes, ...CallTiming }),
+  Failure.extend(CallTiming),
+]);
 const GraderRunOutcome = outcome(
   z.union([
     z.strictObject({ ok: z.literal(true) }),
@@ -112,11 +122,11 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   });
   peer.handle("load", (params) => {
     const p = LoadParams.parse(params);
-    return vm(p.vmId).load(p.artifact, p.timeoutMs);
+    return vm(p.vmId).load(p.artifact, p.timeoutMs, p.executionBudgetMs);
   });
   peer.handle("call", (params) => {
     const p = CallParams.parse(params);
-    return vm(p.vmId).call(p.payload, p.timeoutMs);
+    return vm(p.vmId).call(p.payload);
   });
   peer.handle("runGrader", (params) => {
     const p = RunGraderParams.parse(params);
@@ -225,12 +235,16 @@ class RemoteVm implements Vm {
     return this.#request(CompileOutcomeSchema, "compile", { source, fileName, timeoutMs });
   }
 
-  load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>> {
-    return this.#request(LoadOutcome, "load", { artifact, timeoutMs });
+  load(
+    artifact: Uint8Array,
+    timeoutMs: number,
+    executionBudgetMs: number,
+  ): Promise<Outcome<undefined>> {
+    return this.#request(LoadOutcome, "load", { artifact, timeoutMs, executionBudgetMs });
   }
 
-  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>> {
-    return this.#request(CallOutcome, "call", { payload, timeoutMs });
+  call(payload: Uint8Array): Promise<VmCallOutcome> {
+    return this.#request(CallOutcome, "call", { payload });
   }
 
   async runGrader(
@@ -258,10 +272,10 @@ class RemoteVm implements Vm {
   }
 
   async #request<T>(
-    schema: z.ZodType<Outcome<T>>,
+    schema: z.ZodType<T>,
     method: string,
     params: object,
-  ): Promise<Outcome<T>> {
+  ): Promise<T | VmOperationFailure> {
     const stopped = this.#currentExit();
     if (stopped !== undefined) return exitFailure(stopped);
     try {
@@ -278,14 +292,13 @@ class RemoteVm implements Vm {
   }
 }
 
-function exitFailure(exit: VmExit): {
-  ok: false;
-  failure: { kind: "crashed" | "output_limit"; detail?: string };
-} {
+type VmOperationFailure = Extract<Outcome<never>, { ok: false }>;
+
+function exitFailure(exit: VmExit): VmOperationFailure {
   return {
     ok: false,
     failure: {
-      kind: exit.reason === "output_limit" ? "output_limit" : "crashed",
+      kind: exit.reason === "disposed" ? "crashed" : exit.reason,
       ...detail(exit.detail ?? (exit.reason === "disposed" ? "disposed" : undefined)),
     },
   };

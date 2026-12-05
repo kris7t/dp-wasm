@@ -33,6 +33,12 @@ on each test result that produced output. Each VM has a combined output limit
 of 64 KiB by default. If it exceeds the limit, the host stops it and keeps
 the output collected up to that point.
 
+The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for
+the job. Job-level `studentVmMs` sums student VM request time across tests,
+and `gradingWallMs` covers the grading phase after compilation. The manifest's
+`graderTimeoutMs` defaults to 15 seconds per test. Elixir graders can override
+it with `Sandbox.test(name, [grader_timeout: ms], fn t -> ... end)`.
+
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 `systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.

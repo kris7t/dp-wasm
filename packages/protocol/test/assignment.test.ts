@@ -38,9 +38,10 @@ void describe("parseAssignmentManifest", () => {
   void it("parses limits", () => {
     const manifest = parseAssignmentManifest({
       ...minimal,
-      limits: { testTimeoutMs: 500, memory: "128M" },
+      limits: { testTimeoutMs: 500, graderTimeoutMs: 5_000, memory: "128M" },
     });
     assert.equal(manifest.limits.testTimeoutMs, 500);
+    assert.equal(manifest.limits.graderTimeoutMs, 5_000);
     assert.equal(manifest.limits.memoryBytes, 128 * 1024 * 1024);
   });
 

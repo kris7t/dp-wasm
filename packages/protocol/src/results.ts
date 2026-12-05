@@ -1,7 +1,14 @@
 import * as z from "zod";
 
 /** Outcome of one test case. Decided by the host, not by the grader. */
-export const TestStatus = z.enum(["passed", "failed", "timeout", "crashed", "error"]);
+export const TestStatus = z.enum([
+  "passed",
+  "failed",
+  "timeout",
+  "grader_timeout",
+  "crashed",
+  "error",
+]);
 export type TestStatus = z.infer<typeof TestStatus>;
 
 /** Outcome of grading one submission. */
@@ -33,6 +40,10 @@ export const TestResult = z.object({
   detail: z.string().optional(),
   ...studentOutput,
   calls: z.int(),
+  /** Elapsed time in student VM requests, as measured by the adapter. */
+  studentVmMs: z.number().nonnegative().optional(),
+  /** Elapsed wall time from opening the test until it ends. */
+  gradingWallMs: z.number().nonnegative().optional(),
   durationMs: z.number(),
 });
 export type TestResult = z.infer<typeof TestResult>;
@@ -56,6 +67,10 @@ export const JobResult = z.object({
   tests: z.array(TestResult),
   score: z.number(),
   maxScore: z.number(),
+  /** Sum of the reported student VM request times for all tests. */
+  studentVmMs: z.number().nonnegative().optional(),
+  /** Elapsed wall time during grading, after compilation. */
+  gradingWallMs: z.number().nonnegative().optional(),
   durationMs: z.number(),
 });
 export type JobResult = z.infer<typeof JobResult>;

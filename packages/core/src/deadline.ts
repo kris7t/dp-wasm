@@ -1,3 +1,5 @@
+const MAX_DELAY_MS = 2 ** 31 - 1;
+
 /** A point in time after which work is abandoned. */
 export class Deadline {
   readonly #end: number;
@@ -8,14 +10,17 @@ export class Deadline {
   constructor(ms: number, onExpire?: () => void) {
     this.#end = performance.now() + ms;
     this.#expired = new Promise((resolve) => {
-      this.#timer = setTimeout(
-        () => {
-          this.#hasExpired = true;
-          onExpire?.();
-          resolve(EXPIRED);
-        },
-        Math.max(0, ms),
-      );
+      const expire = () => {
+        const remaining = this.remaining();
+        if (remaining > 0) {
+          this.#timer = setTimeout(expire, Math.min(remaining, MAX_DELAY_MS));
+          return;
+        }
+        this.#hasExpired = true;
+        onExpire?.();
+        resolve(EXPIRED);
+      };
+      this.#timer = setTimeout(expire, Math.min(this.remaining(), MAX_DELAY_MS));
     });
   }
 
@@ -43,6 +48,38 @@ export const EXPIRED: unique symbol = Symbol("expired");
 /** Waits for `work`, or for the first of the deadlines to expire. */
 export function within<T>(work: Promise<T>, ...deadlines: Deadline[]): Promise<T | typeof EXPIRED> {
   return Promise.race([work, ...deadlines.map((d) => d.promise)]);
+}
+
+/** A cumulative time budget for sequential operations at the runtime boundary. */
+export class ExecutionBudget {
+  readonly #limitMs: number;
+  #usedMs = 0;
+  #started: number | undefined;
+
+  constructor(ms: number) {
+    this.#limitMs = ms;
+  }
+
+  /** Includes an active request when the VM is stopped mid-call. */
+  get elapsedMs(): number {
+    return this.#usedMs + (this.#started === undefined ? 0 : performance.now() - this.#started);
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T | typeof EXPIRED> {
+    const remaining = this.#limitMs - this.#usedMs;
+    if (remaining <= 0) return EXPIRED;
+    this.#started = performance.now();
+    const deadline = new Deadline(remaining);
+    let result;
+    try {
+      result = await within(work(), deadline);
+    } finally {
+      deadline.cancel();
+      this.#usedMs = this.elapsedMs;
+      this.#started = undefined;
+    }
+    return this.#usedMs >= this.#limitMs ? EXPIRED : result;
+  }
 }
 
 /** Truncates untrusted text for inclusion in results. */

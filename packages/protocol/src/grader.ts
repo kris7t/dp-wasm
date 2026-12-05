@@ -21,8 +21,10 @@ export const BeginTestRequest = z.strictObject({
   type: z.literal("beginTest"),
   name: z.string().min(1).max(500),
   maxScore: z.number().nonnegative().max(1e6),
-  /** May only lower the assignment's test timeout. */
+  /** May only lower the assignment's cumulative student VM budget. */
   timeoutMs: z.int().positive().optional(),
+  /** Overrides the assignment's wall-clock budget for this test case. */
+  graderTimeoutMs: z.int().positive().optional(),
 });
 export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 

@@ -1,11 +1,14 @@
 import {
   type CompileOutcome,
+  ExecutionBudget,
+  EXPIRED,
   fitOutput,
   type GraderCode,
   type GraderRun,
   type Outcome,
   type RuntimeAdapter,
   type Vm,
+  type VmCallOutcome,
   type VmExit,
   type VmOptions,
   type VmOutputChunk,
@@ -15,7 +18,12 @@ import * as z from "zod";
 
 import { fromBase64, toBase64 } from "./base64.ts";
 import { handleGraderEvent } from "./grader-bridge.ts";
-import { loadPopcorn, type PopcornClass, type PopcornInstance } from "./popcorn-api.ts";
+import {
+  loadPopcorn,
+  type PopcornClass,
+  type PopcornInstance,
+  type PopcornResult,
+} from "./popcorn-api.ts";
 
 export const RUNTIME_ID = "popcorn";
 
@@ -84,6 +92,7 @@ class PopcornVm implements Vm {
   readonly #popcorn: PopcornInstance;
   readonly #output: VmOutputChunk[] = [];
   #outputRemaining: number;
+  #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
   #resolveExited!: (exit: VmExit) => void;
 
@@ -137,16 +146,42 @@ class PopcornVm implements Vm {
     return { ok: true, value: { ok: true, artifact, info, diagnostics: reply.value.diagnostics } };
   }
 
-  async load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>> {
+  async load(
+    artifact: Uint8Array,
+    timeoutMs: number,
+    executionBudgetMs: number,
+  ): Promise<Outcome<undefined>> {
     const reply = await this.#call(LoadReply, ["load", toBase64(artifact)], timeoutMs);
     if (!reply.ok) return reply;
     if (!reply.value.ok)
       return { ok: false, failure: { kind: "crashed", detail: reply.value.error } };
+    this.#executionBudget = new ExecutionBudget(executionBudgetMs);
     return { ok: true, value: undefined };
   }
 
-  async call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>> {
-    const reply = await this.#call(CallReply, ["call", toBase64(payload)], timeoutMs);
+  async call(payload: Uint8Array): Promise<VmCallOutcome> {
+    const outcome = await this.#callStudent(payload);
+    return {
+      ...outcome,
+      studentVmMs: this.#exit?.studentVmMs ?? this.#executionBudget?.elapsedMs,
+    };
+  }
+
+  async #callStudent(payload: Uint8Array): Promise<Outcome<Uint8Array>> {
+    if (this.#exit !== undefined) return exitFailure(this.#exit);
+    if (this.#executionBudget === undefined) return protocolError("submission is not loaded");
+
+    const request = ["call", toBase64(payload)];
+    // The guest receives the payload and Popcorn's bridge backstop. The
+    // execution budget and clock stay in the host adapter.
+    const result = await this.#executionBudget.run(() => this.#invoke(request));
+    if (result === EXPIRED) {
+      const exit: VmExit = this.#currentExit() ?? { reason: "timeout" };
+      this.#stop(exit);
+      return exitFailure(exit);
+    }
+
+    const reply = this.#parseReply(CallReply, "call", result);
     if (!reply.ok) return reply;
     const bytes = fromBase64(reply.value.payload);
     if (bytes === null) return protocolError("invalid base64");
@@ -187,8 +222,20 @@ class PopcornVm implements Vm {
 
   async #call<T>(schema: z.ZodType<T>, request: unknown[], timeoutMs: number): Promise<Outcome<T>> {
     if (this.#exit !== undefined) return exitFailure(this.#exit);
+    const result = await this.#invoke(request, timeoutMs);
+    return this.#parseReply(schema, String(request[0]), result);
+  }
+
+  #invoke(request: unknown[], timeoutMs = MAX_TIMER_MS): Promise<PopcornResult<unknown>> {
     const bridgeTimeout = Math.min(MAX_TIMER_MS, Math.ceil(timeoutMs) + BRIDGE_SLACK_MS);
-    const result = await this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout });
+    return this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout });
+  }
+
+  #parseReply<T>(
+    schema: z.ZodType<T>,
+    operation: string,
+    result: PopcornResult<unknown>,
+  ): Outcome<T> {
     const exit = this.#currentExit();
     if (exit !== undefined) return exitFailure(exit);
     if (!result.ok) {
@@ -200,7 +247,7 @@ class PopcornVm implements Vm {
     const parsed = schema.safeParse(result.data);
     return parsed.success
       ? { ok: true, value: parsed.data }
-      : protocolError(`unexpected ${String(request[0])} reply`);
+      : protocolError(`unexpected ${operation} reply`);
   }
 
   /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */
@@ -218,7 +265,8 @@ class PopcornVm implements Vm {
 
   #stop(exit: VmExit, deinit = true): void {
     if (this.#exit !== undefined) return;
-    this.#exit = exit;
+    const stopped = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
+    this.#exit = stopped;
     if (deinit) {
       try {
         this.#popcorn.deinit();
@@ -226,7 +274,7 @@ class PopcornVm implements Vm {
         // Already stopped.
       }
     }
-    this.#resolveExited(this.#output.length === 0 ? exit : { ...exit, output: this.#output });
+    this.#resolveExited(this.#output.length === 0 ? stopped : { ...stopped, output: this.#output });
   }
 }
 
@@ -241,7 +289,7 @@ function exitFailure(exit: VmExit): Outcome<never> {
   return {
     ok: false,
     failure: {
-      kind: exit.reason === "output_limit" ? "output_limit" : "crashed",
+      kind: exit.reason === "disposed" ? "crashed" : exit.reason,
       detail: exit.detail ?? exit.reason,
     },
   };

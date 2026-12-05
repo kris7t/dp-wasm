@@ -28,6 +28,7 @@ const Event = z.discriminatedUnion("type", [
     name: z.string(),
     max_score: z.number(),
     timeout_ms: z.int().positive().optional(),
+    grader_timeout_ms: z.int().positive().optional(),
   }),
   z.strictObject({
     type: z.literal("call"),
@@ -87,6 +88,9 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
         name: event.name,
         maxScore: event.max_score,
         ...(event.timeout_ms === undefined ? {} : { timeoutMs: event.timeout_ms }),
+        ...(event.grader_timeout_ms === undefined
+          ? {}
+          : { graderTimeoutMs: event.grader_timeout_ms }),
       };
     case "call": {
       const payload = fromBase64(event.payload);

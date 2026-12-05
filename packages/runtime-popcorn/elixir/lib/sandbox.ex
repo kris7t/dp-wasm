@@ -54,8 +54,10 @@ defmodule Sandbox do
   ## Options
 
     * `:max_score` - defaults to 1.
-    * `:timeout` - milliseconds for the whole test, all calls included; can
-      only lower the assignment's test timeout.
+    * `:timeout` - cumulative milliseconds for student VM requests in the test;
+      can only lower the assignment's budget.
+    * `:grader_timeout` - overrides the wall-clock budget for this test, in
+      milliseconds. On expiry the coordinator stops the grader VM.
   """
   @spec test(String.t(), keyword(), (Test.t() -> term())) :: :ok
   def test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
@@ -87,6 +89,7 @@ defmodule Sandbox do
     request =
       %{type: "beginTest", name: name, max_score: max_score}
       |> put_present(:timeout_ms, Keyword.get(opts, :timeout))
+      |> put_present(:grader_timeout_ms, Keyword.get(opts, :grader_timeout))
 
     case host_request(request) do
       %{"ok" => true, "test_id" => id} -> %Test{id: id, name: name, max_score: max_score}

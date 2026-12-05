@@ -25,7 +25,7 @@ The design is based on a proof of concept; its measurements, the attacks that we
 | **Artifact**   | The output of compiling a submission, e.g. `.beam` binaries. It is opaque to the core, **untrusted**, and only ever loaded into student VMs.                                            |
 | **Assignment** | A manifest plus grader scripts, each public (may be shipped to browsers) or hidden.                                                                                                     |
 | **Job**        | Grading one submission against one grader: compile, then run the grader, which runs test cases.                                                                                         |
-| **Test case**  | A named unit opened by the grader. It gets a fresh student VM, a deadline and a maximum score.                                                                                          |
+| **Test case**  | A named unit opened by the grader. It gets a fresh student VM, a cumulative execution budget and a maximum score.                                                                       |
 | **Call**       | One request from the grader to the student VM within a test case. Its payload is a serialized term.                                                                                     |
 
 ## Components
@@ -47,7 +47,7 @@ flowchart LR
   R <-- call payloads (opaque bytes) --> W1
 ```
 
-- **Coordinator:** runs trusted TypeScript. It owns the job queue, the scheduler, the pools, every deadline and the result schema. It routes grader requests to student VMs, and it is the only component that decides a test's status.
+- **Coordinator:** runs trusted TypeScript. It owns the job queue, the scheduler, the pools, the resource limits and the result schema. It routes grader requests to student VMs, and it is the only component that decides a test's status.
 - **Host processes (Node):** long-lived child processes, each running several VM _slots_.
   - **Sandbox hosts** run student VMs. They are untrusted, run under the Node permission model, are confined by a cgroup when one can be delegated, and run as an unprivileged user when the coordinator can switch users.
   - **Grader hosts** run grader VMs. They are separate from sandbox hosts, so a student who manages to crash a process can't take a grader down with it.
@@ -64,13 +64,15 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
 2. **Start the grader.** Lease a grader VM, evaluate the grader script, and give it the compile result. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
 3. **Run test cases.** For each test case, the grader:
-   - sends `beginTest`, and the host leases a warm student VM, loads the artifact and starts the deadline;
-   - makes any number of `call`s, all routed to that VM;
+   - sends `beginTest`, and the host leases a warm student VM and loads the artifact under the load deadline;
+   - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
    - sends `endTest` with a score and feedback, and the host discards the VM. Unless the host already decided the outcome, the test is `passed` with the full score and `failed` otherwise.
-4. **Deadline expiry.** The host kills the VM at once. The pending call and any later calls in that test return `timeout`, and the test's status becomes `timeout` whatever the grader reports afterwards. The grader can still attach feedback.
+4. **Timeouts.**
+   - If the student execution budget runs out, the adapter kills the student VM. The pending call and any later calls in that test return `timeout`. The grader can still attach feedback.
+   - The grader's wall-clock budget runs from `beginTest` until `endTest`, including VM setup and student calls. The manifest sets the default and each test can override it. On expiry the coordinator stops the grader VM and records `grader_error` for the job. The open test gets status `grader_timeout` unless the host already recorded a student failure.
 5. **Finish.** The grader returns, the host aggregates the test records into the result, and the grader VM is discarded.
    - Tests the grader leaves open are recorded with status `error`.
-   - The whole job has an overall deadline; on expiry the job's status is `grader_error`.
+   - During grading, expiry of the overall job wall-clock deadline produces `grader_error`. An open test gets status `error` if it had no prior outcome.
    - A host-process crash makes the job retryable (`infrastructure_error`).
 
 Tests within a job run one after another, because the grader is sequential. Different jobs run in parallel up to the pool's capacity.
@@ -79,16 +81,16 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 The protocol is language-agnostic. Elixir implements it in the `Sandbox` module. The planned Prolog library is `library(grader)`.
 
-| Request                                  | Reply                                                                                               |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `beginTest {name, maxScore, timeoutMs?}` | `{testId}` \| error                                                                                 |
-| `call {testId, payload}`                 | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
-| `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                       |
+| Request                                                    | Reply                                                                                               |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `beginTest {name, maxScore, timeoutMs?, graderTimeoutMs?}` | `{testId}` \| error                                                                                 |
+| `call {testId, payload}`                                   | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
+| `endTest {testId, score, feedback?}`                       | `ok` \| error                                                                                       |
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
 - **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputBytes`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
 - **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
-- **Per-call timeouts** can't be enforced without killing the VM, because the stub is untrusted. A per-call timeout therefore ends the test the same way the test deadline does.
+- **The student execution budget** runs only while the adapter waits for the student VM to answer a request. The adapter tracks and enforces it with a monotonic clock outside the VM. In Popcorn this interval includes the worker bridge and serialization inside the VM. Grader work, coordinator round trips, and the adapter's base64 conversion are outside that interval. Each request can use the time left in the test's budget.
 - **The host accepts grader requests only from grader-role VMs.** The grader library may be present in the student bundle; any protocol messages coming from student VMs are ignored.
 
 ### Payloads and codecs
@@ -122,14 +124,15 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 
 ### Resource limits
 
-| Resource                                    | Enforcement                                                                                                                                                                                                                                                                |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                                                                                                   |
-| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                                                                                                           |
-| Memory per host process                     | cgroup `memory.max` = (2 × slots + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while its slot is already reused, hence two VMs per slot |
-| Processes and threads                       | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                          |
-| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                                   |
-| Output and payloads                         | Truncated or rejected by the host                                                                                                                                                                                                                                          |
+| Resource                                  | Enforcement                                                                                                                                                                                                                                                                |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Student VM time per test                  | Cumulative elapsed time at the runtime boundary, enforced by the adapter with `Worker.terminate()`                                                                                                                                                                         |
+| Wall time per test, load, compile and job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                                                                                                   |
+| Memory per VM                             | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                                                                                                           |
+| Memory per host process                   | cgroup `memory.max` = (2 × slots + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while its slot is already reused, hence two VMs per slot |
+| Processes and threads                     | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                          |
+| CPU                                       | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                                   |
+| Output and payloads                       | Truncated or rejected by the host                                                                                                                                                                                                                                          |
 
 ### cgroup confinement
 
@@ -191,7 +194,8 @@ examples/fib/
   "limits": {
     "compileTimeoutMs": 10000,
     "loadTimeoutMs": 5000,
-    "testTimeoutMs": 2000, // beginTest may lower it
+    "testTimeoutMs": 2000, // cumulative student VM request time; beginTest may lower it
+    "graderTimeoutMs": 15000, // default grader wall time per test; beginTest can override it
     "jobTimeoutMs": 120000,
     "memory": "256M",
     "graderMemory": "512M",
@@ -234,7 +238,7 @@ interface JobResult {
   tests: {
     grader: string; // e.g. "public" or "hidden"
     name: string;
-    status: "passed" | "failed" | "timeout" | "crashed" | "error";
+    status: "passed" | "failed" | "timeout" | "grader_timeout" | "crashed" | "error";
     score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
     maxScore: number;
     feedback?: string; // from the grader
@@ -242,11 +246,15 @@ interface JobResult {
     stdout?: string;
     stderr?: string;
     calls: number;
+    studentVmMs: number; // measured student VM request time
+    gradingWallMs: number; // elapsed from opening the test until it ends
     durationMs: number;
   }[];
   score: number;
   maxScore: number;
-  durationMs: number;
+  studentVmMs: number; // sum across tests
+  gradingWallMs: number; // elapsed grading phase, including grader setup and teardown
+  durationMs: number; // full job elapsed time, including compilation
 }
 ```
 
@@ -315,7 +323,7 @@ Sandbox.test("fib(10) == 55", fn t ->
   assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
 end)
 
-# Options: max_score (default 1), timeout (ms; can only lower the assignment's).
+# Options include max_score, timeout (student VM ms), and grader_timeout (wall ms).
 Sandbox.test("stack keeps its state", [max_score: 2, timeout: 500], fn t ->
   {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
   {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
