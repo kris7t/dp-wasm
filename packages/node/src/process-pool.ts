@@ -87,7 +87,7 @@ const MiB = 1024 * 1024;
  * Runs VMs in long-lived child processes under Node's permission model:
  * no filesystem writes (but their own `oom_score_adj`), reads limited to code
  * and runtime assets, no network (denied since Node 25; host processes refuse
- * to run otherwise), no child processes, no addons, no eval. Student and grader VMs live in
+ * to run otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no eval. Student and grader VMs live in
  * separate processes, so a student crashing a process can't take a grader with it.
  */
 export class ProcessPool implements VmProvider {

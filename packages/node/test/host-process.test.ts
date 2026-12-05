@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
+import { sandboxRuntimeProblem } from "@dp-wasm/node";
+
 const entry = join(import.meta.dirname, "../src/host-process.ts");
 
 /** Starts a host process with `flags` and returns how it exited. */
@@ -22,7 +24,7 @@ void describe("host process", () => {
   void it("refuses to run without the permission model", async () => {
     const run = await start([]);
     assert.equal(run.code, 1);
-    assert.match(run.stderr, /must deny network access/);
+    assert.match(run.stderr, /refusing to run: Node's permission model is not enabled/);
   });
 
   void it("refuses to run with network access", async () => {
@@ -34,6 +36,20 @@ void describe("host process", () => {
       "--no-warnings",
     ]);
     assert.equal(run.code, 1);
-    assert.match(run.stderr, /must deny network access/);
+    assert.match(run.stderr, /refusing to run: network access is allowed/);
+  });
+
+  void it("requires a Node that denies network access, whatever the permission check says", () => {
+    const denies = { has: () => false };
+    assert.match(sandboxRuntimeProblem("24.12.0", denies) ?? "", /Node 24\.12\.0 can't deny/);
+    assert.match(sandboxRuntimeProblem("25.0.0", denies) ?? "", /need Node 26 or later/);
+    assert.equal(sandboxRuntimeProblem("26.13.1", denies), null);
+    assert.match(sandboxRuntimeProblem("26.13.1", undefined) ?? "", /not enabled/);
+    const throws = {
+      has: () => {
+        throw new Error("unknown scope");
+      },
+    };
+    assert.match(sandboxRuntimeProblem("26.13.1", throws) ?? "", /unknown scope/);
   });
 });

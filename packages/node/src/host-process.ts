@@ -11,16 +11,18 @@ import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 import * as z from "zod";
 
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
+import { sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 import { installWebWorkerGlobals } from "./web-worker.ts";
 
 const HostConfig = z.strictObject({ warm: z.int().nonnegative() });
 export type HostConfig = z.infer<typeof HostConfig>;
 
-// The permission model denies network access since Node 25, unless
-// --allow-net is given. Refuse to run without it rather than serve VMs with
-// network access (e.g. on an older Node, where `has("net")` is unknown).
-if (!deniesNetwork()) {
-  console.error("[host] refusing to run: Node's permission model must deny network access");
+// Refuse to serve VMs on a runtime, or with flags, that would let them reach
+// the network.
+// (`process.permission` is only present under --permission, whatever the types say.)
+const problem = sandboxRuntimeProblem(process.versions.node, process.permission);
+if (problem !== null) {
+  console.error(`[host] refusing to run: ${problem}`);
   process.exit(1);
 }
 
@@ -46,13 +48,3 @@ serveVmProvider(peer, provider);
 peer.onClose(() => {
   void provider.close().finally(() => process.exit(0));
 });
-
-function deniesNetwork(): boolean {
-  try {
-    // Only present under --permission, whatever the types say.
-    const permission = process.permission as typeof process.permission | undefined;
-    return permission !== undefined && !permission.has("net");
-  } catch {
-    return false;
-  }
-}

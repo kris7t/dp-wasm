@@ -10,3 +10,5 @@ export type { CgroupLimits, CgroupPaths, Delegation } from "./cgroup.ts";
 export { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "./frames.ts";
 export { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 export type { StreamChannelOptions } from "./ipc-channel.ts";
+export { MIN_NODE_MAJOR, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
+export type { Permission } from "./sandbox-runtime.ts";

@@ -114,7 +114,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
   - **Popcorn's `run_js`** is always callable from Elixir and makes the host evaluate a JS string. The host must override it, and the process should also run with `--disallow-code-generation-from-strings`.
   - **Emscripten's socket emulation** is linked in and implemented on top of `WebSocket`.
 - **Defense in depth:**
-  - Sandbox hosts run with `--permission`: no filesystem writes, reads limited to the runtime assets, no network (denied by the permission model since Node 25; host processes refuse to start unless it is), no child processes, no addons and no eval.
+  - Sandbox hosts run with `--permission`: no filesystem writes, reads limited to the runtime assets, no network (denied by the permission model since Node 25; host processes refuse to start on an older Node, or unless the permission model is on and denies it, since older versions answer the permission check for an unknown scope in the negative too), no child processes, no addons and no eval.
   - Worker scopes have their network APIs deleted.
 - **Node's permission model is not a boundary.** Node describes it as a seat belt against trusted code's mistakes, with no guarantees against malicious code. [Node.js permissions](https://nodejs.org/api/permissions.html) So the operating system provides the boundary around host processes: unprivileged users, cgroups, and, in the container, separate namespaces (`--network none`), seccomp and AppArmor. Real submissions need confinement and separate users (`--confine cgroup --sandbox-user required`, the image's defaults); `auto` is for development.
 - **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
