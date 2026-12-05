@@ -3,11 +3,13 @@
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
  * - `call`: the payload is a command: `echo:<text>`, `delay:<ms>`, `hang`, `crash`, `print:<text>`.
- * - `compileGrader`: the artifact holds the grader source and the included
- *   files' names; a grader source containing "GRADER ERROR" doesn't compile.
- *   `graderBuilds` counts these.
- * - `runGrader`: the grader source names a script registered in `graders`;
- *   the included files' names are recorded in `includes`.
+ * - `compileGrader`: the grader source names the tests registered in
+ *   `graders`, which make its plan; the artifact holds the source and the
+ *   included files' names. A source containing "GRADER ERROR", or not
+ *   registered, doesn't compile. `graderBuilds` counts these.
+ * - `runGrader`: runs one test of the grader (which does its own
+ *   `beginTest` and `endTest`); the included files' names are recorded in
+ *   `includes`.
  */
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -27,7 +29,16 @@ import {
   type VmOutputChunk,
 } from "@dp-wasm/core";
 
-export type GraderScript = (host: GraderHost) => Promise<void>;
+/** A test of a fake grader: its plan entry, and what its grader VM does. */
+export interface FakeTest {
+  name: string;
+  maxScore?: number;
+  timeoutMs?: number;
+  graderTimeoutMs?: number;
+  run: (host: GraderHost) => Promise<void>;
+}
+
+export type GraderScript = FakeTest[];
 
 const text = new TextDecoder();
 export const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
@@ -160,26 +171,34 @@ export class FakeVm implements Vm {
 
   compileGrader(code: GraderCode): Promise<Outcome<GraderBuild>> {
     this.#runtime.graderBuilds++;
-    if (code.source.includes("GRADER ERROR")) {
+    const script = this.#runtime.graders.get(code.source);
+    if (code.source.includes("GRADER ERROR") || script === undefined) {
       return Promise.resolve({ ok: true, value: { ok: false, error: "line 1: syntax error" } });
     }
     const build = { source: code.source, include: code.include.map((f) => f.fileName) };
+    const tests = script.map(({ name, maxScore, timeoutMs, graderTimeoutMs }) => ({
+      name,
+      maxScore: maxScore ?? 1,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(graderTimeoutMs === undefined ? {} : { graderTimeoutMs }),
+    }));
     return Promise.resolve({
       ok: true,
-      value: { ok: true, artifact: bytes(JSON.stringify(build)) },
+      value: { ok: true, artifact: bytes(JSON.stringify(build)), tests },
     });
   }
 
   async runGrader(
     artifact: Uint8Array,
+    index: number,
     host: GraderHost,
   ): Promise<Outcome<{ ok: true } | { ok: false; error: string }>> {
     const build = JSON.parse(str(artifact)) as { source: string; include: string[] };
     this.#runtime.includes.push(build.include);
-    const script = this.#runtime.graders.get(build.source);
-    if (script === undefined) return { ok: true, value: { ok: false, error: "no such grader" } };
+    const test = this.#runtime.graders.get(build.source)?.[index];
+    if (test === undefined) return { ok: true, value: { ok: false, error: "no such test" } };
     try {
-      await script(host);
+      await test.run(host);
       return { ok: true, value: { ok: true } };
     } catch (error) {
       return { ok: true, value: { ok: false, error: String(error) } };

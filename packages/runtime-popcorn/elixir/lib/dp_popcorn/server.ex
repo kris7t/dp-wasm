@@ -12,8 +12,9 @@ defmodule DpPopcorn.Server do
       (left out of the artifact), the included files in order, then the
       grader script, whose top level runs then and registers its tests, into
       an artifact (the modules' binaries)
-    * `["grade", artifact]` (grader VM): loads a compiled grader and runs its
-      tests
+    * `["grade", artifact, index]` (grader VM): loads a compiled grader and
+      runs its test number `index`, in the order of the plan `compileGrader`
+      returns
 
   Compiling and grading run in separate processes so that the server can
   always reply. Calls are handled one at a time, in the session process. None
@@ -45,8 +46,8 @@ defmodule DpPopcorn.Server do
   def handle_call(["compileGrader", source, file, include, compile_only], from, state),
     do: async(from, fn -> compile_grader(source, file, include, compile_only) end, state)
 
-  def handle_call(["grade", artifact], from, state),
-    do: async(from, fn -> grade(artifact) end, state)
+  def handle_call(["grade", artifact, index], from, state),
+    do: async(from, fn -> grade(artifact, index) end, state)
 
   defp async(from, fun, state) do
     spawn(fn -> GenServer.reply(from, fun.()) end)
@@ -72,7 +73,10 @@ defmodule DpPopcorn.Server do
 
     case result do
       {:ok, modules} ->
-        %{ok: true, artifact: modules |> :erlang.term_to_binary() |> Base.encode64()}
+        # The tests the script registered, for the host to run one by one.
+        tests = apply(DpGrader.Script, :__tests__, [])
+        artifact = modules |> :erlang.term_to_binary() |> Base.encode64()
+        %{ok: true, artifact: artifact, tests: tests}
 
       {:error, message} ->
         errors = for %{severity: :error} = d <- diagnostics, do: DpPopcorn.Diagnostics.format(d)
@@ -109,7 +113,7 @@ defmodule DpPopcorn.Server do
     |> Sandbox.Plan.compile(DpGrader.Script, file)
   end
 
-  defp grade(artifact) do
+  defp grade(artifact, index) do
     {pid, ref} =
       spawn_monitor(fn ->
         # From the host, built from the assignment's code alone: trusted.
@@ -121,7 +125,7 @@ defmodule DpPopcorn.Server do
 
         Sandbox.Term.allow_structs(for {mod, _} <- modules, do: mod)
         # Defined by the artifact, so not known when this module is compiled.
-        apply(DpGrader.Script, :run, [])
+        apply(DpGrader.Script, :run_test, [index])
       end)
 
     receive do

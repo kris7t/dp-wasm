@@ -34,9 +34,9 @@ export interface ProcessPoolOptions {
   /** Host processes per role started ahead of the jobs that will get them. Default 1. */
   prestart?: number;
   /**
-   * VMs a host process boots ahead of its next lease, per role. Default 1 for
-   * students (the next test's VM boots while a test runs) and 0 for graders
-   * (a job usually runs one grader).
+   * VMs a host process boots ahead of its next lease, per role. Default 1:
+   * each test gets a fresh student VM and a fresh grader VM, and the next
+   * test's boot while a test runs.
    */
   warm?: Record<VmRole, number>;
   /**
@@ -115,7 +115,7 @@ export class ProcessPool implements VmProvider {
     this.#options = {
       jobs: options.jobs ?? 1,
       prestart: options.prestart ?? 1,
-      warm: options.warm ?? { student: 1, grader: 0 },
+      warm: options.warm ?? { student: 1, grader: 1 },
       ...(options.prewarm === undefined ? {} : { prewarm: options.prewarm }),
       readPaths: options.readPaths ?? [installationRoot()],
       inheritStderr: options.inheritStderr ?? false,

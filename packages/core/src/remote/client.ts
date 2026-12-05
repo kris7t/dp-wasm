@@ -176,12 +176,13 @@ class RemoteVm implements Vm {
 
   async runGrader(
     artifact: Uint8Array,
+    test: number,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
     this.graderHost = host;
     try {
-      return await this.#request(GraderRunOutcome, "runGrader", { artifact, timeoutMs });
+      return await this.#request(GraderRunOutcome, "runGrader", { artifact, test, timeoutMs });
     } finally {
       this.graderHost = undefined;
     }

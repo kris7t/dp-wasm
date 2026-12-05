@@ -40,7 +40,11 @@ export const CompileGraderParams = VmParams.extend({
   }),
   timeoutMs: z.int(),
 });
-export const RunGraderParams = VmParams.extend({ artifact: Bytes, timeoutMs: z.int() });
+export const RunGraderParams = VmParams.extend({
+  artifact: Bytes,
+  test: z.int().nonnegative(),
+  timeoutMs: z.int(),
+});
 export const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 
 export const VmExitSchema = z.strictObject({
@@ -88,7 +92,18 @@ export const GraderRunOutcome = outcome(
 );
 export const GraderBuildOutcome = outcome(
   z.union([
-    z.strictObject({ ok: z.literal(true), artifact: Bytes }),
+    z.strictObject({
+      ok: z.literal(true),
+      artifact: Bytes,
+      tests: z.array(
+        z.strictObject({
+          name: z.string(),
+          maxScore: z.number(),
+          timeoutMs: z.number().optional(),
+          graderTimeoutMs: z.number().optional(),
+        }),
+      ),
+    }),
     z.strictObject({ ok: z.literal(false), error: z.string() }),
   ]),
 );

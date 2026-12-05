@@ -10,6 +10,7 @@ import {
   MAX_TEXT,
   type GraderRun,
   type Outcome,
+  type PlannedTest,
   type RuntimeAdapter,
   type Vm,
   type VmCallOutcome,
@@ -18,7 +19,7 @@ import {
   type VmOutputChunk,
   truncate,
 } from "@dp-wasm/core";
-import type { GraderHost } from "@dp-wasm/protocol";
+import { type GraderHost, Timeout } from "@dp-wasm/protocol";
 import * as z from "zod";
 
 import { base64Fits, fromBase64, toBase64 } from "./base64.ts";
@@ -84,8 +85,21 @@ const LoadReply = z.union([
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 const CallReply = z.object({ payload: z.string() });
+const PlannedTestReply = z
+  .object({
+    name: z.string(),
+    max_score: z.number(),
+    timeout: Timeout.optional(),
+    grader_timeout: Timeout.optional(),
+  })
+  .transform((test): PlannedTest => ({
+    name: test.name,
+    maxScore: test.max_score,
+    ...(test.timeout === undefined ? {} : { timeoutMs: test.timeout }),
+    ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
+  }));
 const CompileGraderReply = z.union([
-  z.object({ ok: z.literal(true), artifact: z.string() }),
+  z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 const GradeReply = z.union([
@@ -227,11 +241,12 @@ class PopcornVm implements Vm {
     }
     const artifact = fromBase64(reply.value.artifact);
     if (artifact === null) return protocolError("invalid base64");
-    return { ok: true, value: { ok: true, artifact } };
+    return { ok: true, value: { ok: true, artifact, tests: reply.value.tests } };
   }
 
   async runGrader(
     artifact: Uint8Array,
+    test: number,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
@@ -244,7 +259,7 @@ class PopcornVm implements Vm {
       });
     });
     try {
-      const request = ["grade", toBase64(artifact)];
+      const request = ["grade", toBase64(artifact), test];
       return await this.#call(GradeReply, request, timeoutMs);
     } finally {
       unsubscribe();

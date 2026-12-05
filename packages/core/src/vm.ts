@@ -81,7 +81,21 @@ export interface GraderCode extends SourceFile {
  * artifact: it is built from the assignment's code alone, so it may be
  * loaded into any grader VM.
  */
-export type GraderBuild = { ok: true; artifact: Uint8Array } | { ok: false; error: string };
+export type GraderBuild =
+  { ok: true; artifact: Uint8Array; tests: PlannedTest[] } | { ok: false; error: string };
+
+/**
+ * A test a grader defines, known once the grader is compiled: a job runs
+ * each in a fresh grader VM, and records each, also if it couldn't run.
+ */
+export interface PlannedTest {
+  name: string;
+  maxScore: number;
+  /** The test's student VM time budget, if it lowers the assignment's. */
+  timeoutMs?: number | undefined;
+  /** The test's grader wall-clock budget, if it overrides the assignment's. */
+  graderTimeoutMs?: number | undefined;
+}
 
 /**
  * One running instance of a runtime. VMs are single-use: lease one, use it for
@@ -107,10 +121,16 @@ export interface Vm {
   /** Compiles a grader: its compile-only files, its included files, then its script. */
   compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>>;
   /**
-   * Loads a compiled grader and runs its script. Requests the script sends
-   * are passed to `host`; requests from VMs not running a grader are ignored.
+   * Loads a compiled grader and runs its test number `test` (in the order of
+   * its plan). Requests the grader sends are passed to `host`; requests from
+   * VMs not running a grader are ignored.
    */
-  runGrader(artifact: Uint8Array, host: GraderHost, timeoutMs: number): Promise<Outcome<GraderRun>>;
+  runGrader(
+    artifact: Uint8Array,
+    test: number,
+    host: GraderHost,
+    timeoutMs: number,
+  ): Promise<Outcome<GraderRun>>;
   /** Kills the VM immediately. Idempotent. */
   dispose(): void;
 }

@@ -18,7 +18,7 @@ import {
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { type Artifact, HostLostError, type Vm, type VmExit } from "../vm.ts";
+import { type Artifact, HostLostError, type PlannedTest, type Vm, type VmExit } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
 import { vmOptions } from "./vm-options.ts";
@@ -49,13 +49,19 @@ interface TestSessionOptions {
   leases: Leases;
   spec: JobSpec;
   grader: string;
+  /** The one test this session serves, and its place in the grader's plan. */
+  planned: PlannedTest;
+  index: number;
   artifact: Artifact;
   jobDeadline: Deadline;
   /** Results are appended here. */
   tests: TestResult[];
 }
 
-/** Serves the grader protocol for one grader run: one open test at a time. */
+/**
+ * Serves the grader protocol for one test of a grader, run in its own grader
+ * VM, and records it: also if the grader never got to run it.
+ */
 export class TestSession implements GraderHost {
   readonly graderTimedOut: Promise<string>;
   /** Resolves when a host process this run uses is lost; the run is then abandoned. */
@@ -63,12 +69,15 @@ export class TestSession implements GraderHost {
   readonly #leases: Leases;
   readonly #spec: JobSpec;
   readonly #grader: string;
+  readonly #planned: PlannedTest;
+  readonly #index: number;
+  readonly #started = performance.now();
+  #begun = false;
   readonly #artifact: Artifact;
   readonly #jobDeadline: Deadline;
   readonly #tests: TestResult[];
   #open: OpenTest | null = null;
   #recording: Promise<void> | null = null;
-  #counter = 0;
   #resolveGraderTimeout!: (detail: string) => void;
   #resolveHostLost!: (lost: typeof HOST_LOST) => void;
   /** Set when the host failed (not the student or the grader); fails the job. */
@@ -80,6 +89,8 @@ export class TestSession implements GraderHost {
     this.#leases = options.leases;
     this.#spec = options.spec;
     this.#grader = options.grader;
+    this.#planned = options.planned;
+    this.#index = options.index;
     this.#artifact = options.artifact;
     this.#jobDeadline = options.jobDeadline;
     this.#tests = options.tests;
@@ -98,13 +109,18 @@ export class TestSession implements GraderHost {
 
   async beginTest(request: BeginTestRequest): Promise<BeginTestReply> {
     if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
-    if (this.#open !== null) return { ok: false, error: `test "${this.#open.name}" is still open` };
-    if (this.#recording !== null) return { ok: false, error: "the previous test is still closing" };
+    if (this.#begun) {
+      return { ok: false, error: `this grader VM runs only test "${this.#planned.name}"` };
+    }
+    if (request.name !== this.#planned.name || request.maxScore !== this.#planned.maxScore) {
+      return { ok: false, error: `expected test "${this.#planned.name}"` };
+    }
+    this.#begun = true;
 
     const { limits } = this.#spec;
     const graderTimeoutMs = request.graderTimeoutMs ?? limits.graderTimeoutMs;
     const test: OpenTest = {
-      id: `${this.#grader}:${String(++this.#counter)}`,
+      id: `${this.#grader}:${String(this.#index + 1)}`,
       name: request.name,
       maxScore: request.maxScore,
       started: performance.now(),
@@ -255,14 +271,38 @@ export class TestSession implements GraderHost {
   }
 
   /** Records a test the grader left open. */
+  /**
+   * Records the test if the grader left it open, or never began it (an
+   * error, with `detail`); otherwise waits until it is recorded.
+   */
   async close(detail: string): Promise<void> {
     const test = this.#open;
     if (test === null) {
+      if (!this.#begun) {
+        this.#begun = true;
+        this.#recordUnrun(detail);
+      }
       await this.#recording;
       return;
     }
     test.failure ??= { status: "error", reply: { outcome: "crashed" }, detail };
     await this.#record(test, 0, undefined);
+  }
+
+  #recordUnrun(detail: string): void {
+    const elapsedMs = Math.round(performance.now() - this.#started);
+    this.#tests.push({
+      grader: this.#grader,
+      name: this.#planned.name,
+      status: "error",
+      score: 0,
+      maxScore: this.#planned.maxScore,
+      detail,
+      calls: 0,
+      studentVmMs: 0,
+      gradingWallMs: elapsedMs,
+      durationMs: elapsedMs,
+    });
   }
 
   #record(test: OpenTest, score: number, feedback: string | undefined): Promise<void> {

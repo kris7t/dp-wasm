@@ -630,18 +630,24 @@ void describe(
                 IO.puts("grader started")
                 Process.sleep(:infinity)
             end
+
+            Sandbox.test "after a stalled grader" do
+              _ -> :pass
+            end
             `,
           },
         ],
       });
-      assert.equal(result.status, "grader_error");
+      // A grader that stalls in one test only fails that test.
+      assert.equal(result.status, "graded");
       assert.equal(result.tests[0]?.status, "passed", result.tests[0]?.feedback ?? "");
       assert.equal(result.tests[1]?.status, "timeout");
       assert.equal(result.tests[1].feedback, "observed cumulative stream timeout");
       assert.ok((result.tests[1].studentVmMs ?? 0) >= 850);
       assert.ok((result.tests[1].gradingWallMs ?? 0) > (result.tests[1].studentVmMs ?? 0) + 900);
       assert.equal(result.tests[2]?.status, "grader_timeout");
-      assert.match(result.error ?? "", /stalled grader.*1500 ms/);
+      assert.match(result.tests[2].detail ?? "", /stalled grader.*1500 ms/);
+      assert.equal(result.tests[3]?.status, "passed");
       assert.match(result.log ?? "", /grader started/);
       assert.equal(result.tests[2].studentVmMs, 0);
       assert.equal(

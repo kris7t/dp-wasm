@@ -37,7 +37,8 @@ export async function compileGraders(
         }
         if (!build.ok) throw new Error(`the grader VM failed: ${describeFailure(build.failure)}`);
         if (!build.value.ok) throw new Error(truncate(build.value.error, MAX_TEXT));
-        compiled.push({ ...grader, artifact: build.value.artifact });
+        const { artifact, tests } = build.value;
+        compiled.push({ ...grader, build: { artifact, tests } });
       } finally {
         deadline.cancel();
         await stopVm(vm);

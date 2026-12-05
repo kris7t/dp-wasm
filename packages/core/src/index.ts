@@ -19,6 +19,7 @@ export type {
   GraderCode,
   GraderRun,
   Outcome,
+  PlannedTest,
   RuntimeAdapter,
   SourceFile,
   Vm,

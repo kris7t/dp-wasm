@@ -3,12 +3,12 @@ defmodule Sandbox.Plan do
   # A compiled grader script's tests. The script becomes the body of a module,
   # so its top level runs once, when the grader is compiled; `Sandbox.test`
   # registers each test there, with the values its body captures, and defines
-  # the body as a function of them. `run/0` runs the registered tests, in
-  # order, for each submission.
+  # the body as a function of them. `__tests__/0` is the plan the host gets;
+  # `run_test/1` runs one test, each in a fresh grader VM.
 
   @compiling {__MODULE__, :compiling}
 
-  @doc "Compiles a grader script into `module`, whose `run/0` runs its tests."
+  @doc "Compiles a grader script into `module` (see `__before_compile__/1`)."
   @spec compile(Macro.t(), module(), String.t()) :: [{module(), binary()}]
   def compile(script, module, file) do
     quoted =
@@ -37,16 +37,27 @@ defmodule Sandbox.Plan do
   defmacro __before_compile__(env) do
     tests = env.module |> Module.get_attribute(:sandbox_tests) |> Enum.reverse()
 
-    quote do
-      def run do
-        for {body, name, opts, values} <- unquote(Macro.escape(tests)) do
-          Sandbox.run_test(name, opts, apply(__MODULE__, body, [values]))
-        end
+    plan =
+      for {_body, name, opts, _values} <- tests do
+        %{name: name, max_score: Keyword.get(opts, :max_score, 1)}
+        |> put_present(:timeout, opts[:timeout])
+        |> put_present(:grader_timeout, opts[:grader_timeout])
+      end
 
-        :ok
+    quote do
+      @doc false
+      def __tests__, do: unquote(Macro.escape(plan))
+
+      @doc false
+      def run_test(index) do
+        {body, name, opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
+        Sandbox.run_test(name, opts, apply(__MODULE__, body, [values]))
       end
     end
   end
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   @doc """
   Registers a test of the script being compiled; returns the name of the
@@ -62,6 +73,12 @@ defmodule Sandbox.Plan do
 
     unless is_binary(name), do: raise(ArgumentError, "a test name must be a string")
     unless Keyword.keyword?(opts), do: raise(ArgumentError, "test options must be a keyword list")
+    Keyword.validate!(opts, [:max_score, :timeout, :grader_timeout])
+
+    unless is_number(Keyword.get(opts, :max_score, 1)) do
+      raise ArgumentError, "the max_score of test #{inspect(name)} must be a number"
+    end
+
     data!(opts, "the options of test #{inspect(name)}")
 
     for {var, value} <- values do

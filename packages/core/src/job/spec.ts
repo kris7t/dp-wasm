@@ -3,15 +3,15 @@
  */
 import type { Limits } from "@dp-wasm/protocol";
 
-import type { GraderCode } from "../vm.ts";
+import type { GraderCode, PlannedTest } from "../vm.ts";
 
 export interface GraderSource extends GraderCode {
   name: string;
   /**
-   * The grader, compiled ahead by `compileGraders`. Without it, each job
-   * compiles it in its grader VM first.
+   * The grader, compiled ahead by `compileGraders`, and its tests. Without
+   * it, each job compiles it in a grader VM first.
    */
-  artifact?: Uint8Array | undefined;
+  build?: { artifact: Uint8Array; tests: PlannedTest[] } | undefined;
 }
 
 /** Everything needed to grade one submission. */
@@ -24,6 +24,6 @@ export interface JobSpec {
   maxBytes: number;
   runtime: string;
   limits: Limits;
-  /** Run in order, each in a fresh grader VM. */
+  /** Run in order; each test gets a fresh grader VM. */
   graders: GraderSource[];
 }

@@ -75,7 +75,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   peer.handle("runGrader", (params) => {
     const p = RunGraderParams.parse(params);
     const host = graderHostProxy(peer, p.vmId);
-    return vm(p.vmId).runGrader(p.artifact, host, p.timeoutMs);
+    return vm(p.vmId).runGrader(p.artifact, p.test, host, p.timeoutMs);
   });
   peer.handle("dispose", async (params) => {
     const leased = vms.get(VmParams.parse(params).vmId);

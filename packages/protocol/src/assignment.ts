@@ -125,7 +125,7 @@ export const AssignmentManifest = z.strictObject({
     })
     .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
   limits: Limits.default(Limits.parse({})),
-  /** Run in order; each gets a fresh grader VM. */
+  /** Run in order; each test gets a fresh grader VM. */
   graders: z
     .array(GraderSpec)
     .min(1)
