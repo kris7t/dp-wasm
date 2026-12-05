@@ -6,7 +6,14 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  globalIgnores(["**/dist/", "**/node_modules/"]),
+  globalIgnores([
+    "**/dist/",
+    "**/node_modules/",
+    // Cooked Popcorn bundle and Elixir build outputs.
+    "packages/runtime-popcorn/bundle/",
+    "packages/*/elixir/_build/",
+    "packages/*/elixir/deps/",
+  ]),
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,

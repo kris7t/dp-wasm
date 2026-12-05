@@ -1,0 +1,21 @@
+{
+  "name": "@dp-wasm/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Batch grading CLI",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "dp-grade": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@dp-wasm/core": "0.0.0",
+    "@dp-wasm/node": "0.0.0",
+    "@dp-wasm/protocol": "0.0.0"
+  }
+}

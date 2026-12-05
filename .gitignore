@@ -1,3 +1,6 @@
 node_modules/
 dist/
 *.tsbuildinfo
+
+# Cooked Popcorn bundle (npm run build:bundle -w @dp-wasm/runtime-popcorn)
+packages/runtime-popcorn/bundle/

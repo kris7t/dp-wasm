@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+/**
+ * dp-grade: grades a batch of submissions for one assignment.
+ *
+ *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+ */
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
+import { basename, extname, join } from "node:path";
+import { parseArgs } from "node:util";
+
+import { runJob } from "@dp-wasm/core";
+import { jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/node";
+import type { JobResult } from "@dp-wasm/protocol";
+
+const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+
+Options:
+  -o, --out <file>        Write results as JSON to <file> (default: stdout)
+  -j, --concurrency <n>   Submissions graded in parallel (default: 2)
+      --public-only       Run only public graders, as a pre-submission check would
+      --debug             Show sandbox host processes' stderr
+  -h, --help              Show this help
+`;
+
+async function main(): Promise<number> {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      out: { type: "string", short: "o" },
+      concurrency: { type: "string", short: "j", default: "2" },
+      "public-only": { type: "boolean", default: false },
+      debug: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  const [assignmentDir, ...inputs] = positionals;
+  if (values.help || assignmentDir === undefined || inputs.length === 0) {
+    process.stderr.write(USAGE);
+    return values.help ? 0 : 2;
+  }
+  const concurrency = Number(values.concurrency);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    process.stderr.write("dp-grade: --concurrency must be a positive integer\n");
+    return 2;
+  }
+
+  const assignment = await loadAssignment(assignmentDir, { publicOnly: values["public-only"] });
+  const extension = extname(assignment.manifest.submission.fileName);
+  const files = await submissionFiles(inputs, extension);
+  if (files.length === 0) {
+    process.stderr.write(`dp-grade: no ${extension} submissions found\n`);
+    return 2;
+  }
+
+  // Each job holds one grader VM and one student VM at a time.
+  const processes = Math.max(1, Math.min(Math.ceil(concurrency / 2), availableParallelism()));
+  const pool = new ProcessPool({
+    studentProcesses: processes,
+    graderProcesses: processes,
+    slotsPerProcess: Math.ceil(concurrency / processes),
+    inheritStderr: values.debug,
+  });
+
+  const results: JobResult[] = new Array<JobResult>(files.length);
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < files.length; i = next++) {
+      const file = files[i] ?? "";
+      const source = await readFile(file, "utf8");
+      const result = await runJob(pool, jobSpec(assignment, basename(file), source));
+      results[i] = result;
+      process.stderr.write(`${summary(result)}\n`);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker));
+  } finally {
+    await pool.close();
+  }
+
+  const json = `${JSON.stringify(results, null, 2)}\n`;
+  if (values.out === undefined) process.stdout.write(json);
+  else await writeFile(values.out, json);
+  return results.some((r) => r.status === "infrastructure_error") ? 1 : 0;
+}
+
+/** Files given directly, plus files with the submission's extension in given directories. */
+async function submissionFiles(inputs: string[], extension: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const input of inputs) {
+    if ((await stat(input)).isDirectory()) {
+      const entries = await readdir(input, { withFileTypes: true });
+      files.push(
+        ...entries
+          .filter((e) => e.isFile() && extname(e.name) === extension)
+          .map((e) => join(input, e.name))
+          .sort(),
+      );
+    } else {
+      files.push(input);
+    }
+  }
+  return files;
+}
+
+function summary(result: JobResult): string {
+  const score = `${String(result.score)}/${String(result.maxScore)}`;
+  const seconds = (result.durationMs / 1000).toFixed(1);
+  const failed = result.tests.filter((t) => t.status !== "passed").length;
+  const notes =
+    result.status === "graded"
+      ? `${String(result.tests.length - failed)}/${String(result.tests.length)} tests passed`
+      : (result.error ?? result.compile.diagnostics[0] ?? "").split("\n")[0];
+  return `${result.submission.padEnd(24)} ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}`;
+}
+
+process.exitCode = await main().catch((error: unknown) => {
+  process.stderr.write(`dp-grade: ${error instanceof Error ? error.message : String(error)}\n`);
+  return 1;
+});

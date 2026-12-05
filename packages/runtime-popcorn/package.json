@@ -1,0 +1,26 @@
+{
+  "name": "@dp-wasm/runtime-popcorn",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Elixir runtime: Popcorn (BEAM in Wasm) adapter, student stub and grader library",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bundle"
+  ],
+  "scripts": {
+    "build:bundle": "cd elixir && mix deps.get && MIX_ENV=prod mix popcorn.cook --out-dir ../bundle"
+  },
+  "dependencies": {
+    "@dp-wasm/core": "0.0.0",
+    "@dp-wasm/protocol": "0.0.0",
+    "zod": "^4.6.7"
+  }
+}

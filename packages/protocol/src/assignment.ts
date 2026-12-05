@@ -1,0 +1,120 @@
+import * as z from "zod";
+
+import { Codec } from "./grader.ts";
+
+const MiB = 1024 * 1024;
+
+/** Parses sizes like `"256M"`, `"2G"`, `"64K"` or a plain byte count. */
+export function parseMemorySize(value: string | number): number {
+  if (typeof value === "number") {
+    if (Number.isSafeInteger(value) && value > 0) return value;
+    throw new ManifestError(`invalid memory size: ${String(value)}`);
+  }
+  const match = /^(\d+)([KMG]?)$/i.exec(value.trim());
+  if (match === null) throw new ManifestError(`invalid memory size: ${value}`);
+  const [, digits = "", unit = ""] = match;
+  const scale = { "": 1, K: 1024, M: MiB, G: 1024 * MiB }[unit.toUpperCase()] ?? 1;
+  return Number(digits) * scale;
+}
+
+const positiveInt = z.int().positive();
+
+const memorySize = z.union([z.string(), z.number()]).transform((value, ctx) => {
+  try {
+    return parseMemorySize(value);
+  } catch (error) {
+    ctx.addIssue({ code: "custom", message: (error as Error).message });
+    return z.NEVER;
+  }
+});
+
+/** Resource limits for grading one submission. */
+export interface Limits {
+  /** Compiling the submission (runs student compile-time code). */
+  compileTimeoutMs: number;
+  /** Loading the compiled submission into a fresh VM for a test. */
+  loadTimeoutMs: number;
+  /** Default deadline of a test case, covering all of its calls. */
+  testTimeoutMs: number;
+  /** Deadline for grading one submission, all graders included. */
+  jobTimeoutMs: number;
+  /** Maximum Wasm memory of a student VM. */
+  memoryBytes: number;
+  /** Maximum Wasm memory of a grader VM. */
+  graderMemoryBytes: number;
+  /** Output a VM may produce outside of calls, and per call. */
+  outputBytes: number;
+  /** Size of a call payload or a compiled artifact. */
+  payloadBytes: number;
+}
+
+export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
+  compileTimeoutMs: 10_000,
+  loadTimeoutMs: 5_000,
+  testTimeoutMs: 2_000,
+  jobTimeoutMs: 120_000,
+  memoryBytes: 256 * MiB,
+  graderMemoryBytes: 512 * MiB,
+  outputBytes: 64 * 1024,
+  payloadBytes: 1 * MiB,
+});
+
+/** `limits` as written in `assignment.json`: memory sizes as strings, defaults filled in. */
+export const Limits = z
+  .strictObject({
+    compileTimeoutMs: positiveInt.default(DEFAULT_LIMITS.compileTimeoutMs),
+    loadTimeoutMs: positiveInt.default(DEFAULT_LIMITS.loadTimeoutMs),
+    testTimeoutMs: positiveInt.default(DEFAULT_LIMITS.testTimeoutMs),
+    jobTimeoutMs: positiveInt.default(DEFAULT_LIMITS.jobTimeoutMs),
+    memory: memorySize.optional(),
+    graderMemory: memorySize.optional(),
+    outputBytes: positiveInt.default(DEFAULT_LIMITS.outputBytes),
+    payloadBytes: positiveInt.default(DEFAULT_LIMITS.payloadBytes),
+  })
+  .transform(({ memory, graderMemory, ...rest }): Limits => ({
+    ...rest,
+    memoryBytes: memory ?? DEFAULT_LIMITS.memoryBytes,
+    graderMemoryBytes: graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
+  }));
+
+export const Visibility = z.enum(["public", "hidden"]);
+export type Visibility = z.infer<typeof Visibility>;
+
+export const GraderSpec = z.strictObject({
+  name: z.string().min(1),
+  /** Path relative to the assignment directory. */
+  file: z.string().min(1),
+  /** Public graders may be shipped to browsers for pre-submission checks. */
+  visibility: Visibility,
+});
+export type GraderSpec = z.infer<typeof GraderSpec>;
+
+export const AssignmentManifest = z.strictObject({
+  $schema: z.string().optional(),
+  runtime: z.string().min(1),
+  codec: Codec,
+  submission: z.strictObject({
+    fileName: z.string().min(1),
+    maxBytes: positiveInt.default(100_000),
+  }),
+  limits: Limits.default(Limits.parse({})),
+  /** Run in order; each gets a fresh grader VM. */
+  graders: z
+    .array(GraderSpec)
+    .min(1)
+    .refine((graders) => new Set(graders.map((g) => g.name)).size === graders.length, {
+      error: "grader names must be unique",
+    }),
+});
+export type AssignmentManifest = z.infer<typeof AssignmentManifest>;
+
+export class ManifestError extends Error {
+  override name = "ManifestError";
+}
+
+/** Validates a parsed `assignment.json`, filling in default limits. */
+export function parseAssignmentManifest(json: unknown): AssignmentManifest {
+  const result = AssignmentManifest.safeParse(json);
+  if (!result.success) throw new ManifestError(z.prettifyError(result.error));
+  return result.data;
+}

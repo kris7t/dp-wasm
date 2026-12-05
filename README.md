@@ -1,20 +1,44 @@
 # dp-wasm
 
 Sandboxed grading of student programs in WebAssembly language runtimes
-(Elixir via Popcorn first, SWI-Prolog next). See [ARCHITECTURE.md](ARCHITECTURE.md)
+(Elixir via Popcorn now, SWI-Prolog next). See [ARCHITECTURE.md](ARCHITECTURE.md)
 for the design and the findings of the proof of concept it is based on.
 
-## Development
+## Setup
 
-Requires Node.js 24 or later.
+Requires Node.js 24 or later, and Elixir 1.20.4 on Erlang/OTP 29 to build the
+Popcorn runtime bundle (the versions Popcorn 1.0.2 is built against).
 
 ```sh
 npm install
-npm run check        # format:check + lint + build + test
-npm run build        # tsc -b → packages/*/dist
-npm test             # node:test, straight from TypeScript sources
-npm run lint         # ESLint (typescript-eslint strictTypeChecked)
-npm run format       # Prettier
+npm run build:bundle   # cooks packages/runtime-popcorn/bundle (mix popcorn.cook)
+```
+
+## Grading
+
+```sh
+npm run grade -- examples/fib examples/fib/submissions -o results.json
+npm run grade -- examples/fib examples/fib/submissions/good.exs --public-only
+```
+
+`dp-grade <assignment-dir> <submission-file-or-dir>...` grades each
+submission and writes the results as JSON (to stdout, or `-o <file>`), with a
+one-line summary per submission on stderr. Options: `-j <n>` grades `n`
+submissions in parallel (default 2), `--public-only` runs only the public
+graders, and `--debug` shows the sandbox host processes' stderr.
+
+An assignment is a directory with an `assignment.json` and grader scripts; see
+[examples/fib](examples/fib) and the "Elixir graders" section of the architecture.
+
+## Development
+
+```sh
+npm run check              # format:check + lint + build + unit tests
+npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
+npm run build              # tsc -b → packages/*/dist
+npm run lint               # ESLint (typescript-eslint strictTypeChecked)
+npm run format             # Prettier
+(cd packages/runtime-popcorn/elixir && mix format)
 ```
 
 Conventions:
@@ -25,4 +49,7 @@ Conventions:
 - `protocol`, `core` and `runtime-*` are environment-agnostic (they also run in
   browsers): Web APIs only. Their tsconfigs omit Node types and ESLint rejects
   `node:*` imports and Node globals there. Node-specific code goes in `packages/node`.
-- Tests live in `packages/*/test/*.test.ts` with their own tsconfig (Node types enabled).
+- Data crossing a trust or process boundary is validated with zod; schemas live
+  in `packages/protocol` and share their names with their inferred types.
+- Unit tests live in `packages/*/test/*.test.ts`, integration tests in
+  `packages/*/test/integration/`, each with its own tsconfig (Node types enabled).

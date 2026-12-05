@@ -1,0 +1,11 @@
+{
+  // Environment-agnostic package: Web APIs only (browser and Node), no Node types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["es2024", "dom", "dom.iterable"]
+  },
+  "include": ["src"],
+  "references": [{ "path": "../protocol" }, { "path": "../core" }]
+}

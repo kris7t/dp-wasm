@@ -1,4 +1,29 @@
 {
   "files": [],
-  "references": [{ "path": "packages/protocol" }, { "path": "packages/protocol/test" }]
+  "references": [
+    {
+      "path": "packages/protocol"
+    },
+    {
+      "path": "packages/protocol/test"
+    },
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/core/test"
+    },
+    {
+      "path": "packages/runtime-popcorn"
+    },
+    {
+      "path": "packages/node"
+    },
+    {
+      "path": "packages/cli"
+    },
+    {
+      "path": "packages/cli/test"
+    }
+  ]
 }

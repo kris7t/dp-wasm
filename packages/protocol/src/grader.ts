@@ -1,43 +1,109 @@
 /**
  * Grader protocol: requests a grader VM sends to the host, and the replies.
- * Payloads are serialized terms in the assignment's codec; the host never
- * decodes them, it only enforces size limits.
+ *
+ * Call payloads are serialized terms in the assignment's codec. The host never
+ * decodes them; it only enforces size limits. Language-level errors raised by
+ * student code (exceptions, throws, exits) are part of the payload, not of the
+ * protocol.
  */
+import * as z from "zod";
 
 /** Serialization of call payloads, chosen per assignment. */
-export type Codec = "etf" | "prolog-text" | "json";
+export const Codec = z.enum(["etf", "prolog-text", "json"]);
+export type Codec = z.infer<typeof Codec>;
 
-export interface BeginTestRequest {
-  type: "beginTest";
-  name: string;
-  maxScore: number;
-  /** May only lower the assignment's default test timeout. */
-  timeoutMs?: number;
-}
+export const Bytes = z.custom<Uint8Array>((value) => value instanceof Uint8Array, {
+  error: "expected a Uint8Array",
+});
+export type Bytes = z.infer<typeof Bytes>;
 
-export interface CallRequest {
-  type: "call";
-  testId: string;
-  payload: Uint8Array;
-}
+export const BeginTestRequest = z.strictObject({
+  type: z.literal("beginTest"),
+  name: z.string().min(1).max(500),
+  maxScore: z.number().nonnegative().max(1e6),
+  /** May only lower the assignment's test timeout. */
+  timeoutMs: z.int().positive().optional(),
+});
+export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 
-export interface EndTestRequest {
-  type: "endTest";
-  testId: string;
-  score: number;
-  feedback?: string;
-}
+export const CallRequest = z.strictObject({
+  type: z.literal("call"),
+  testId: z.string(),
+  payload: Bytes,
+});
+export type CallRequest = z.infer<typeof CallRequest>;
 
-export type GraderRequest = BeginTestRequest | CallRequest | EndTestRequest;
+export const EndTestRequest = z.strictObject({
+  type: z.literal("endTest"),
+  testId: z.string(),
+  score: z.number(),
+  feedback: z.string().max(100_000).optional(),
+});
+export type EndTestRequest = z.infer<typeof EndTestRequest>;
+
+export const GraderRequest = z.discriminatedUnion("type", [
+  BeginTestRequest,
+  CallRequest,
+  EndTestRequest,
+]);
+export type GraderRequest = z.infer<typeof GraderRequest>;
+
+const ErrorReply = z.strictObject({ ok: z.literal(false), error: z.string() });
+
+export const BeginTestReply = z.union([
+  z.strictObject({ ok: z.literal(true), testId: z.string() }),
+  ErrorReply,
+]);
+export type BeginTestReply = z.infer<typeof BeginTestReply>;
 
 /**
- * Reply to a call. `ok` and `exception` come from the (untrusted) student-side
- * stub; the other outcomes are determined by the host.
+ * Reply to a call. Only `ok` carries data from the (untrusted) student VM; the
+ * other outcomes are decided by the host. `invalid` reports misuse of the
+ * protocol by the grader, such as an unknown test id.
  */
-export type CallReply =
-  | { outcome: "ok"; payload: Uint8Array; output: string }
-  | { outcome: "exception"; kind: string; message: string; output: string }
-  | { outcome: "timeout" }
-  | { outcome: "crashed" }
-  | { outcome: "output_limit" }
-  | { outcome: "protocol_error" };
+export const CallReply = z.union([
+  z.strictObject({ outcome: z.literal("ok"), payload: Bytes, output: z.string() }),
+  z.strictObject({ outcome: z.enum(["timeout", "crashed", "output_limit", "protocol_error"]) }),
+  z.strictObject({ outcome: z.literal("invalid"), error: z.string() }),
+]);
+export type CallReply = z.infer<typeof CallReply>;
+
+export const EndTestReply = z.union([z.strictObject({ ok: z.literal(true) }), ErrorReply]);
+export type EndTestReply = z.infer<typeof EndTestReply>;
+
+export const GraderReply = z.union([BeginTestReply, CallReply, EndTestReply]);
+export type GraderReply = z.infer<typeof GraderReply>;
+
+/** The host side of the grader protocol. */
+export interface GraderHost {
+  beginTest(request: BeginTestRequest): Promise<BeginTestReply>;
+  call(request: CallRequest): Promise<CallReply>;
+  endTest(request: EndTestRequest): Promise<EndTestReply>;
+}
+
+/** Dispatches a request to the matching {@link GraderHost} method. */
+export function dispatchGraderRequest(
+  host: GraderHost,
+  request: GraderRequest,
+): Promise<GraderReply> {
+  switch (request.type) {
+    case "beginTest":
+      return host.beginTest(request);
+    case "call":
+      return host.call(request);
+    case "endTest":
+      return host.endTest(request);
+  }
+}
+
+/** Reply schema matching a request type, for validating replies that cross a trust boundary. */
+export function graderReplySchema(type: GraderRequest["type"]): z.ZodType<GraderReply> {
+  switch (type) {
+    case "beginTest":
+      return BeginTestReply;
+    case "call":
+      return CallReply;
+    case "endTest":
+      return EndTestReply;
+  }
+}

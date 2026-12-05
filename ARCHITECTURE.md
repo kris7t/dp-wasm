@@ -58,17 +58,18 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 
 ## Grading a submission
 
-1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only.
+1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only. If compilation fails, the job ends with `compile_error` and no grader runs.
    - The compile result also carries an untrusted _interface description_, such as the modules and exports or the predicates defined, so graders can check the required contract.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Start the grader.** Lease a grader VM, load the assignment's precompiled grader artifact (compiled once per assignment), and give it the compile result.
+2. **Start the grader.** Lease a grader VM, evaluate the grader script, and give it the compile result. Graders run in the order the manifest lists them, each in a fresh grader VM.
 3. **Run test cases.** For each test case, the grader:
    - sends `beginTest`, and the host leases a warm student VM, loads the artifact and starts the deadline;
    - makes any number of `call`s, all routed to that VM;
-   - sends `endTest` with a score and feedback, and the host discards the VM.
+   - sends `endTest` with a score and feedback, and the host discards the VM. Unless the host already decided the outcome, the test is `passed` with the full score and `failed` otherwise.
 4. **Deadline expiry.** The host kills the VM at once. The pending call and any later calls in that test return `timeout`, and the test's status becomes `timeout` whatever the grader reports afterwards. The grader can still attach feedback.
 5. **Finish.** The grader returns, the host aggregates the test records into the result, and the grader VM is discarded.
+   - Tests the grader leaves open are recorded with status `error`.
    - The whole job has an overall deadline; on expiry the job's status is `grader_error`.
    - A host-process crash makes the job retryable (`infrastructure_error`).
 
@@ -78,15 +79,16 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 The protocol is language-agnostic. Each runtime has a small grader library that implements it: an Elixir `Sandbox` module and a Prolog `sandbox` module.
 
-| Request                                           | Reply                                                                                                                         |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `beginTest {name, maxScore, timeoutMs?, memory?}` | `{testId}`                                                                                                                    |
-| `call {testId, payload}`                          | `ok {payload, output}` \| `exception {kind, message, output}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` |
-| `endTest {testId, score, feedback?}`              | `ok`                                                                                                                          |
+| Request                                  | Reply                                                                                                       |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `beginTest {name, maxScore, timeoutMs?}` | `{testId}` \| error                                                                                         |
+| `call {testId, payload}`                 | `ok {payload, output}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
+| `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                               |
 
-- **`output` comes from the host.** The host captures the VM's stdout and stderr, cuts the stream at call boundaries and truncates it at the output limit.
-- **Background output is attributed to the next call.** The VM is fresh per test, so anything printed by background processes between calls belongs to that test.
-- **`exception`** is a language-level error reported by the student-side stub, e.g. `{raise, "ArgumentError", msg}`. It is still untrusted data.
+- **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
+- **Call `output` is captured by the stub**, per call: in Elixir, the call's process and every process it spawns write to a `StringIO`. It is as untrusted as the payload, and the host truncates it.
+- **Everything else the VM writes is captured by the host** and reported as the test's `output`, e.g. crash reports or output from processes started outside a call. If it exceeds the output limit, the host kills the VM (`output_limit`).
+- **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
 - **Per-call timeouts** can't be enforced without killing the VM, because the stub is untrusted. A per-call timeout therefore ends the test the same way the test deadline does.
 - **The host accepts grader requests only from grader-role VMs.** The grader library may be present in the student bundle; any protocol messages coming from student VMs are ignored.
 
@@ -143,11 +145,11 @@ Popcorn VMs take about 0.3 s to start. Each host keeps a **warm pool** of starte
 
 ## Assignments and results
 
-An assignment is a directory:
+An assignment is a directory; [examples/fib](examples/fib) is a complete example.
 
 ```
-assignments/fib/
-  assignment.json      # runtime, codec, limits, submission constraints
+examples/fib/
+  assignment.json      # runtime, codec, limits, submission constraints, graders
   public.exs           # grader with public test cases (may be shipped to browsers)
   hidden.exs           # grader with hidden test cases (server only)
 ```
@@ -157,16 +159,26 @@ assignments/fib/
   "runtime": "popcorn",
   "codec": "etf",
   "submission": { "fileName": "solution.exs", "maxBytes": 100000 },
+  // Every limit is optional; these are the defaults.
   "limits": {
     "compileTimeoutMs": 10000,
-    "testTimeoutMs": 2000, // default; beginTest may lower it
+    "loadTimeoutMs": 5000,
+    "testTimeoutMs": 2000, // beginTest may lower it
     "jobTimeoutMs": 120000,
     "memory": "256M",
+    "graderMemory": "512M",
     "outputBytes": 65536,
     "payloadBytes": 1048576,
   },
+  // Run in order, each in a fresh grader VM.
+  "graders": [
+    { "name": "public", "file": "public.exs", "visibility": "public" },
+    { "name": "hidden", "file": "hidden.exs", "visibility": "hidden" },
+  ],
 }
 ```
+
+The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name.
 
 A job produces this result; the host owns the schema:
 
@@ -174,14 +186,18 @@ A job produces this result; the host owns the schema:
 interface JobResult {
   submission: string;
   status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
+  error?: string; // for grader_error and infrastructure_error
   compile: { ok: boolean; diagnostics: string[] };
+  log?: string; // grader VM output, for assignment authors
   tests: {
+    grader: string; // e.g. "public" or "hidden"
     name: string;
     status: "passed" | "failed" | "timeout" | "crashed" | "error";
-    score: number; // clamped to [0, maxScore]
+    score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
     maxScore: number;
-    feedback?: string;
-    output?: string;
+    feedback?: string; // from the grader
+    detail?: string; // from the host, e.g. why the test timed out or crashed
+    output?: string; // VM output outside calls
     calls: number;
     durationMs: number;
   }[];
@@ -195,21 +211,49 @@ interface JobResult {
 
 npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 24.
 
-| Package                               | Environment | Contents                                                                                                       |
-| ------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
-| `packages/protocol`                   | agnostic    | Message and result types, codec identifiers, size limits                                                       |
-| `packages/core`                       | agnostic    | Adapter interface, VM leases, test-case state machine, job runner, scheduler                                   |
-| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle |
-| `packages/runtime-swipl`              | agnostic    | Adapter, plus the Prolog stub and grader library                                                               |
-| `packages/node`                       | Node        | `worker_threads` Web Worker shim, host-process pool, permission flags, filesystem loading                      |
-| `packages/cli`                        | Node        | Batch grading: `dp-grade assignments/fib submissions/*.exs --out results.json`                                 |
-| `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                   |
+| Package                               | Environment | Contents                                                                                                                            |
+| ------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/protocol`                   | agnostic    | zod schemas: assignment manifest, grader protocol, results                                                                          |
+| `packages/core`                       | agnostic    | VM and adapter interfaces, job runner (test-case state machine, deadlines), local provider with warm pool, RPC and remote providers |
+| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle (`bundle/`, built)   |
+| `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                         |
+| `packages/cli`                        | Node        | Batch grading: `dp-grade examples/fib examples/fib/submissions -o results.json`                                                     |
+| `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                    |
+| `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                        |
+
+- **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (Node IPC now; a `MessagePort` to a worker in the browser later); `ProcessPool` spreads leases over sandbox host processes, each serving a `LocalVmProvider`.
+- **Remote replies are validated** with zod on the trusted side, because host processes belong to the untrusted zone.
 
 - **Development runs straight from source.** Packages export a `source` condition that points at `src/*.ts`, and Node runs it with type stripping (`node --conditions=source`).
 - **Builds go through `tsc -b`.** `tsc -b` emits `dist/` for publishing and for the browser bundle.
 - **Code stays erasable** (`erasableSyntaxOnly`) so Node can run it directly.
 - **Tests use `node:test`.**
 - **TypeScript 7** (the native compiler) can replace `tsc` for builds once typescript-eslint supports it.
+
+## Elixir graders
+
+Grader scripts are evaluated in a grader VM with the `Sandbox` module (see [examples/fib](examples/fib)):
+
+```elixir
+import ExUnit.Assertions
+
+Sandbox.test("fib(10) == 55", fn t ->
+  assert {:ok, 55, _output} = Sandbox.call(t, Solution, :fib, [10])
+end)
+
+# Options: max_score (default 1), timeout (ms, can only lower the assignment's).
+Sandbox.test("counter keeps state", [max_score: 2, timeout: 500], fn t ->
+  {:ok, pid, _} = Sandbox.call(t, Solution, :counter, [])
+  results = for _ <- 1..3, do: Sandbox.call(t, Solution, :increment, [pid])
+  if Enum.map(results, &elem(&1, 1)) == [1, 2, 3], do: :pass, else: {:score, 1, "partial"}
+end)
+```
+
+- **Results of `Sandbox.call/4`:** `{:ok, value, output}` or `{:error, reason, output}`. The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `:timeout`, `:crashed`, `:output_limit`, `:protocol_error` or `:unsafe_term`.
+- **Scoring:** the test function scores zero if it returns `:fail`, `false` or `{:fail, feedback}`, or raises (the message becomes the feedback). It returns `{:score, n}` or `{:score, n, feedback}` for partial credit. Any other result, such as the value of a successful `assert`, is the full score.
+- **Safe decoding:** values are decoded with `[:safe]`, so atoms the grader never mentions arrive as `:unsafe_term`.
+- **Opaque handles:** pids, references, ports and funs from the student VM arrive as `Sandbox.Opaque` handles, which can be passed back into later calls of the same test. They can't be used in the grader VM, and handles forged by student code are rejected.
+- **Checking the contract:** `Sandbox.compile_info/0` and `Sandbox.exported?/3` describe what the submission defines.
 
 ## Proof-of-concept findings
 
@@ -280,4 +324,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
+- Compiling grader scripts once per assignment instead of evaluating them for every job.
+- cgroup confinement of sandbox host processes (`MemoryMax`, `CPUQuota`); process memory is not limited yet beyond the per-VM Wasm caps.
+- Telling a student-caused VM crash apart from a host-process crash caused by someone else, so that the latter becomes a retryable `infrastructure_error`.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.

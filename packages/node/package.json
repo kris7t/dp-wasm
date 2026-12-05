@@ -1,0 +1,26 @@
+{
+  "name": "@dp-wasm/node",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Node host: sandbox process pool, Web Worker shim, assignment loading",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@dp-wasm/core": "0.0.0",
+    "@dp-wasm/protocol": "0.0.0",
+    "@dp-wasm/runtime-popcorn": "0.0.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { type GraderHost, DEFAULT_LIMITS, type JobResult, type Limits } from "@dp-wasm/protocol";
+
+import {
+  type JobSpec,
+  LocalVmProvider,
+  messagePortChannel,
+  RemoteVmProvider,
+  RpcPeer,
+  runJob,
+  serveVmProvider,
+  type VmProvider,
+} from "@dp-wasm/core";
+
+import { bytes, FakeRuntime, type GraderScript, str } from "./fake-runtime.ts";
+
+function spec(source: string, graders: string[], limits: Partial<Limits> = {}): JobSpec {
+  return {
+    submission: "student.exs",
+    source,
+    fileName: "solution.exs",
+    maxBytes: 10_000,
+    runtime: "fake",
+    limits: { ...DEFAULT_LIMITS, testTimeoutMs: 200, jobTimeoutMs: 5_000, ...limits },
+    graders: graders.map((name) => ({ name, fileName: `${name}.exs`, source: name })),
+  };
+}
+
+async function begin(host: GraderHost, name: string, maxScore = 1, timeoutMs?: number) {
+  const reply = await host.beginTest({
+    type: "beginTest",
+    name,
+    maxScore,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  });
+  assert.ok(reply.ok, "beginTest failed");
+  return reply.testId;
+}
+
+async function call(host: GraderHost, testId: string, command: string) {
+  const reply = await host.call({ type: "call", testId, payload: bytes(command) });
+  return reply.outcome === "ok" ? str(reply.payload) : reply.outcome;
+}
+
+function end(host: GraderHost, testId: string, score: number, feedback?: string) {
+  return host.endTest({
+    type: "endTest",
+    testId,
+    score,
+    ...(feedback === undefined ? {} : { feedback }),
+  });
+}
+
+function setup(graders: Record<string, GraderScript>, warm = 0) {
+  const runtime = new FakeRuntime();
+  for (const [name, script] of Object.entries(graders)) runtime.graders.set(name, script);
+  const provider = new LocalVmProvider({ adapters: [runtime], warm });
+  return { runtime, provider };
+}
+
+void describe("runJob", () => {
+  void it("grades tests, each in a fresh VM with the compiled submission loaded", async () => {
+    const { runtime, provider } = setup({
+      public: async (host, info) => {
+        assert.equal(info === null ? null : str(info), "info");
+        const a = await begin(host, "echo", 2);
+        assert.equal(await call(host, a, "echo:hi"), "hi");
+        assert.equal(await call(host, a, "state"), "loaded=SOURCE");
+        await end(host, a, 2, "good");
+        const b = await begin(host, "partial", 4);
+        await end(host, b, 1, "meh");
+      },
+      hidden: async (host) => {
+        const c = await begin(host, "overscored", 1);
+        await end(host, c, 99);
+      },
+    });
+    const result = await runJob(provider, spec("SOURCE", ["public", "hidden"]));
+
+    assert.equal(result.status, "graded");
+    assert.deepEqual(result.compile, { ok: true, diagnostics: ["warning"] });
+    assert.deepEqual(
+      result.tests.map((t) => [t.grader, t.name, t.status, t.score, t.maxScore, t.calls]),
+      [
+        ["public", "echo", "passed", 2, 2, 2],
+        ["public", "partial", "failed", 1, 4, 0],
+        ["hidden", "overscored", "passed", 1, 1, 0],
+      ],
+    );
+    assert.equal(result.score, 4);
+    assert.equal(result.maxScore, 7);
+    // compile + 3 tests (student) + 2 graders
+    assert.equal(runtime.boots, 6);
+    assert.ok(
+      runtime.vms.every((vm) => !vm.alive),
+      "all VMs are disposed",
+    );
+    const students = runtime.vms.filter((vm) => vm.options.role === "student");
+    assert.deepEqual(
+      students.map((vm) => vm.loaded),
+      [undefined, "SOURCE", "SOURCE", "SOURCE"],
+    );
+  });
+
+  void it("times out a test, answers its later calls with timeout, and moves on", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        const a = await begin(host, "slow");
+        assert.equal(await call(host, a, "hang"), "timeout");
+        assert.equal(await call(host, a, "echo:x"), "timeout");
+        await end(host, a, 1);
+        const b = await begin(host, "fast");
+        assert.equal(await call(host, b, "echo:ok"), "ok");
+        await end(host, b, 1);
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"], { testTimeoutMs: 100 }));
+    assert.deepEqual(
+      result.tests.map((t) => [t.name, t.status, t.score]),
+      [
+        ["slow", "timeout", 0],
+        ["fast", "passed", 1],
+      ],
+    );
+    assert.match(result.tests[0]?.detail ?? "", /Timed out after 100 ms/);
+  });
+
+  void it("lets the grader lower the test timeout but not raise it", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        const started = performance.now();
+        const a = await begin(host, "t", 1, 60_000);
+        await call(host, a, "hang");
+        assert.ok(performance.now() - started < 1_000);
+        await end(host, a, 1);
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"], { testTimeoutMs: 100 }));
+    assert.equal(result.tests[0]?.status, "timeout");
+  });
+
+  void it("reports crashes with the VM's output", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        const a = await begin(host, "boom");
+        assert.equal(await call(host, a, "crash"), "crashed");
+        assert.equal(await call(host, a, "echo:x"), "crashed");
+        await end(host, a, 1);
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    const [test] = result.tests;
+    assert.equal(test?.status, "crashed");
+    assert.equal(test.score, 0);
+    assert.equal(test.output, "crash report\n");
+  });
+
+  void it("skips graders when compilation fails", async () => {
+    let ran = false;
+    const { provider } = setup({
+      g: () => {
+        ran = true;
+        return Promise.resolve();
+      },
+    });
+    const result = await runJob(provider, spec("SYNTAX ERROR", ["g"]));
+    assert.equal(result.status, "compile_error");
+    assert.deepEqual(result.compile.diagnostics, ["line 1: syntax error"]);
+    assert.equal(ran, false);
+  });
+
+  void it("times out compilation", async () => {
+    const { provider } = setup({});
+    const result = await runJob(provider, spec("COMPILE HANG", ["g"], { compileTimeoutMs: 50 }));
+    assert.equal(result.status, "compile_error");
+    assert.match(result.compile.diagnostics[0] ?? "", /timed out/);
+  });
+
+  void it("rejects oversized submissions", async () => {
+    const { runtime, provider } = setup({});
+    const result = await runJob(provider, { ...spec("x".repeat(100), ["g"]), maxBytes: 10 });
+    assert.equal(result.status, "compile_error");
+    assert.equal(runtime.boots, 0);
+  });
+
+  void it("records tests the grader leaves open, and grader errors", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        await begin(host, "abandoned");
+        throw new Error("grader bug");
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /g: Error: grader bug/);
+    assert.equal(result.tests[0]?.status, "error");
+  });
+
+  void it("enforces the job deadline on graders", async () => {
+    const { provider } = setup({ g: () => new Promise(() => undefined) });
+    const result = await runJob(provider, spec("S", ["g"], { jobTimeoutMs: 100 }));
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /timed out/);
+  });
+
+  void it("rejects protocol misuse by the grader", async () => {
+    const { provider } = setup({
+      g: async (host) => {
+        assert.equal(await call(host, "nope", "echo:x"), "invalid");
+        const a = await begin(host, "a");
+        const second = await host.beginTest({ type: "beginTest", name: "b", maxScore: 1 });
+        assert.equal(second.ok, false);
+        assert.deepEqual(await end(host, "nope", 1), { ok: false, error: "no such open test" });
+        await end(host, a, 1);
+      },
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "graded");
+  });
+});
+
+void describe("LocalVmProvider", () => {
+  void it("keeps warm VMs booted ahead of leases", async () => {
+    const { runtime, provider } = setup({}, 2);
+    const options = { role: "student", memoryBytes: 1, outputBytes: 1 } as const;
+    const vm = await provider.lease("fake", options);
+    assert.equal(runtime.boots, 3); // the leased VM + 2 warm
+    vm.dispose();
+    await provider.lease("fake", options);
+    assert.equal(runtime.boots, 4); // a warm VM was used, one refilled
+    await provider.close();
+    assert.ok(runtime.vms.slice(1).every((v) => !v.alive || v === runtime.vms[1]));
+  });
+});
+
+void describe("RemoteVmProvider", () => {
+  void it("runs jobs on a provider across a channel", async () => {
+    const { provider: local } = setup({
+      g: async (host) => {
+        const a = await begin(host, "remote");
+        assert.equal(await call(host, a, "echo:over the wire"), "over the wire");
+        await end(host, a, 1);
+        const b = await begin(host, "slow");
+        assert.equal(await call(host, b, "hang"), "timeout");
+        await end(host, b, 1);
+      },
+    });
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1)), local);
+    const remote: VmProvider = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
+
+    const result: JobResult = await runJob(remote, spec("S", ["g"], { testTimeoutMs: 100 }));
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.tests.map((t) => [t.name, t.status]),
+      [
+        ["remote", "passed"],
+        ["slow", "timeout"],
+      ],
+    );
+    await remote.close();
+    port1.close();
+  });
+
+  void it("reports VMs as crashed when the channel closes", async () => {
+    const { provider: local } = setup({});
+    const { port1, port2 } = new MessageChannel();
+    const serverPeer = new RpcPeer(messagePortChannel(port1));
+    serveVmProvider(serverPeer, local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
+
+    const vm = await remote.lease("fake", { role: "student", memoryBytes: 1, outputBytes: 1 });
+    await remote.close();
+    const exit = await vm.exited;
+    assert.equal(exit.reason, "crashed");
+    const outcome = await vm.call(bytes("echo:x"), 100);
+    assert.equal(outcome.ok, false);
+    serverPeer.close();
+  });
+});

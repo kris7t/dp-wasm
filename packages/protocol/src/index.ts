@@ -1,10 +1,33 @@
-export type {
+export {
+  AssignmentManifest,
+  DEFAULT_LIMITS,
+  GraderSpec,
+  Limits,
+  ManifestError,
+  parseAssignmentManifest,
+  parseMemorySize,
+  Visibility,
+} from "./assignment.ts";
+export {
+  BeginTestReply,
   BeginTestRequest,
+  Bytes,
   CallReply,
   CallRequest,
   Codec,
+  dispatchGraderRequest,
+  EndTestReply,
   EndTestRequest,
+  GraderReply,
+  graderReplySchema,
   GraderRequest,
 } from "./grader.ts";
-export { clampScore } from "./results.ts";
-export type { CompileResult, JobResult, JobStatus, TestResult, TestStatus } from "./results.ts";
+export type { GraderHost } from "./grader.ts";
+export {
+  clampScore,
+  CompileResult,
+  JobResult,
+  JobStatus,
+  TestResult,
+  TestStatus,
+} from "./results.ts";

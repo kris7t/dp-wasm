@@ -1,0 +1,70 @@
+/**
+ * The parts of Popcorn's JS API (`index.mjs` in the cooked bundle) that the
+ * adapter uses, including two private methods it overrides. Pinned to
+ * Popcorn 1.0.2; check these when upgrading.
+ */
+
+export type PopcornResult<T> = { ok: true; data: T } | { ok: false; error: { message?: string } };
+
+export interface OtpErrorPayload {
+  kind: string;
+  data: unknown;
+}
+
+export interface PopcornOptions {
+  onStdout: (chunk: string) => void;
+  onStderr: (chunk: string) => void;
+  onError: (event: OtpErrorPayload) => void;
+  beam: { maxMemory: { desktop: string; mobile: string } };
+}
+
+export interface PopcornInstance {
+  boot(): Promise<PopcornInstance>;
+  tryCall(
+    target: string,
+    request: unknown,
+    options: { timeoutMs: number },
+  ): Promise<PopcornResult<unknown>>;
+  trySend(target: unknown, payload: unknown): Promise<PopcornResult<null>>;
+  onEvent(handler: (event: unknown) => void): () => void;
+  deinit(): void;
+}
+
+/** Private: evaluates JS sent by Elixir (`:wasm.run_js/2`). Overridden to refuse. */
+interface RunJsPrototype {
+  runJs(this: RunJsPrototype, request: unknown): Promise<void>;
+  sendRunJsReply(request: unknown, payload: { ok: false; error: string }): void;
+}
+
+export interface PopcornClass {
+  new (options: PopcornOptions): PopcornInstance;
+  prototype: RunJsPrototype;
+}
+
+const loaded = new Map<string, Promise<PopcornClass>>();
+
+/**
+ * Imports the bundle's `index.mjs` (once per bundle URL) and disables
+ * JavaScript evaluation requested from Elixir: under Node it would run in the
+ * host with full privileges.
+ */
+export function loadPopcorn(bundleUrl: URL): Promise<PopcornClass> {
+  const href = new URL("index.mjs", bundleUrl).href;
+  let popcorn = loaded.get(href);
+  if (popcorn === undefined) {
+    popcorn = (import(/* @vite-ignore */ href) as Promise<{ Popcorn: PopcornClass }>).then(
+      ({ Popcorn }) => {
+        Popcorn.prototype.runJs = function (request) {
+          this.sendRunJsReply(request, {
+            ok: false,
+            error: "Error: JavaScript interop is disabled in the sandbox",
+          });
+          return Promise.resolve();
+        };
+        return Popcorn;
+      },
+    );
+    loaded.set(href, popcorn);
+  }
+  return popcorn;
+}

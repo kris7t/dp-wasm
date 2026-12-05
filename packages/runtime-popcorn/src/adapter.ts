@@ -1,0 +1,250 @@
+import type {
+  CallValue,
+  CompileOutcome,
+  GraderRun,
+  Outcome,
+  RuntimeAdapter,
+  Vm,
+  VmExit,
+  VmOptions,
+} from "@dp-wasm/core";
+import type { GraderHost } from "@dp-wasm/protocol";
+import * as z from "zod";
+
+import { fromBase64, toBase64 } from "./base64.ts";
+import { handleGraderEvent } from "./grader-bridge.ts";
+import { loadPopcorn, type PopcornClass, type PopcornInstance } from "./popcorn-api.ts";
+
+export const RUNTIME_ID = "popcorn";
+
+/** The cooked bundle shipped with this package (`npm run build:bundle`). */
+export const defaultBundleUrl = new URL("../bundle/", import.meta.url);
+
+export interface PopcornRuntimeOptions {
+  /** Directory of the cooked Popcorn bundle (`index.mjs`, `otp/`, ...); must end with `/`. */
+  bundleUrl?: URL;
+}
+
+/**
+ * Elixir on Popcorn. Each VM is a full BEAM in its own worker threads; the
+ * Elixir side is the `dp_popcorn` application (`elixir/` in this package).
+ */
+export class PopcornRuntime implements RuntimeAdapter {
+  readonly id = RUNTIME_ID;
+  readonly #bundleUrl: URL;
+
+  constructor(options: PopcornRuntimeOptions = {}) {
+    this.#bundleUrl = options.bundleUrl ?? defaultBundleUrl;
+  }
+
+  async boot(options: VmOptions): Promise<Vm> {
+    const Popcorn = await loadPopcorn(this.#bundleUrl);
+    const vm = new PopcornVm(Popcorn, options);
+    await vm.booted;
+    return vm;
+  }
+}
+
+const MiB = 1024 * 1024;
+/** Popcorn accepts 64 MiB to 2 GiB. */
+function maxMemory(bytes: number): string {
+  return `${String(Math.min(2048, Math.max(64, Math.floor(bytes / MiB))))}M`;
+}
+
+/** Bridge timeouts are a backstop only; the host enforces deadlines by disposing. */
+const BRIDGE_SLACK_MS = 5_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const Diagnostics = z.array(z.string());
+const CompileReply = z.union([
+  z.object({
+    ok: z.literal(true),
+    artifact: z.string(),
+    info: z.string(),
+    diagnostics: Diagnostics,
+  }),
+  z.object({ ok: z.literal(false), diagnostics: Diagnostics }),
+]);
+const LoadReply = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+const CallReply = z.object({ payload: z.string(), output: z.string() });
+const GradeReply = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+
+class PopcornVm implements Vm {
+  readonly runtime = RUNTIME_ID;
+  readonly exited: Promise<VmExit>;
+  readonly booted: Promise<void>;
+  readonly #popcorn: PopcornInstance;
+  readonly #outputLimit: number;
+  #output: string[] = [];
+  #outputBytes = 0;
+  #exit: VmExit | undefined;
+  #resolveExited!: (exit: VmExit) => void;
+
+  constructor(Popcorn: PopcornClass, options: VmOptions) {
+    this.#outputLimit = options.outputBytes;
+    this.exited = new Promise((resolve) => {
+      this.#resolveExited = resolve;
+    });
+    const memory = maxMemory(options.memoryBytes);
+    this.#popcorn = new Popcorn({
+      onStdout: (chunk) => {
+        this.#write(chunk);
+      },
+      onStderr: (chunk) => {
+        this.#write(chunk);
+      },
+      onError: (event) => {
+        const data = typeof event.data === "string" ? event.data : JSON.stringify(event.data);
+        // Popcorn shuts the VM down itself after this callback, and asserts
+        // that it is still running, so don't call deinit() here.
+        this.#stop(
+          { reason: "crashed", detail: `${event.kind}: ${data.slice(0, 1000).trim()}` },
+          false,
+        );
+      },
+      beam: { maxMemory: { desktop: memory, mobile: memory } },
+    });
+    // `Popcorn.init()` would refuse to start without eval, which only the
+    // (disabled) JS interop needs; `boot()` skips that check.
+    this.booted = this.#popcorn.boot().then(
+      () => undefined,
+      (error: unknown) => {
+        this.#stop({ reason: "crashed", detail: `boot failed: ${String(error)}` });
+        throw error;
+      },
+    );
+  }
+
+  async compile(
+    source: string,
+    fileName: string,
+    timeoutMs: number,
+  ): Promise<Outcome<CompileOutcome>> {
+    const reply = await this.#call(CompileReply, ["compile", source, fileName], timeoutMs);
+    if (!reply.ok) return reply;
+    if (!reply.value.ok)
+      return { ok: true, value: { ok: false, diagnostics: reply.value.diagnostics } };
+    const artifact = fromBase64(reply.value.artifact);
+    const info = fromBase64(reply.value.info);
+    if (artifact === null || info === null) return protocolError("invalid base64");
+    return { ok: true, value: { ok: true, artifact, info, diagnostics: reply.value.diagnostics } };
+  }
+
+  async load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>> {
+    const reply = await this.#call(LoadReply, ["load", toBase64(artifact)], timeoutMs);
+    if (!reply.ok) return reply;
+    if (!reply.value.ok)
+      return { ok: false, failure: { kind: "crashed", detail: reply.value.error } };
+    return { ok: true, value: undefined };
+  }
+
+  async call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<CallValue>> {
+    const reply = await this.#call(CallReply, ["call", toBase64(payload)], timeoutMs);
+    if (!reply.ok) return reply;
+    const bytes = fromBase64(reply.value.payload);
+    if (bytes === null) return protocolError("invalid base64");
+    return { ok: true, value: { payload: bytes, output: reply.value.output } };
+  }
+
+  async runGrader(
+    source: string,
+    fileName: string,
+    info: Uint8Array | null,
+    host: GraderHost,
+    timeoutMs: number,
+  ): Promise<Outcome<GraderRun>> {
+    // Only grader VMs listen to events: requests from student VMs go nowhere.
+    const unsubscribe = this.#popcorn.onEvent((event) => {
+      void handleGraderEvent(host, event).then(async (response) => {
+        if (response !== null && this.#exit === undefined) {
+          await this.#popcorn.trySend(response.target, response.reply);
+        }
+      });
+    });
+    try {
+      const request = ["grade", source, fileName, info === null ? null : toBase64(info)];
+      return await this.#call(GradeReply, request, timeoutMs);
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  takeOutput(): Promise<string> {
+    const output = this.#output.join("");
+    this.#output = [];
+    return Promise.resolve(output);
+  }
+
+  dispose(): void {
+    this.#stop({ reason: "disposed" });
+  }
+
+  async #call<T>(schema: z.ZodType<T>, request: unknown[], timeoutMs: number): Promise<Outcome<T>> {
+    if (this.#exit !== undefined) return exitFailure(this.#exit);
+    const bridgeTimeout = Math.min(MAX_TIMER_MS, Math.ceil(timeoutMs) + BRIDGE_SLACK_MS);
+    const result = await this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout });
+    const exit = this.#currentExit();
+    if (exit !== undefined) return exitFailure(exit);
+    if (!result.ok) {
+      return {
+        ok: false,
+        failure: { kind: "crashed", detail: result.error.message ?? "call failed" },
+      };
+    }
+    const parsed = schema.safeParse(result.data);
+    return parsed.success
+      ? { ok: true, value: parsed.data }
+      : protocolError(`unexpected ${String(request[0])} reply`);
+  }
+
+  /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */
+  #currentExit(): VmExit | undefined {
+    return this.#exit;
+  }
+
+  #write(chunk: string): void {
+    if (this.#exit !== undefined) return;
+    this.#outputBytes += chunk.length;
+    if (this.#outputBytes > this.#outputLimit) {
+      this.#stop({ reason: "output_limit" });
+      return;
+    }
+    this.#output.push(chunk);
+  }
+
+  #stop(exit: VmExit, deinit = true): void {
+    if (this.#exit !== undefined) return;
+    this.#exit = exit;
+    if (deinit) {
+      try {
+        this.#popcorn.deinit();
+      } catch {
+        // Already stopped.
+      }
+    }
+    this.#resolveExited(exit);
+  }
+}
+
+function protocolError(detail: string): {
+  ok: false;
+  failure: { kind: "protocol_error"; detail: string };
+} {
+  return { ok: false, failure: { kind: "protocol_error", detail } };
+}
+
+function exitFailure(exit: VmExit): Outcome<never> {
+  return {
+    ok: false,
+    failure: {
+      kind: exit.reason === "output_limit" ? "output_limit" : "crashed",
+      detail: exit.detail ?? exit.reason,
+    },
+  };
+}
