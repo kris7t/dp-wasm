@@ -4,3 +4,6 @@ dist/
 
 # Cooked Popcorn bundle (npm run build:bundle -w @dp-wasm/runtime-popcorn)
 packages/runtime-popcorn/bundle/
+
+# Entrypoint helper build output
+docker/init/target/

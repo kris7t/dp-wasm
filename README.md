@@ -39,6 +39,24 @@ container image. The first line on stderr reports the confinement in effect.
 An assignment is a directory with an `assignment.json` and grader scripts; see
 [examples/fib](examples/fib) and the "Grader libraries" section of the architecture.
 
+## Docker
+
+```sh
+docker build -t dp-wasm .
+docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
+```
+
+The image requires cgroup confinement and runs sandbox processes as `nobody`.
+`--cap-add SYS_ADMIN` lets its entrypoint make the container's cgroup
+namespace writable; it drops the capability before starting the grader.
+`--security-opt apparmor=unconfined` is needed where AppArmor denies the mount
+(e.g. Ubuntu); the entrypoint switches back to the runtime's default profile
+(`docker-default`, or Podman's `containers-default-*`) before starting the grader. Without them, grading fails with an explanation; add
+`-e DP_WASM_CONFINE=auto` to grade without cgroups instead. Set the container's
+own limits as usual (`--memory`, `--pids-limit`, `--network none`). See
+"Container image" in the architecture for the details.
+
 ## Development
 
 ```sh
@@ -48,6 +66,7 @@ npm run build              # tsc -b → packages/*/dist
 npm run lint               # ESLint (typescript-eslint strictTypeChecked)
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)
+(cd docker/init && cargo test && cargo clippy -- -D warnings)   # container entrypoint
 ```
 
 Conventions:

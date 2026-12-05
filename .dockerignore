@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+packages/runtime-popcorn/bundle
+packages/runtime-popcorn/elixir/_build
+packages/runtime-popcorn/elixir/deps
+.git
+examples
+docker/init/target

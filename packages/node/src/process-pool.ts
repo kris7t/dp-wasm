@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
@@ -249,7 +250,10 @@ export class ProcessPool implements VmProvider {
       if (cgroup !== null) void this.#cleanUp(cgroup);
     });
     // The process only gets work once it is confined: leases wait for `ready`.
-    if (cgroup !== null && child.pid !== undefined) await cgroup.add(child.pid);
+    if (child.pid !== undefined) {
+      if (cgroup !== null) await cgroup.add(child.pid);
+      await preferAsOomVictim(child.pid);
+    }
   }
 
   async #cgroup(role: VmRole): Promise<SandboxCgroup | null> {
@@ -263,14 +267,18 @@ export class ProcessPool implements VmProvider {
     return delegation.create(this.#limits(role));
   }
 
-  /** Memory: every slot's Wasm memory, plus overhead for active and warm VMs. */
+  /**
+   * A disposed VM frees its memory only once its threads have terminated,
+   * while its slot is already reused; so each slot may briefly hold two full
+   * VMs (one shutting down), next to the warm ones.
+   */
   #limits(role: VmRole): CgroupLimits {
     const { slotsPerProcess: slots, warm, vmOverheadBytes } = this.#options;
+    const vms = 2 * slots + warm;
     return {
-      memoryBytes:
-        slots * this.#options.vmMemoryBytes[role] + (slots + warm) * vmOverheadBytes + BASE_MEMORY,
+      memoryBytes: vms * (this.#options.vmMemoryBytes[role] + vmOverheadBytes) + BASE_MEMORY,
       // Threads count as well: about a dozen per VM.
-      pids: 64 + 24 * (slots + warm),
+      pids: 64 + 16 * vms,
       // Graders keep running smoothly when students saturate the CPUs.
       cpuWeight: role === "grader" ? 200 : 100,
     };
@@ -282,6 +290,16 @@ export class ProcessPool implements VmProvider {
     }
     await cgroup.remove();
   }
+}
+
+/**
+ * Makes the kernel's OOM killer pick sandbox host processes before the
+ * coordinator when memory runs out outside their own cgroup, e.g. at a
+ * container's memory limit. Raising `oom_score_adj` needs no privileges.
+ */
+async function preferAsOomVictim(pid: number): Promise<void> {
+  if (process.platform !== "linux") return;
+  await writeFile(`/proc/${String(pid)}/oom_score_adj`, "1000").catch(() => undefined);
 }
 
 function resolveUser(user: SandboxUser): { uid: number; gid: number } | null {

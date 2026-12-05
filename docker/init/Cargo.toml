@@ -1,0 +1,17 @@
+[package]
+name = "dp-wasm-init"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Entrypoint of the dp-wasm container image: prepares cgroup confinement, then drops CAP_SYS_ADMIN"
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+rustix = { version = "1.1.6", features = ["fs", "mount", "thread"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

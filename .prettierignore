@@ -3,3 +3,4 @@ package-lock.json
 packages/runtime-popcorn/bundle/
 packages/*/elixir/_build/
 packages/*/elixir/deps/
+docker/init/target/

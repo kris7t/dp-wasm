@@ -123,14 +123,14 @@ The protocol is language-agnostic. Each runtime has a small grader library that 
 
 ### Resource limits
 
-| Resource                                    | Enforcement                                                                                                                                                                              |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                 |
-| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                         |
-| Memory per host process                     | cgroup `memory.max` = slots × Wasm maximum + (slots + warm VMs) × overhead (320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below)                                   |
-| Processes and threads                       | cgroup `pids.max` (when confined)                                                                                                                                                        |
-| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below) |
-| Output and payloads                         | Truncated or rejected by the host                                                                                                                                                        |
+| Resource                                    | Enforcement                                                                                                                                                                                                                                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wall time per test, per compile and per job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                                                                                                   |
+| Memory per VM                               | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                                                                                                           |
+| Memory per host process                     | cgroup `memory.max` = (2 × slots + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while its slot is already reused, hence two VMs per slot |
+| Processes and threads                       | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                          |
+| CPU                                         | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                                   |
+| Output and payloads                         | Truncated or rejected by the host                                                                                                                                                                                                                                          |
 
 ### cgroup confinement
 
@@ -138,10 +138,27 @@ The pool confines each sandbox host process in its own cgroup v2, written direct
 
 - **Availability:** `auto` (the default) uses cgroups when the coordinator's cgroup is writable, has the memory and pids controllers, and contains nothing but the coordinator and its ancestors (e.g. `npm`, a wrapper shell, a container's init). Elsewhere it runs unconfined: on Windows and macOS, in a desktop session's shared cgroup, or in a container with the usual read-only cgroup mount. `cgroup` makes confinement mandatory; `none` turns it off.
 - **Setup:** the coordinator and its ancestors move into a `dp-wasm-coordinator` leaf, because cgroup v2 forbids processes in a cgroup that delegates controllers. Each host process gets a `sandbox-*` child with its limits, and is moved there before it receives any work.
-- **Getting a delegated cgroup:** on systemd hosts, `systemd-run --user --scope -p Delegate=yes dp-grade …`. In containers, a writable cgroup mount (e.g. Podman, sysbox, or privileged Docker); plain Docker mounts it read-only, which leaves the container's own limits (`--memory`, `--pids-limit`) as the boundary.
+- **Getting a delegated cgroup:** on systemd hosts, `systemd-run --user --scope -p Delegate=yes dp-grade …`. In a container, its private cgroup namespace must be writable, see below.
+- **OOM preference:** host processes get `oom_score_adj` 1000 (raising it needs no privileges), so if memory runs out outside their cgroups, e.g. at a container's own limit, the kernel kills a host process (which the pool replaces) rather than the coordinator.
 - **CPU:** a quota (`cpu.max`) is enforced per 100 ms period across all threads of a cgroup; once a period's budget is spent, every thread waits for the next period. Starting a VM takes about 200 ms of wall time but 800 ms of CPU (about four cores: the BEAM's threads and Emscripten's per-thread initialization), so with a 2-core quota the warm pool's boots exhausted each period's budget and froze the running tests' schedulers with them; grading got 2–3× slower and wall-clock deadlines unfair. Weights (`cpu.weight`) are work-conserving instead: no throttling while CPUs are idle, proportional shares under contention. `cpu.max.burst` (Linux 5.14+) would be the way to add a hard cap that tolerates boot bursts, if one is ever needed.
 - **Configuration:** `--confine` and `--sandbox-user`, or the `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER` environment variables (flags take precedence), so that a container image can make both mandatory (`cgroup`, `required`) and fail at startup when they can't be provided.
 - **Users:** when the coordinator runs as root (e.g. in a container), host processes run as `nobody` (configurable). They then can't write the cgroup files to escape their limits, nor signal or trace the coordinator. The installation must be readable by that user.
+
+### Container image
+
+The [Dockerfile](Dockerfile) builds a distroless Node image (about 240 MB) in which confinement is mandatory (`DP_WASM_CONFINE=cgroup`, `DP_WASM_SANDBOX_USER=required`): it refuses to grade rather than run student code without cgroup limits or as root.
+
+- **The problem:** Docker gives containers a private cgroup namespace on cgroup v2 hosts, so a container only sees its own subtree, but it mounts it read-only unless the container is privileged. `--privileged` is not an option: it grants every capability and every device.
+- **The entrypoint, `dp-wasm-init`** ([docker/init](docker/init), a small static Rust binary that reads no input):
+  1. if the runtime mounted the container's cgroup namespace read-only, remounts it read-write and, if the container runs without AppArmor confinement (as it has to for the remount), has AppArmor apply the runtime's default profile again at the next exec: the one named by `DP_WASM_APPARMOR_PROFILE` if set, else `docker-default` (Docker, tried by name), else the newest loaded `containers-default-*` (Podman; its name carries a library version, so it is looked up in the profile list, mounting securityfs briefly), refusing to run if none can be applied; runtimes that mount it read-write themselves (e.g. a suitably configured Kubernetes pod) need neither, and their AppArmor setting is left alone;
+  2. drops `CAP_SYS_ADMIN` from all capability sets, including the bounding set, in any case;
+  3. executes Node.
+
+  The coordinator and the host processes therefore run with Docker's usual confinement (verified: `docker-default (enforce)`, no `CAP_SYS_ADMIN`); host processes additionally run as `nobody` with no capabilities at all.
+
+- **What `docker run` needs:** `--cap-add SYS_ADMIN` for the remount, and `--security-opt apparmor=unconfined` on hosts with AppArmor, whose `docker-default` profile denies mounts. The default seccomp profile is fine. Without them, the helper explains what is missing and grading fails; `-e DP_WASM_CONFINE=auto` runs without cgroups instead, keeping the other layers and the OOM preference.
+- **What remains different from a default container:** only the helper's first steps run with `CAP_SYS_ADMIN` and without AppArmor, and the container's own cgroup subtree is writable by its root user (the coordinator). Student code runs as `nobody` and can't write it.
+- **Compared to running on the host:** the container adds a separate filesystem (the image plus read-only mounts), separate PID and network namespaces (`--network none` works, since nothing needs the network), seccomp, AppArmor, and container-wide limits. On the host, an escape from the Wasm sandbox and Node's permission model would act as the operator's user, with their files and network.
 
 Popcorn VMs take about 0.3 s to start. Each host keeps a **warm pool** of started, empty VMs, so leasing one costs only loading the artifact.
 
@@ -416,6 +433,6 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
 - Compiling grader scripts once per assignment instead of evaluating them for every job.
-- A container image (multi-stage: cook the bundle with Elixir/OTP, build with Node, run on a minimal Node base).
+- Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill), failing the jobs they served with `infrastructure_error`; not reproduced with `--debug` yet.
 - Telling a student-caused VM crash apart from a host-process crash caused by someone else, so that the latter becomes a retryable `infrastructure_error`.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.

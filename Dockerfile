@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+
+# Grades submissions:
+#   docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+#     -v "$PWD:/work" dp-wasm <assignment-dir> <submissions>... [dp-grade options]
+# Sandbox host processes must be confined in cgroups and run as nobody. The
+# entrypoint uses CAP_SYS_ADMIN only to make the container's cgroup namespace
+# writable, and drops it before starting the grader; see README.md.
+
+# ---- Entrypoint helper (static musl binary, so it runs on the distroless base) ----
+FROM rust:1.99.1-alpine3.24 AS init
+WORKDIR /src
+COPY docker/init/Cargo.toml docker/init/Cargo.lock ./
+COPY docker/init/src src
+RUN cargo build --release --locked
+
+# ---- Cook the Popcorn bundle (Popcorn 1.0.2 needs Elixir 1.20 on OTP 29) ----
+FROM elixir:1.20.4-otp-29 AS bundle
+WORKDIR /src/elixir
+RUN mix local.hex --force && mix local.rebar --force
+COPY packages/runtime-popcorn/elixir/mix.exs packages/runtime-popcorn/elixir/mix.lock ./
+COPY packages/runtime-popcorn/elixir/config config
+RUN mix deps.get
+COPY packages/runtime-popcorn/elixir/lib lib
+# Only the uncompressed assets are loaded from disk.
+RUN MIX_ENV=prod mix popcorn.cook --out-dir /src/bundle \
+    && find /src/bundle \( -name '*.br' -o -name '*.gz' \) -delete
+
+# ---- Build the TypeScript packages ----
+FROM node:24.23.0-trixie-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
+COPY packages packages
+RUN npm ci && npx tsc -b && npm prune --omit=dev
+
+# ---- Runtime: Node only, no shell ----
+FROM gcr.io/distroless/nodejs24-debian13
+COPY --from=build /app /app
+COPY --from=bundle /src/bundle /app/packages/runtime-popcorn/bundle
+COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init
+# Confinement is mandatory in this image: grading fails instead of running
+# student code without cgroup limits or as root. Override with
+# -e DP_WASM_CONFINE=auto to run without cgroups where they are read-only.
+ENV DP_WASM_CONFINE=cgroup DP_WASM_SANDBOX_USER=required NODE_ENV=production
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "/nodejs/bin/node", "/app/packages/cli/dist/main.js"]
