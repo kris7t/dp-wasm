@@ -50,7 +50,27 @@ defmodule Sandbox do
   end
 
   @doc """
-  Runs one test case in a fresh student VM.
+  Defines a test case, run in a fresh student VM for each submission.
+
+  A grader script is compiled once per assignment, and its top level runs
+  then: it decides which tests there are, e.g. with a reference solution from
+  the grader's compile-only files. Each `Sandbox.test` registers a test; only
+  test bodies run when a submission is graded.
+
+      for n <- [0, 1, 20] do
+        expected = FibReference.fib(n)
+
+        Sandbox.test "fib(\#{n})" do
+          t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
+        end
+      end
+
+  The name and the options are evaluated when the test is registered. The
+  body can use the variables around it (`n` and `expected` above): their
+  values are captured then, and must be plain data (no pids, references,
+  ports or funs). `Sandbox.test` can only be used at the top level of a
+  grader script, in loops and other expressions there, or in macros used
+  there.
 
   Each arrow clause receives the `Sandbox.Test`. The test scores zero when its
   body returns `:fail`, `false` or `{:fail, feedback}`, or raises. The exception
@@ -74,14 +94,36 @@ defmodule Sandbox do
       raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
     end
 
-    callback = {:fn, [line: __CALLER__.line], clauses}
+    if __CALLER__.function != nil do
+      raise ArgumentError,
+            "Sandbox.test defines a test at the top level of a grader script, " <>
+              "not inside a function (#{inspect(__CALLER__.module)})"
+    end
 
-    quote do
-      Sandbox.run_test(unquote(name), unquote(opts), unquote(callback))
+    # The variables of the surrounding code the body uses: their values when
+    # the test is registered become arguments of the body's function.
+    captured = Sandbox.Plan.captured(clauses, __CALLER__)
+    values = {:%{}, [], Enum.map(captured, &{&1, Macro.var(&1, nil)})}
+    callback = Macro.escape({:fn, [line: __CALLER__.line], clauses}, unquote: true)
+    pattern = Macro.escape(values)
+
+    # Runs as the script's top level runs (once, when the grader is compiled):
+    # registers the test, and defines its body as a function of the captured
+    # values. `unquote` here are unquote fragments, evaluated then too.
+    quote bind_quoted: [
+            name: name,
+            opts: opts,
+            values: values,
+            pattern: pattern,
+            callback: callback
+          ] do
+      body = Sandbox.Plan.register(__MODULE__, name, opts, values)
+      def unquote(body)(unquote(pattern)), do: unquote(callback)
     end
   end
 
-  @doc "Runs a test case from a one-argument callback with the same options and scoring as `test/3`."
+  @doc false
+  # Runs a registered test (see Sandbox.Plan).
   @spec run_test(String.t(), keyword(), (Test.t() -> term())) :: :ok
   def run_test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
     test = begin_test(name, opts)
@@ -104,7 +146,7 @@ defmodule Sandbox do
   defp score({:score, score, feedback}, _max) when is_number(score), do: {score, feedback}
   defp score(_other, max), do: {max, nil}
 
-  @doc "Opens a test case. Prefer `test/3`, which also ends it."
+  @doc false
   @spec begin_test(String.t(), keyword()) :: Test.t()
   def begin_test(name, opts \\ []) do
     max_score = Keyword.get(opts, :max_score, 1)
@@ -218,7 +260,8 @@ defmodule Sandbox do
     end
   end
 
-  @doc "Ends a test case with a score (clamped by the host to `[0, max_score]`)."
+  @doc false
+  # Ends a test case with a score (clamped by the host to `[0, max_score]`).
   @spec end_test(Test.t(), number(), String.t() | nil) :: :ok
   def end_test(%Test{id: id}, score, feedback \\ nil) when is_number(score) do
     request =
@@ -235,6 +278,13 @@ defmodule Sandbox do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp host_request(message) do
+    if Sandbox.Plan.compiling?() do
+      raise ArgumentError,
+            "a grader script's top level runs when the grader is compiled, without a " <>
+              "submission; use Sandbox.test to define tests, and call the student VM " <>
+              "in their bodies"
+    end
+
     id = System.unique_integer([:positive])
     Popcorn.JS.send(Map.merge(message, %{id: id, reply_to: self()}))
 

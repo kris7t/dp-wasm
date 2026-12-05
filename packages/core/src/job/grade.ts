@@ -94,8 +94,8 @@ async function buildGrader(
   grader: GraderSource,
   jobDeadline: Deadline,
 ): Promise<Uint8Array | GradeOutcome> {
-  const { fileName, source, include } = grader;
-  const code = { fileName, source, include };
+  const { fileName, source, include, compileOnly } = grader;
+  const code = { fileName, source, include, compileOnly };
   const build = await within(vm.compileGrader(code, jobDeadline.remaining()), jobDeadline);
   if (build === EXPIRED) return { kind: "error", error: "grading timed out" };
   if (!build.ok) {

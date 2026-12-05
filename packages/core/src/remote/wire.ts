@@ -34,7 +34,10 @@ export const LoadParams = VmParams.extend({
 export const CallParams = VmParams.extend({ payload: Bytes });
 export const SourceFileSchema = z.strictObject({ fileName: z.string(), source: z.string() });
 export const CompileGraderParams = VmParams.extend({
-  code: SourceFileSchema.extend({ include: z.array(SourceFileSchema) }),
+  code: SourceFileSchema.extend({
+    include: z.array(SourceFileSchema),
+    compileOnly: z.array(SourceFileSchema).optional(),
+  }),
   timeoutMs: z.int(),
 });
 export const RunGraderParams = VmParams.extend({ artifact: Bytes, timeoutMs: z.int() });

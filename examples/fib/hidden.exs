@@ -2,8 +2,17 @@
 import ExUnit.Assertions
 require Sandbox
 
-for n <- [0, 1, 20], do: FibChecks.fib_test(n)
-FibChecks.fib_test(90, max_score: 2, timeout: "500ms")
+# The top level runs once, when the grader is compiled: a test per input,
+# each capturing its input and the reference solution's answer.
+for n <- [0, 1, 20, 90] do
+  expected = FibReference.fib(n)
+  # The big one is worth more, and needs a fast solution.
+  opts = if n == 90, do: [max_score: 2, timeout: "500ms"], else: []
+
+  Sandbox.test "fib(#{n})", opts do
+    t -> FibChecks.check_fib(t, n, expected)
+  end
+end
 
 Sandbox.test "fib(-1) raises ArgumentError" do
   t ->

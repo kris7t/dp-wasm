@@ -7,12 +7,13 @@ defmodule DpPopcorn.Server do
     * `["compile", source, file]` (student VM)
     * `["load", artifact]` (student VM): also starts the test's session
     * `["call", payload]` (student VM): a call, next or fetch request
-    * `["compileGrader", source, file, [[file, source], ...]]` (grader VM):
-      compiles the included files in order, then the grader script as the
-      body of `DpGrader.Script.run/0`, into an artifact (the modules'
-      binaries)
+    * `["compileGrader", source, file, include, compile_only]` (grader VM),
+      with files as `[file, source]` pairs: compiles the compile-only files
+      (left out of the artifact), the included files in order, then the
+      grader script, whose top level runs then and registers its tests, into
+      an artifact (the modules' binaries)
     * `["grade", artifact]` (grader VM): loads a compiled grader and runs its
-      script
+      tests
 
   Compiling and grading run in separate processes so that the server can
   always reply. Calls are handled one at a time, in the session process. None
@@ -41,8 +42,8 @@ defmodule DpPopcorn.Server do
   def handle_call(["call", payload], _from, state),
     do: {:reply, Student.call(state.session, payload), state}
 
-  def handle_call(["compileGrader", source, file, include], from, state),
-    do: async(from, fn -> compile_grader(source, file, include) end, state)
+  def handle_call(["compileGrader", source, file, include, compile_only], from, state),
+    do: async(from, fn -> compile_grader(source, file, include, compile_only) end, state)
 
   def handle_call(["grade", artifact], from, state),
     do: async(from, fn -> grade(artifact) end, state)
@@ -52,16 +53,18 @@ defmodule DpPopcorn.Server do
     {:noreply, state}
   end
 
-  defp compile_grader(source, file, include) do
+  defp compile_grader(source, file, include, compile_only) do
     {result, diagnostics} =
       Code.with_diagnostics(fn ->
         try do
-          modules =
-            for [include_file, include_source] <- include,
-                module <- Code.compile_string(include_source, include_file),
-                do: module
+          # Loaded for compile-time code only, e.g. a reference solution.
+          compile_only = for {mod, _} <- compile_files(compile_only), do: mod
+          modules = compile_files(include) ++ compile_script(source, file)
 
-          {:ok, modules ++ compile_script(source, file)}
+          case calls_into(modules, compile_only) do
+            [] -> {:ok, modules}
+            calls -> {:error, Enum.join(calls, "\n")}
+          end
         rescue
           error -> {:error, Exception.message(error)}
         end
@@ -77,23 +80,33 @@ defmodule DpPopcorn.Server do
     end
   end
 
-  # The script's top-level code, as the body of a function: compiled once like
-  # the included files, then run by each job.
+  defp compile_files(files) do
+    for [file, source] <- files, module <- Code.compile_string(source, file), do: module
+  end
+
+  # Calls from compiled grader code into compile-only modules, which jobs
+  # don't have. (Calls with a computed module, e.g. via apply/3, can't be
+  # seen here.)
+  defp calls_into(modules, compile_only) do
+    for {mod, binary} <- modules,
+        {:ok, {^mod, [imports: imports]}} = :beam_lib.chunks(binary, [:imports]),
+        {callee, fun, arity} <- imports,
+        callee in compile_only do
+      caller = if mod == DpGrader.Script, do: "The grader script", else: inspect(mod)
+
+      "#{caller} calls #{inspect(callee)}.#{fun}/#{arity} at run time, but " <>
+        "#{inspect(callee)} is compile-only: use it at the top level of the script, " <>
+        "e.g. to compute expected answers that tests capture"
+    end
+    |> Enum.uniq()
+  end
+
+  # The script becomes the body of a module: its top level runs now, once,
+  # registering its tests, which run for each submission (see Sandbox.Plan).
   defp compile_script(source, file) do
-    script = Code.string_to_quoted!(source, file: file, columns: true)
-
-    quoted =
-      quote do
-        defmodule DpGrader.Script do
-          @moduledoc false
-          def run do
-            unquote(script)
-            :ok
-          end
-        end
-      end
-
-    Code.compile_quoted(quoted, file)
+    source
+    |> Code.string_to_quoted!(file: file, columns: true)
+    |> Sandbox.Plan.compile(DpGrader.Script, file)
   end
 
   defp grade(artifact) do

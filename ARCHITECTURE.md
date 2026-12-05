@@ -61,7 +61,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only; the artifact stays in the job's sandbox host process, and the coordinator only gets a reference to it. If compilation fails, the job ends with `compile_error` and no grader runs.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Start the grader.** Lease a grader VM, load the compiled grader, and run its script. Each grader is compiled once per assignment, before any job (`compileGraders`; a grader not compiled ahead is compiled in its job's grader VM): its included files, then its script as the body of a function. A grader that doesn't compile stops the batch, since that is the assignment's fault. The compiled grader is trusted, being built from the assignment's code alone, so unlike a submission's artifact it can be loaded into any grader process. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
+2. **Start the grader.** Lease a grader VM, load the compiled grader, and run its tests. Each grader is compiled once per assignment, before any job (`compileGraders`; a grader not compiled ahead is compiled in its job's grader VM): its compile-only files, its included files, then its script as the body of a module. The script's top level runs then, once: it decides the tests, e.g. computing expected answers with a reference solution from the compile-only files, and registers them; each job only runs the registered tests' bodies. Compile-only modules are not part of the compiled grader. A grader that doesn't compile stops the batch, since that is the assignment's fault. The compiled grader is trusted, being built from the assignment's code alone, so unlike a submission's artifact it can be loaded into any grader process. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
 3. **Run test cases.** For each test case, the grader:
    - sends `beginTest`, and the host leases a warm student VM and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
@@ -193,6 +193,7 @@ examples/fib/
   public.exs           # grader with public test cases (may be shipped to browsers)
   hidden.exs           # grader with hidden test cases (server only)
   lib/fib_checks.ex    # support code included by both graders
+  lib/fib_reference.ex # reference solution, compile-only: computes expected answers
 ```
 
 ```jsonc
@@ -205,6 +206,7 @@ examples/fib/
     "loadTimeout": "5s",
     "testTimeout": "2s", // cumulative student VM request time; beginTest may lower it
     "graderTimeout": "15s", // default grader wall time per test; beginTest can override it
+    "graderCompileTimeout": "1m", // compiling a grader, once per assignment, with what its top level computes
     "jobTimeout": "2m",
     "memory": "256 MiB",
     "graderMemory": "512 MiB",
@@ -214,18 +216,22 @@ examples/fib/
   // A job runs a selection of these (by default all, in this order).
   // Visibility only controls confidentiality, not scoring.
   "graders": [
-    // `include`: support files compiled in order, before the grader script (once per assignment).
+    // `include`: support files compiled in order, before the grader script, into the compiled grader.
+    // `compileOnly`: files compiled first and used only while the grader compiles (e.g. a reference
+    // solution computing expected answers); not part of the compiled grader, which must not call them.
     {
       "name": "public",
       "file": "public.exs",
       "visibility": "public",
       "include": ["lib/fib_checks.ex"],
+      "compileOnly": ["lib/fib_reference.ex"],
     },
     {
       "name": "hidden",
       "file": "hidden.exs",
       "visibility": "hidden",
       "include": ["lib/fib_checks.ex"],
+      "compileOnly": ["lib/fib_reference.ex"],
     },
   ],
 }
@@ -333,8 +339,14 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 import ExUnit.Assertions
 require Sandbox
 
-Sandbox.test "fib(10) == 55" do
-  t -> assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
+# The top level runs once, when the grader is compiled; test bodies run for
+# each submission, with the values of the variables they use captured.
+for n <- [0, 1, 20] do
+  expected = FibReference.fib(n) # a compile-only reference solution
+
+  Sandbox.test "fib(#{n})" do
+    t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
+  end
 end
 
 # Options include max_score, timeout (student VM time), and grader_timeout (wall time).
@@ -354,8 +366,8 @@ Sandbox.test "naturals is a lazy stream" do
 end
 ```
 
-- **A grader is compiled, not evaluated:** its included files, then its script as the body of a function, once per assignment. Modules belong in included files; one defined in a script would be defined anew each time the script runs.
-- **`Sandbox.test`** binds the test handle in the arrow clause. Use `Sandbox.run_test(name, opts, fun)` when the test body is already a callback. Both accept duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
+- **A grader script is a module body:** its top level runs once, when the grader is compiled, without a submission. It can compute anything (test inputs, expected answers from compile-only modules), define helper functions, and must not call the student VM. Each `Sandbox.test` registers a test; its body runs for each submission, with the variables it uses from around it captured at registration. Captured values and options must be plain data (no pids, references, ports or funs). Compile-only modules are not part of the compiled grader, so a public grader shipped to browsers contains the expected answers its tests need but not the reference solution; a run-time call into them is a compile error (calls through `apply/3` with a computed module can't be detected).
+- **`Sandbox.test`** binds the test handle in the arrow clause, and must be used at the top level of the script (in loops and other expressions there), not inside functions. It accepts duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 - **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.

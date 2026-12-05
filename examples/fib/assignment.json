@@ -13,13 +13,15 @@
       "name": "public",
       "file": "public.exs",
       "visibility": "public",
-      "include": ["lib/fib_checks.ex"]
+      "include": ["lib/fib_checks.ex"],
+      "compileOnly": ["lib/fib_reference.ex"]
     },
     {
       "name": "hidden",
       "file": "hidden.exs",
       "visibility": "hidden",
-      "include": ["lib/fib_checks.ex"]
+      "include": ["lib/fib_checks.ex"],
+      "compileOnly": ["lib/fib_reference.ex"]
     }
   ]
 }

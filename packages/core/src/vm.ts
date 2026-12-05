@@ -65,8 +65,14 @@ export interface SourceFile {
 
 /** A grader script and the support files it includes. */
 export interface GraderCode extends SourceFile {
-  /** Compiled in order, before the script is evaluated. */
+  /** Compiled in order, before the script. */
   include: SourceFile[];
+  /**
+   * Compiled first, and available only while the grader compiles (e.g. a
+   * reference solution for precomputing expected answers): not part of the
+   * compiled grader, which must not call them.
+   */
+  compileOnly?: SourceFile[] | undefined;
 }
 
 /**
@@ -98,7 +104,7 @@ export interface Vm {
   ): Promise<Outcome<undefined>>;
   /** Run one request in the loaded VM. The caller serializes requests per VM. */
   call(payload: Uint8Array): Promise<VmCallOutcome>;
-  /** Compiles a grader: its included files, in order, then its script. */
+  /** Compiles a grader: its compile-only files, its included files, then its script. */
   compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>>;
   /**
    * Loads a compiled grader and runs its script. Requests the script sends

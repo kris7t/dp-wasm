@@ -35,6 +35,9 @@ export async function loadAssignment(
       include: await Promise.all(
         grader.include.map((file) => readSourceFile(root, file, grader.name)),
       ),
+      compileOnly: await Promise.all(
+        grader.compileOnly.map((file) => readSourceFile(root, file, grader.name)),
+      ),
     })),
   );
   return { dir: root, manifest, graders };

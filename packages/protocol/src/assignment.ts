@@ -35,6 +35,8 @@ export interface Limits {
   testTimeoutMs: number;
   /** Default wall-clock budget for one grader test case. */
   graderTimeoutMs: number;
+  /** Compiling a grader, once per assignment, including what it precomputes. */
+  graderCompileTimeoutMs: number;
   /** Wall-clock deadline for grading one submission, all graders included. */
   jobTimeoutMs: number;
   /** Maximum Wasm memory of a student VM. */
@@ -52,6 +54,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   loadTimeoutMs: 5_000,
   testTimeoutMs: 2_000,
   graderTimeoutMs: 15_000,
+  graderCompileTimeoutMs: 60_000,
   jobTimeoutMs: 120_000,
   memoryBytes: 256 * MiB,
   graderMemoryBytes: 512 * MiB,
@@ -66,6 +69,7 @@ export const Limits = z
     loadTimeout: Timeout.default(DEFAULT_LIMITS.loadTimeoutMs),
     testTimeout: Timeout.default(DEFAULT_LIMITS.testTimeoutMs),
     graderTimeout: Timeout.default(DEFAULT_LIMITS.graderTimeoutMs),
+    graderCompileTimeout: Timeout.default(DEFAULT_LIMITS.graderCompileTimeoutMs),
     jobTimeout: Timeout.default(DEFAULT_LIMITS.jobTimeoutMs),
     memory: byteSize.optional(),
     graderMemory: byteSize.optional(),
@@ -77,6 +81,7 @@ export const Limits = z
     loadTimeoutMs: limits.loadTimeout,
     testTimeoutMs: limits.testTimeout,
     graderTimeoutMs: limits.graderTimeout,
+    graderCompileTimeoutMs: limits.graderCompileTimeout,
     jobTimeoutMs: limits.jobTimeout,
     memoryBytes: limits.memory ?? DEFAULT_LIMITS.memoryBytes,
     graderMemoryBytes: limits.graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
@@ -99,6 +104,14 @@ export const GraderSpec = z.strictObject({
    * A public grader's included files are as public as the grader.
    */
   include: z.array(z.string().min(1)).default([]),
+  /**
+   * Files compiled first, and available only while the grader compiles: to
+   * precompute test cases and expected answers, e.g. with a reference
+   * solution. They are not part of the compiled grader, so nothing that ships
+   * a grader (e.g. to browsers) ships them; the grader must not call them at
+   * run time.
+   */
+  compileOnly: z.array(z.string().min(1)).default([]),
 });
 export type GraderSpec = z.infer<typeof GraderSpec>;
 

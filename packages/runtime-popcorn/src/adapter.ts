@@ -216,6 +216,7 @@ class PopcornVm implements Vm {
       code.source,
       code.fileName,
       code.include.map((file) => [file.fileName, file.source]),
+      (code.compileOnly ?? []).map((file) => [file.fileName, file.source]),
     ];
     const reply = await this.#call(CompileGraderReply, request, timeoutMs);
     if (!reply.ok) return reply;

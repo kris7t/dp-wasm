@@ -296,6 +296,78 @@ void describe(
       assert.match(log.join("\n"), /killed a student host process: no VM within 1 ms/);
     });
 
+    void it("runs a grader's top level once, when it is compiled", async () => {
+      const reference = {
+        fileName: "lib/reference.ex",
+        source: "defmodule Ref do\n  def double(n), do: 2 * n\nend\n",
+      };
+      const grader = {
+        name: "planned",
+        fileName: "planned.exs",
+        include: [],
+        compileOnly: [reference],
+        source: `
+        import ExUnit.Assertions
+        require Sandbox
+
+        IO.puts("planning")
+
+        for n <- [1, 2, 3] do
+          expected = Ref.double(n)
+
+          Sandbox.test "double(#{n})" do
+            t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :double, [n])
+          end
+        end
+        `,
+      };
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.ok(compiled);
+      const spec = jobSpec(
+        assignment,
+        "double",
+        "defmodule Solution do\n  def double(n), do: n + n\nend\n",
+      );
+      const result = await runJob(pool, { ...spec, graders: [compiled] });
+      assert.equal(result.status, "graded");
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status]),
+        [
+          ["double(1)", "passed"],
+          ["double(2)", "passed"],
+          ["double(3)", "passed"],
+        ],
+      );
+      assert.doesNotMatch(result.log ?? "", /planning/);
+    });
+
+    void it("keeps compile-only modules out of compiled graders", async () => {
+      const grader = {
+        name: "leaky",
+        fileName: "leaky.exs",
+        include: [],
+        compileOnly: [
+          { fileName: "lib/reference.ex", source: "defmodule Ref do\n  def answer, do: 42\nend\n" },
+        ],
+        source: `
+        require Sandbox
+
+        Sandbox.test "answer" do
+          t -> Sandbox.call(t, Solution, :answer, []) == {:ok, Ref.answer()}
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        { message: /The grader script calls Ref\.answer\/0 at run time, but Ref is compile-only/ },
+      );
+    });
+
     void it("refuses to pass funs to the student VM", async () => {
       const spec = jobSpec(assignment, "funs", "defmodule Solution do\n  def id(x), do: x\nend\n");
       const result = await runJob(pool, {

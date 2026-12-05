@@ -38,7 +38,10 @@ The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for
 the job. Job-level `studentVmMs` sums student VM request time across tests,
 and `gradingWallMs` covers the grading phase after compilation. The manifest's
 `graderTimeout` defaults to `"15s"` per test. Elixir graders can pass an
-override such as `grader_timeout: "30s"` to `Sandbox.test`.
+override such as `grader_timeout: "30s"` to `Sandbox.test`. Graders are
+compiled once, before grading starts, within `graderCompileTimeout` (default
+`"1m"`); that includes whatever a grader script's top level computes, such
+as expected answers from a compile-only reference solution.
 
 Manifest timeouts accept duration strings such as `"500ms"` and `"2m"`, or
 integer milliseconds. The submission cap (`submission.maxSize`), memory,

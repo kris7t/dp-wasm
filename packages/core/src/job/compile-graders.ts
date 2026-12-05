@@ -12,7 +12,7 @@ import { describeFailure, stopVm } from "./vm-results.ts";
 
 /**
  * Compiles the included files of each grader, so that jobs only load them.
- * Each grader is compiled in a fresh grader VM within the grader timeout.
+ * Each grader is compiled in a fresh grader VM within `graderCompileTimeoutMs`.
  * Rejects with why a grader doesn't compile: that is the assignment's
  * fault, not a submission's.
  */
@@ -27,13 +27,13 @@ export async function compileGraders(
     const job = provider.forJob?.() ?? provider;
     try {
       const vm = await job.lease(runtime, vmOptions("grader", limits));
-      const deadline = new Deadline(limits.graderTimeoutMs);
+      const deadline = new Deadline(limits.graderCompileTimeoutMs);
       try {
-        const { fileName, source, include } = grader;
-        const code = { fileName, source, include };
-        const build = await within(vm.compileGrader(code, limits.graderTimeoutMs), deadline);
+        const { fileName, source, include, compileOnly } = grader;
+        const code = { fileName, source, include, compileOnly };
+        const build = await within(vm.compileGrader(code, limits.graderCompileTimeoutMs), deadline);
         if (build === EXPIRED) {
-          throw new Error(`timed out after ${String(limits.graderTimeoutMs)} ms`);
+          throw new Error(`timed out after ${String(limits.graderCompileTimeoutMs)} ms`);
         }
         if (!build.ok) throw new Error(`the grader VM failed: ${describeFailure(build.failure)}`);
         if (!build.value.ok) throw new Error(truncate(build.value.error, MAX_TEXT));
