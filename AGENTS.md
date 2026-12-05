@@ -1,0 +1,23 @@
+# Working in dp-wasm
+
+## Repository conventions
+
+- Use Node.js 24 or later and run npm commands from the workspace root. Use `npm ci` for a clean install from `package-lock.json`.
+- Start with [README.md](README.md) for the CLI and development workflow and [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries, the grading lifecycle, and the security model.
+- Keep `packages/protocol`, `packages/core`, and `packages/runtime-*` portable across Node and browsers. Use Web APIs there and put Node hosting and filesystem code in `packages/node`. The batch CLI lives in `packages/cli`.
+- Use erasable TypeScript and explicit `.ts` extensions on relative imports. Development and tests use `node --conditions=source` to load source directly. `npm run build` uses `tsc -b` to emit `dist/`.
+- Use Zod to validate data crossing trust or process boundaries. Shared wire schemas live in `packages/protocol` and share names with their inferred types. Keep grading decisions in the trusted coordinator, compiled student artifacts in student VMs, and hidden graders on the server.
+- Edit the Popcorn adapter in `packages/runtime-popcorn/src` and its Elixir code in `packages/runtime-popcorn/elixir`. Rebuild the generated bundle after changing Elixir code. Keep `dist/`, the cooked bundle, and other build outputs out of commits.
+
+## Checks
+
+- Run `npm run check` for Prettier, ESLint, TypeScript, and unit tests. Use `node:test` for tests in `packages/*/test/`.
+- Run `npm run build:bundle` with Elixir 1.20.4 and Erlang/OTP 29 to cook the Popcorn runtime, then run `npm run test:integration`. The integration suite skips when the bundle is missing. Use `examples/fib` for manual CLI checks.
+- For Elixir changes, run `mix format --check-formatted` from `packages/runtime-popcorn/elixir` after fetching Mix dependencies.
+- For entrypoint changes, use the toolchain pinned in `docker/init/rust-toolchain.toml`. From `docker/init`, run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`.
+- For image changes, build with `docker build -t dp-wasm .` and run `DP_WASM_IMAGE=dp-wasm npm run test:image`. The smoke tests expect a Linux Docker host with cgroup v2 and AppArmor. See [CI](.github/workflows/ci.yml) for the full check matrix.
+
+## Commits
+
+- Use a short imperative subject. When a body is useful, explain why the change was needed.
+- End LLM-assisted commits with one `Co-Authored-By: <model name and version> <provider email>` trailer per model used, after a blank line. Use the actual model and provider attribution. Existing commits use `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
