@@ -2,6 +2,7 @@
 # assignment.json). It is compiled in the grader VM, never in the student's.
 defmodule FibChecks do
   import ExUnit.Assertions
+  require Sandbox
 
   @doc "Reference implementation."
   def fib(n), do: fib(n, 0, 1)
@@ -12,8 +13,8 @@ defmodule FibChecks do
   def fib_test(n, opts \\ []) do
     expected = fib(n)
 
-    Sandbox.test("fib(#{n})", opts, fn t ->
-      assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
-    end)
+    Sandbox.test "fib(#{n})", opts do
+      t -> assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
+    end
   end
 end

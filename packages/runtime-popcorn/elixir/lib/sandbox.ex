@@ -4,8 +4,10 @@ defmodule Sandbox do
   separate student VMs, one per test case. Use `call/5` and `fetch/3` to
   transfer values and enumerate any streams they return within the test.
 
-      Sandbox.test "fib(10)", fn t ->
-        assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
+      require Sandbox
+
+      Sandbox.test "fib(10)" do
+        t -> assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
       end
 
   All calls of a test run in one session in the test's student VM. A call's
@@ -45,9 +47,9 @@ defmodule Sandbox do
   @doc """
   Runs one test case in a fresh student VM.
 
-  `fun` receives the `Sandbox.Test`. It scores zero if it returns `:fail`,
-  `false` or `{:fail, feedback}`, or raises (for example, a failed
-  `ExUnit.Assertions.assert/1`; the message becomes the feedback). It returns
+  Each arrow clause receives the `Sandbox.Test`. The test scores zero when its
+  body returns `:fail`, `false` or `{:fail, feedback}`, or raises. The exception
+  message becomes the feedback. The body returns
   `{:score, score}` or `{:score, score, feedback}` for partial credit. Any
   other result, such as the value of a successful `assert`, is the full score.
 
@@ -59,8 +61,22 @@ defmodule Sandbox do
     * `:grader_timeout` - overrides the wall-clock budget for this test, in
       milliseconds. On expiry the coordinator stops the grader VM.
   """
-  @spec test(String.t(), keyword(), (Test.t() -> term())) :: :ok
-  def test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
+  defmacro test(name, opts \\ [], do: clauses) do
+    unless is_list(clauses) and clauses != [] and
+             Enum.all?(clauses, &match?({:->, _, [[_], _]}, &1)) do
+      raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
+    end
+
+    callback = {:fn, [line: __CALLER__.line], clauses}
+
+    quote do
+      Sandbox.run_test(unquote(name), unquote(opts), unquote(callback))
+    end
+  end
+
+  @doc "Runs a test case from a one-argument callback with the same options and scoring as `test/3`."
+  @spec run_test(String.t(), keyword(), (Test.t() -> term())) :: :ok
+  def run_test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
     test = begin_test(name, opts)
 
     {score, feedback} =

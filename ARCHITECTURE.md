@@ -318,26 +318,30 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 ```elixir
 import ExUnit.Assertions
+require Sandbox
 
-Sandbox.test("fib(10) == 55", fn t ->
-  assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
-end)
+Sandbox.test "fib(10) == 55" do
+  t -> assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
+end
 
 # Options include max_score, timeout (student VM ms), and grader_timeout (wall ms).
-Sandbox.test("stack keeps its state", [max_score: 2, timeout: 500], fn t ->
-  {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
-  {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
-  {:ok, s} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
-  # A {result, state} pair: inspect the result, keep the state.
-  assert {:ok, {2, _s}} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
-end)
+Sandbox.test "stack keeps its state", max_score: 2, timeout: 500 do
+  t ->
+    {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
+    {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
+    {:ok, s} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
+    # Keep the second element of the result in the student VM.
+    assert {:ok, {2, _s}} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+end
 
-Sandbox.test("naturals is a lazy stream", fn t ->
-  {:ok, naturals} = Sandbox.call(t, Solution, :naturals, [], return: {:stream, :value})
-  assert Enum.take(naturals, 3) == [0, 1, 2]
-end)
+Sandbox.test "naturals is a lazy stream" do
+  t ->
+    {:ok, naturals} = Sandbox.call(t, Solution, :naturals, [], return: {:stream, :value})
+    assert Enum.take(naturals, 3) == [0, 1, 2]
+end
 ```
 
+- **`Sandbox.test`** binds the test handle in the arrow clause. Use `Sandbox.run_test(name, opts, fun)` when the test body is already a callback.
 - **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.

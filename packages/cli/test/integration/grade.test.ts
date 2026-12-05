@@ -129,16 +129,21 @@ void describe(
             fileName: "streams.exs",
             include: [],
             source: `
-            Sandbox.test("printing", fn t ->
-              {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
-              {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
-            end)
+            require Sandbox
 
-            Sandbox.test("overflow", fn t ->
-              {:error, :output_limit} = Sandbox.call(t, Solution, :overflow, [])
-            end)
+            Sandbox.test "printing" do
+              t ->
+                {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
+                {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
+            end
 
-            Sandbox.test("quiet", fn _ -> :pass end)
+            Sandbox.test "overflow" do
+              t -> {:error, :output_limit} = Sandbox.call(t, Solution, :overflow, [])
+            end
+
+            Sandbox.test "quiet" do
+              _ -> :pass
+            end
             `,
           },
         ],
@@ -198,38 +203,42 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
+            require Sandbox
 
-            Sandbox.test("lazy enumeration", fn t ->
-              {:ok, handle} = Sandbox.call(t, Solution, :items, [], return: :handle)
-              {:ok, %{items: items}} = Sandbox.fetch(t, handle, %{items: {:stream, {:value, :handle}}})
-              assert {:ok, {0, 0}} = Sandbox.call(t, Solution, :counts, [])
+            Sandbox.test "lazy enumeration" do
+              t ->
+                {:ok, handle} = Sandbox.call(t, Solution, :items, [], return: :handle)
+                {:ok, %{items: items}} = Sandbox.fetch(t, handle, %{items: {:stream, {:value, :handle}}})
+                assert {:ok, {0, 0}} = Sandbox.call(t, Solution, :counts, [])
 
-              assert [{0, kept}] = Enum.take(items, 1)
-              assert {:ok, {:kept, 0}} = Sandbox.fetch(t, kept)
-              assert {:ok, {1, 1}} = Sandbox.call(t, Solution, :counts, [])
+                assert [{0, kept}] = Enum.take(items, 1)
+                assert {:ok, {:kept, 0}} = Sandbox.fetch(t, kept)
+                assert {:ok, {1, 1}} = Sandbox.call(t, Solution, :counts, [])
 
-              assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
-              assert {:ok, {4, 2}} = Sandbox.call(t, Solution, :counts, [])
+                assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
+                assert {:ok, {4, 2}} = Sandbox.call(t, Solution, :counts, [])
 
-              {:ok, %{items: invalid}} = Sandbox.fetch(t, handle, %{items: {:stream, [:value]}})
-              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
-              assert {:shape_mismatch, _} = error.reason
-              assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
-            end)
+                {:ok, %{items: invalid}} = Sandbox.fetch(t, handle, %{items: {:stream, [:value]}})
+                error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
+                assert {:shape_mismatch, _} = error.reason
+                assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
+            end
 
-            Sandbox.test("student budget", [timeout: 850], fn t ->
-              {:ok, items} = Sandbox.call(t, Solution, :slow_items, [], return: {:stream, :value})
-              Process.sleep(950)
-              assert Enum.take(items, 1) == [1]
-              error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
-              assert error.reason == :timeout
-              {:fail, "observed cumulative stream timeout"}
-            end)
+            Sandbox.test "student budget", timeout: 850 do
+              t ->
+                {:ok, items} = Sandbox.call(t, Solution, :slow_items, [], return: {:stream, :value})
+                Process.sleep(950)
+                assert Enum.take(items, 1) == [1]
+                error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
+                assert error.reason == :timeout
+                {:fail, "observed cumulative stream timeout"}
+            end
 
-            Sandbox.test("stalled grader", [grader_timeout: 1500], fn _ ->
-              IO.puts("grader started")
-              Process.sleep(:infinity)
-            end)
+            Sandbox.test "stalled grader", grader_timeout: 1500 do
+              _ ->
+                IO.puts("grader started")
+                Process.sleep(:infinity)
+            end
             `,
           },
         ],
