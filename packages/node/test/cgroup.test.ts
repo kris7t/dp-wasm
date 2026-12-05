@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -70,6 +70,41 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     assert.equal(await readFile(join(sandbox.path, "pids.max"), "utf8"), "100");
     await sandbox.add(1234);
     assert.equal(await readFile(join(sandbox.path, "cgroup.procs"), "utf8"), "1234");
+  });
+
+  void it("kills and removes sandbox cgroups an earlier coordinator left behind", async () => {
+    const { paths, scope } = await fakeSystem(dir, {});
+    // A coordinator that is gone, this one (whose pid an earlier run had),
+    // and one that is running: its parent.
+    const gone = join(scope, "sandbox-999999999-1");
+    const reused = join(scope, `sandbox-${String(process.pid)}-3`);
+    const running = join(scope, `sandbox-${String(process.ppid)}-1`);
+    for (const path of [gone, reused, running]) await mkdir(path);
+    const result = await CgroupDelegation.acquire(paths);
+    assert.ok(result.ok);
+    // The fake cgroup files keep the directories, but the killing shows.
+    assert.equal(await readFile(join(gone, "cgroup.kill"), "utf8"), "1");
+    assert.equal(await readFile(join(reused, "cgroup.kill"), "utf8"), "1");
+    await assert.rejects(readFile(join(running, "cgroup.kill"), "utf8"), { code: "ENOENT" });
+  });
+
+  void it("removes a cgroup whose limits can't be set", async () => {
+    const { paths } = await fakeSystem(dir, {});
+    const result = await CgroupDelegation.acquire(paths);
+    assert.ok(result.ok);
+    const limits = {
+      memoryBytes: 1 << 30,
+      cpuWeight: 200,
+      get pids(): number {
+        throw new Error("no pids limit");
+      },
+    };
+    await assert.rejects(result.delegation.create(limits), { message: "no pids limit" });
+    const entries = await readdir(result.delegation.root);
+    assert.deepEqual(
+      entries.filter((entry) => entry.startsWith("sandbox-")),
+      [],
+    );
   });
 
   void it("refuses a cgroup shared with unrelated processes", async () => {

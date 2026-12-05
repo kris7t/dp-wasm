@@ -3,7 +3,7 @@
   // (erasable syntax only, explicit .ts import extensions).
   "compilerOptions": {
     "target": "es2024",
-    "lib": ["es2024"],
+    "lib": ["es2024", "esnext.disposable"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "customConditions": ["source"],

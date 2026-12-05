@@ -22,9 +22,7 @@ import {
   parseConfineMode,
   parseSandboxUser,
   type SandboxUser,
-  type UserId,
 } from "./confinement.ts";
-import type { SandboxCgroup } from "./cgroup.ts";
 import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
 
 export interface ProcessPoolOptions {
@@ -188,14 +186,15 @@ export class ProcessPool implements VmProvider {
     }
   }
 
-  /** Stops all host processes. */
-  close(): Promise<void> {
+  /** Stops all host processes; resolves once all they held is released. */
+  async close(): Promise<void> {
     this.#closed = true;
+    const hosts: HostProcess[] = [];
     for (const role of ["student", "grader"] as const) {
-      for (const host of [...this.#idle[role], ...this.#assigned[role]]) host.kill();
+      hosts.push(...this.#idle[role], ...this.#assigned[role]);
       for (const wake of this.#waiting[role].splice(0)) wake();
     }
-    return Promise.resolve();
+    await Promise.all(hosts.map((host) => host.dispose()));
   }
 
   /**
@@ -274,37 +273,13 @@ export class ProcessPool implements VmProvider {
         : { prewarm: { runtime: prewarm.runtime, options: prewarm.options[role] } }),
     };
     const host = new HostProcess(role, capacity);
-    host.ready = this.#start(host).catch((error: unknown) => {
-      host.kill();
+    // A host that ends, however, is forgotten once all it held is released.
+    void host.disposed.then(() => {
       this.#remove(host);
-      throw error;
     });
+    const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
+    host.ready = host.start({ readPaths, inheritStderr, maxMessageBytes, log }, this.#confiner);
     return host;
-  }
-
-  /**
-   * Starts `host` with a user and a cgroup of its own. Until the process is
-   * spawned, a failure releases them here (e.g. when the range of uids is
-   * exhausted, or the spawn fails); after, its exit does.
-   */
-  async #start(host: HostProcess): Promise<void> {
-    let user: UserId | undefined;
-    let cgroup: SandboxCgroup | null = null;
-    try {
-      user = this.#confiner.user(host.role);
-      cgroup = await this.#confiner.cgroup(host.role, host.capacity);
-      // Killed meanwhile, e.g. because its job ended.
-      if (!host.alive) throw new Error("the host process was stopped before it started");
-      const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
-      const acquired = { user, cgroup };
-      await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
-        this.#remove(host);
-        void this.#confiner.release(acquired.cgroup, acquired.user);
-      });
-    } catch (error) {
-      if (!host.spawned) void this.#confiner.release(cgroup, user);
-      throw error;
-    }
   }
 
   #remove(host: HostProcess): void {

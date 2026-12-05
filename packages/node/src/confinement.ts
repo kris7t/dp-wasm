@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import type { VmRole } from "@dp-wasm/core";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
-import type { HostCapacity } from "./host.ts";
+import type { HostCapacity, HostSandbox } from "./host.ts";
 
 export type ConfineMode = "auto" | "cgroup" | "none";
 export interface UserId {
@@ -138,7 +138,7 @@ export interface ConfinerOptions {
 }
 
 /** Decides and applies the confinement of host processes. */
-export class Confiner {
+export class Confiner implements HostSandbox {
   /** The users host processes run as, if switched. */
   readonly users: UserAssignment | null;
   readonly #options: ConfinerOptions;
@@ -180,7 +180,7 @@ export class Confiner {
 
   /**
    * The user a new host process of `role` runs as, if switched: with a range,
-   * one of its own, until {@link release}d.
+   * one of its own, until {@link releaseUser}d.
    */
   user(role: VmRole): UserId | undefined {
     if (this.users?.kind === "role") return this.users.users[role];
@@ -189,22 +189,22 @@ export class Confiner {
     return { uid, gid: uid };
   }
 
+  /** Gives back a user from the range, to be used again. */
+  releaseUser(user: UserId): void {
+    this.#uids?.release(user.uid);
+  }
+
   /**
-   * Cleans up after a host process that exited: kills anything left in its
-   * cgroup (e.g. something an escaped submission forked), reports an OOM
-   * kill, and removes the cgroup. Its uid may then be used again; if the
-   * cgroup can't be removed, something of it may remain, so the uid isn't.
+   * Kills anything left in a host process's cgroup (e.g. something an
+   * escaped submission forked), reports an OOM kill, and removes the cgroup;
+   * resolves whether it is gone.
    */
-  async release(cgroup: SandboxCgroup | null, user: UserId | undefined): Promise<void> {
-    let empty = true;
-    if (cgroup !== null) {
-      await cgroup.kill();
-      if (await cgroup.oomKilled()) {
-        this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
-      }
-      empty = await cgroup.remove();
+  async removeCgroup(cgroup: SandboxCgroup): Promise<boolean> {
+    await cgroup.kill();
+    if (await cgroup.oomKilled()) {
+      this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
     }
-    if (user !== undefined && empty) this.#uids?.release(user.uid);
+    return cgroup.remove();
   }
 
   #requireCgroups(unavailable: string): void {

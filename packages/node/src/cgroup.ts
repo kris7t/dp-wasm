@@ -6,7 +6,7 @@
  * writable cgroup mount, or under `systemd-run --user --scope -p Delegate=yes`.
  */
 import { constants } from "node:fs";
-import { access, mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /**
@@ -29,6 +29,35 @@ export interface CgroupPaths {
 }
 
 const SYSTEM_PATHS: CgroupPaths = { proc: "/proc", cgroup: "/sys/fs/cgroup" };
+
+/**
+ * Removes sandbox cgroups that an earlier coordinator left behind (it was
+ * killed, or crashed), killing whatever is still in them, e.g. something an
+ * escaped submission started. A sandbox cgroup is named after its
+ * coordinator's pid: it is left behind if that process is gone, or is this
+ * one, which hasn't created any yet (e.g. a restarted container, whose
+ * coordinator has the same pid).
+ */
+async function sweep(dir: string): Promise<void> {
+  const entries = await readdir(dir).catch(() => []);
+  for (const entry of entries) {
+    const pid = /^sandbox-(\d+)-\d+$/.exec(entry)?.[1];
+    if (pid === undefined || !(Number(pid) === process.pid || !running(Number(pid)))) continue;
+    const cgroup = new SandboxCgroup(join(dir, entry));
+    await cgroup.kill();
+    await cgroup.remove();
+  }
+}
+
+/** Whether a process with this pid exists (as any user). */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
 
 /** Leaf that holds the coordinator (and its ancestors), so controllers can be enabled. */
 const LEAF = "dp-wasm-coordinator";
@@ -90,6 +119,7 @@ export class CgroupDelegation {
     } catch (error) {
       return unavailable(`setting up ${dir} failed: ${String(error)}`);
     }
+    await sweep(dir);
     // CPU weights are a bonus: without the cpu controller, CPU is shared evenly.
     const cpu =
       controllers.includes("cpu") &&
@@ -102,27 +132,35 @@ export class CgroupDelegation {
     return { ok: true, delegation: new CgroupDelegation(dir, cpu) };
   }
 
-  /** Creates a child cgroup with limits, for one sandbox host process. */
+  /**
+   * Creates a child cgroup with limits, for one sandbox host process. If its
+   * limits can't be set, it is removed again: nobody else knows of it yet.
+   */
   async create(limits: CgroupLimits): Promise<SandboxCgroup> {
     const path = join(this.root, `sandbox-${String(process.pid)}-${String(++this.#counter)}`);
     await mkdir(path);
-    const settings: [string, string][] = [
-      ["memory.max", String(limits.memoryBytes)],
-      ["memory.swap.max", "0"],
-      // On OOM, kill the whole host process rather than some thread of it.
-      ["memory.oom.group", "1"],
-      ["pids.max", String(limits.pids)],
-    ];
-    if (this.cpu && limits.cpuWeight !== undefined) {
-      settings.push(["cpu.weight", String(limits.cpuWeight)]);
-    }
-    for (const [file, value] of settings) {
-      try {
-        await writeFile(join(path, file), value);
-      } catch (error) {
-        // Swap accounting may be disabled; everything else must work.
-        if (file !== "memory.swap.max") throw error;
+    try {
+      const settings: [string, string][] = [
+        ["memory.max", String(limits.memoryBytes)],
+        ["memory.swap.max", "0"],
+        // On OOM, kill the whole host process rather than some thread of it.
+        ["memory.oom.group", "1"],
+        ["pids.max", String(limits.pids)],
+      ];
+      if (this.cpu && limits.cpuWeight !== undefined) {
+        settings.push(["cpu.weight", String(limits.cpuWeight)]);
       }
+      for (const [file, value] of settings) {
+        try {
+          await writeFile(join(path, file), value);
+        } catch (error) {
+          // Swap accounting may be disabled; everything else must work.
+          if (file !== "memory.swap.max") throw error;
+        }
+      }
+    } catch (error) {
+      await rmdir(path).catch(() => undefined);
+      throw error;
     }
     return new SandboxCgroup(path);
   }

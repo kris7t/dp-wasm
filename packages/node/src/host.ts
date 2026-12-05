@@ -28,8 +28,6 @@ export interface HostLaunch {
   /** Directories it may read. */
   readPaths: string[];
   inheritStderr: boolean;
-  /** The user it runs as, if not the current one. */
-  user: UserId | undefined;
   /** Largest message accepted from it; it is killed for a larger one. */
   maxMessageBytes: number;
   log: (message: string) => void;
@@ -43,28 +41,55 @@ export interface HostCapacity {
   prewarm?: { runtime: string; options: VmOptions } | undefined;
 }
 
+/**
+ * Where a host process gets its user and cgroup, and gives them back (see
+ * `Confiner`).
+ */
+export interface HostSandbox {
+  /** A user to run as, if switching; throws if none is available. */
+  user(role: VmRole): UserId | undefined;
+  /** Gives back a user, once nothing of its process can remain. */
+  releaseUser(user: UserId): void;
+  /** A cgroup to confine the process in, or `null` without confinement. */
+  cgroup(role: VmRole, capacity: HostCapacity): Promise<SandboxCgroup | null>;
+  /** Kills what is left in a cgroup and removes it; resolves whether it is gone. */
+  removeCgroup(cgroup: SandboxCgroup): Promise<boolean>;
+}
+
+/** How long a killed host process may take to exit before its cgroup is killed. */
+const EXIT_WAIT_MS = 5_000;
+
+/**
+ * One sandbox host process, and everything acquired for it: its user, its
+ * cgroup, the process. Each is pushed onto a stack as soon as it is
+ * acquired, so whatever ends the host (its exit, a failed start, a kill, the
+ * pool closing) unwinds exactly what it holds, in reverse: the process is
+ * stopped, then its cgroup emptied and removed, then its user given back,
+ * but only if nothing of the process can remain.
+ */
 export class HostProcess {
   readonly role: VmRole;
   readonly capacity: HostCapacity;
-  /** Resolves once the process is started and confined. */
+  /** Resolves once the process is started and confined; rejects if it isn't. */
   ready: Promise<void> = Promise.resolve();
+  /** Resolves once everything acquired for the host is released. */
+  readonly disposed: Promise<void>;
+  alive = true;
+  readonly #resources = new AsyncDisposableStack();
+  /** Settles when a start in progress does: teardown waits for it. */
+  #started: Promise<void> = Promise.resolve();
+  #resolveDisposed!: () => void;
+  #disposing = false;
   #provider: RemoteVmProvider | undefined;
-  #child: ChildProcess | undefined;
   #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
-  alive = true;
 
   constructor(role: VmRole, capacity: HostCapacity) {
     this.role = role;
     this.capacity = capacity;
-  }
-
-  /**
-   * Whether the process was spawned: from then on, its exit (`start`'s
-   * `onExit`) releases what was acquired for it.
-   */
-  get spawned(): boolean {
-    return this.#child !== undefined;
+    this.disposed = new Promise((resolve) => {
+      this.#resolveDisposed = resolve;
+    });
   }
 
   get provider(): RemoteVmProvider {
@@ -73,11 +98,94 @@ export class HostProcess {
   }
 
   /**
-   * Spawns the process, as `launch.user` if given, and resolves once it is
-   * confined in `cgroup` (if any): it gets no work before. Calls `onExit`
-   * when it exits.
+   * Acquires a user and a cgroup from `sandbox`, spawns the process under
+   * Node's permission model, and resolves once it is confined: it gets no
+   * work before. If anything fails, the host is disposed of.
    */
-  async start(launch: HostLaunch, cgroup: SandboxCgroup | null, onExit: () => void): Promise<void> {
+  async start(launch: HostLaunch, sandbox: HostSandbox): Promise<void> {
+    // Set first: the start may be stopped before its first step completes.
+    let settle!: () => void;
+    this.#started = new Promise((resolve) => {
+      settle = resolve;
+    });
+    const starting = this.#start(launch, sandbox);
+    starting.then(settle, settle);
+    try {
+      await starting;
+    } catch (error) {
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  async #start(launch: HostLaunch, sandbox: HostSandbox): Promise<void> {
+    // Whether nothing of the process can remain, so that its user may be
+    // used again: the cgroup's removal, which comes first, decides.
+    let gone = true;
+    const user = sandbox.user(this.role);
+    if (user !== undefined) {
+      this.#resources.defer(() => {
+        if (gone) sandbox.releaseUser(user);
+      });
+    }
+    if (this.#stopping()) throw stopped();
+    const cgroup = await sandbox.cgroup(this.role, this.capacity);
+    if (cgroup !== null) {
+      this.#resources.defer(async () => {
+        gone = false;
+        gone = await sandbox.removeCgroup(cgroup);
+      });
+    }
+    // Killed meanwhile, e.g. because its job ended.
+    if (this.#stopping()) throw stopped();
+
+    const child = this.#spawn(launch, user);
+    if (child.pid === undefined) {
+      const [error] = (await once(child, "error")) as [unknown];
+      throw notStarted(error);
+    }
+    const exited = new Promise<boolean>((resolve) => {
+      child.once("exit", () => {
+        resolve(true);
+      });
+    });
+    this.#resources.defer(async () => {
+      child.kill("SIGKILL");
+      // Without CAP_KILL, the signal may not reach another user's process,
+      // which exits once its channel closes. If it doesn't exit, killing
+      // its cgroup will stop it; without one, its user isn't used again.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<boolean>((resolve) => {
+        timer = setTimeout(resolve, EXIT_WAIT_MS, false);
+      });
+      const exitedInTime = await Promise.race([exited, timedOut]);
+      clearTimeout(timer);
+      if (!exitedInTime && cgroup === null) gone = false;
+    });
+    child.once("exit", () => void this.dispose());
+
+    const input = child.stdio[CHANNEL_FD];
+    if (!(input instanceof Readable) || child.stdin === null) {
+      throw new Error("no channel to the host process");
+    }
+    this.#attach(
+      streamChannel(input, child.stdin, {
+        maxMessageBytes: launch.maxMessageBytes,
+        onInvalid: (reason) => {
+          launch.log(`killed a ${this.role} host process: ${reason}`);
+          this.kill(`the host process was killed: ${reason}`);
+        },
+      }),
+    );
+    if (cgroup !== null) await cgroup.add(child.pid);
+  }
+
+  /** Whether the host is being disposed of (not narrowed across awaits, unlike `alive`). */
+  #stopping(): boolean {
+    return !this.alive;
+  }
+
+  #spawn(launch: HostLaunch, user: UserId | undefined): ChildProcess {
     const args = [
       "--permission",
       // VMs run in worker threads; the permission model applies there too.
@@ -97,47 +205,20 @@ export class HostProcess {
         // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
         stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
         env: {},
-        ...(launch.user ?? {}),
+        ...(user ?? {}),
       });
     } catch (error) {
       throw notStarted(error);
     }
-    if (child.pid === undefined) {
-      // It didn't start, and may never emit `exit`: the caller releases what
-      // it acquired for it.
-      const [error] = (await once(child, "error")) as [unknown];
-      throw notStarted(error);
-    }
-    const input = child.stdio[CHANNEL_FD];
-    if (!(input instanceof Readable) || child.stdin === null) {
-      throw new Error("no channel to the host process");
-    }
-    this.#attach(
-      child,
-      streamChannel(input, child.stdin, {
-        maxMessageBytes: launch.maxMessageBytes,
-        onInvalid: (reason) => {
-          launch.log(`killed a ${this.role} host process: ${reason}`);
-          this.kill(`the host process was killed: ${reason}`);
-        },
-      }),
-    );
-    child.once("exit", onExit);
-    if (cgroup !== null) await cgroup.add(child.pid);
-  }
-
-  #attach(child: ChildProcess, channel: Channel): void {
-    this.#child = child;
-    this.#channel = channel;
     // Failed signals are reported as errors; without a listener they would throw.
     child.on("error", () => undefined);
+    return child;
+  }
+
+  #attach(channel: Channel): void {
+    this.#channel = channel;
     const peer = new RpcPeer(channel);
     this.#provider = new RemoteVmProvider(peer);
-    child.once("exit", () => {
-      this.alive = false;
-      clearInterval(this.#heartbeat);
-      channel.close();
-    });
     // The main thread of a host process never runs VM code, so it should
     // always answer; if it doesn't, the process is killed.
     this.#heartbeat = setInterval(() => {
@@ -157,18 +238,45 @@ export class HostProcess {
   }
 
   /**
-   * Stops the process: SIGKILL, and closing the channel, on which a host
-   * process exits by itself. The latter matters for a coordinator that may
-   * not signal processes of other users (no `CAP_KILL`, e.g. in a container
-   * with all capabilities dropped); a hung host process can only be stopped
-   * by the signal. Its VMs report `reason` as why they were lost.
+   * Stops the process and releases everything acquired for it (see the
+   * class); its VMs report `reason` as why they were lost. Closing the
+   * channel matters for a coordinator that may not signal processes of other
+   * users (no `CAP_KILL`, e.g. in a container with all capabilities
+   * dropped): a host process exits by itself when it closes.
    */
   kill(reason?: string): void {
     if (reason !== undefined) this.#provider?.lose(reason);
-    this.alive = false;
-    this.#child?.kill("SIGKILL");
-    this.#channel?.close();
+    void this.dispose();
   }
+
+  /**
+   * Releases everything acquired for the host, once; resolves when done. A
+   * start in progress stops at its next step (the host is no longer alive)
+   * and is waited for, so that nothing it acquires is missed.
+   */
+  dispose(): Promise<void> {
+    if (!this.#disposing) {
+      this.#disposing = true;
+      this.alive = false;
+      clearInterval(this.#heartbeat);
+      this.#channel?.close();
+      void this.#started
+        .then(() => this.#resources.disposeAsync())
+        .then(
+          () => {
+            this.#resolveDisposed();
+          },
+          () => {
+            this.#resolveDisposed();
+          },
+        );
+    }
+    return this.disposed;
+  }
+}
+
+function stopped(): Error {
+  return new Error("the host process was stopped before it started");
 }
 
 function notStarted(error: unknown): Error {

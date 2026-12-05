@@ -23,3 +23,5 @@ export { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 export type { StreamChannelOptions } from "./ipc-channel.ts";
 export { MIN_NODE_MAJOR, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 export type { Permission } from "./sandbox-runtime.ts";
+export { HostProcess, installationRoot } from "./host.ts";
+export type { HostCapacity, HostLaunch, HostSandbox } from "./host.ts";
