@@ -1,4 +1,5 @@
 import {
+  type Artifact,
   type CompileOutcome,
   ExecutionBudget,
   EXPIRED,
@@ -158,10 +159,12 @@ class PopcornVm implements Vm {
   }
 
   async load(
-    artifact: Uint8Array,
+    artifact: Artifact,
     timeoutMs: number,
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>> {
+    // Only artifacts compiled by Popcorn VMs (in this realm) are bytes.
+    if (!(artifact instanceof Uint8Array)) return protocolError("not a Popcorn artifact");
     const reply = await this.#call(LoadReply, ["load", toBase64(artifact)], timeoutMs);
     if (!reply.ok) return reply;
     if (!reply.value.ok)

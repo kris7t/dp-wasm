@@ -37,20 +37,17 @@ export class LocalVmProvider implements VmProvider {
     });
   }
 
-  async #lease(runtime: string, options: VmOptions): Promise<Vm> {
-    if (this.#closed) throw new Error("provider is closed");
-    const adapter = this.#adapters.get(runtime);
-    if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);
+  /**
+   * Boots a VM for the first lease with these options, if none is ready yet,
+   * whatever the warm count: e.g. as soon as the process starts.
+   */
+  prewarm(runtime: string, options: VmOptions): void {
+    const { adapter, pool } = this.#pool(runtime, options);
+    if (pool.length === 0) this.#refill(adapter, options, pool, 1);
+  }
 
-    const key = JSON.stringify([
-      runtime,
-      options.role,
-      options.memoryBytes,
-      options.outputBytes,
-      options.payloadBytes,
-    ]);
-    const pool = this.#warm.get(key) ?? [];
-    this.#warm.set(key, pool);
+  async #lease(runtime: string, options: VmOptions): Promise<Vm> {
+    const { adapter, pool } = this.#pool(runtime, options);
 
     let vm: Vm | undefined;
     while (vm === undefined && pool.length > 0) {
@@ -65,8 +62,30 @@ export class LocalVmProvider implements VmProvider {
     return vm;
   }
 
-  #refill(adapter: RuntimeAdapter, options: VmOptions, pool: WarmVm[]): void {
-    while (!this.#closed && pool.length < this.#warmCount) {
+  /** The adapter for `runtime`, and the warm VMs for these options. */
+  #pool(runtime: string, options: VmOptions): { adapter: RuntimeAdapter; pool: WarmVm[] } {
+    if (this.#closed) throw new Error("provider is closed");
+    const adapter = this.#adapters.get(runtime);
+    if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);
+    const key = JSON.stringify([
+      runtime,
+      options.role,
+      options.memoryBytes,
+      options.outputBytes,
+      options.payloadBytes,
+    ]);
+    const pool = this.#warm.get(key) ?? [];
+    this.#warm.set(key, pool);
+    return { adapter, pool };
+  }
+
+  #refill(
+    adapter: RuntimeAdapter,
+    options: VmOptions,
+    pool: WarmVm[],
+    count = this.#warmCount,
+  ): void {
+    while (!this.#closed && pool.length < count) {
       const entry: WarmVm = { vm: adapter.boot(options), alive: true };
       entry.vm.then(
         (vm) => {

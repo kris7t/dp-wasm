@@ -42,14 +42,18 @@ export interface VmFailure {
 export type Outcome<T> = { ok: true; value: T } | { ok: false; failure: VmFailure };
 export type VmCallOutcome = Outcome<Uint8Array> & { studentVmMs?: number | undefined };
 
+/**
+ * A compiled submission, which VMs from the same provider can load. Opaque:
+ * a runtime adapter's VMs produce and load bytes, and a remote provider keeps
+ * those in the process that compiled them, handing out a reference instead.
+ * Untrusted; only ever loaded into student VMs.
+ */
+export interface Artifact {
+  readonly byteLength: number;
+}
+
 export type CompileOutcome =
-  | {
-      ok: true;
-      /** Untrusted; only ever loaded into student VMs. */
-      artifact: Uint8Array;
-      diagnostics: string[];
-    }
-  | { ok: false; diagnostics: string[] };
+  { ok: true; artifact: Artifact; diagnostics: string[] } | { ok: false; diagnostics: string[] };
 
 export type GraderRun = { ok: true } | { ok: false; error: string };
 
@@ -78,8 +82,9 @@ export interface Vm {
   readonly exited: Promise<VmExit>;
 
   compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>>;
+  /** Loads an artifact compiled by a VM from the same provider. */
   load(
-    artifact: Uint8Array,
+    artifact: Artifact,
     timeoutMs: number,
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>>;
@@ -111,10 +116,11 @@ export interface VmProvider {
    */
   lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm>;
   /**
-   * A provider whose VMs share no process with any other job's, for grading a
-   * job again after its host process was lost. Close it after the job.
+   * A provider for the VMs of one job, run by processes that no other job
+   * uses, so that what happens there can only affect that job. Close it after
+   * the job. Without it, jobs lease from this provider directly.
    */
-  isolated?(): VmProvider;
+  forJob?(): VmProvider;
   close(): Promise<void>;
 }
 

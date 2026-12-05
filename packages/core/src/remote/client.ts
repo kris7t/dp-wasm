@@ -7,6 +7,7 @@ import type * as z from "zod";
 import { abortable } from "../deadline.ts";
 import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
+  type Artifact,
   type CompileOutcome,
   type GraderCode,
   type GraderRun,
@@ -19,6 +20,7 @@ import {
   type VmProvider,
 } from "../vm.ts";
 import {
+  type ArtifactRef,
   CallOutcome,
   CompileOutcomeSchema,
   ExitedEvent,
@@ -129,16 +131,37 @@ class RemoteVm implements Vm {
     this.#resolveExited(exit);
   }
 
-  compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
-    return this.#request(CompileOutcomeSchema, "compile", { source, fileName, timeoutMs });
+  async compile(
+    source: string,
+    fileName: string,
+    timeoutMs: number,
+  ): Promise<Outcome<CompileOutcome>> {
+    const outcome = await this.#request(CompileOutcomeSchema, "compile", {
+      source,
+      fileName,
+      timeoutMs,
+    });
+    if (!outcome.ok || !outcome.value.ok) return outcome;
+    const { artifact, diagnostics } = outcome.value;
+    return {
+      ok: true,
+      value: { ok: true, artifact: new RemoteArtifact(this.#provider, artifact), diagnostics },
+    };
   }
 
   load(
-    artifact: Uint8Array,
+    artifact: Artifact,
     timeoutMs: number,
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>> {
-    return this.#request(LoadOutcome, "load", { artifact, timeoutMs, executionBudgetMs });
+    if (!(artifact instanceof RemoteArtifact) || artifact.provider !== this.#provider) {
+      return Promise.resolve({
+        ok: false,
+        failure: { kind: "crashed", detail: "the artifact was compiled by another provider" },
+      });
+    }
+    const { artifactId } = artifact;
+    return this.#request(LoadOutcome, "load", { artifactId, timeoutMs, executionBudgetMs });
   }
 
   call(payload: Uint8Array): Promise<VmCallOutcome> {
@@ -188,6 +211,19 @@ class RemoteVm implements Vm {
       }
       return { ok: false, failure: { kind: "crashed", detail: String(error) } };
     }
+  }
+}
+
+/** A compiled submission kept by the other end of a {@link RemoteVmProvider}. */
+class RemoteArtifact implements Artifact {
+  readonly provider: RemoteVmProvider;
+  readonly artifactId: number;
+  readonly byteLength: number;
+
+  constructor(provider: RemoteVmProvider, { artifactId, byteLength }: z.infer<typeof ArtifactRef>) {
+    this.provider = provider;
+    this.artifactId = artifactId;
+    this.byteLength = byteLength;
   }
 }
 

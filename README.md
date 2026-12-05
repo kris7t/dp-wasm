@@ -24,7 +24,7 @@ npm run grade -- examples/fib examples/fib/submissions/good.exs -g hidden
 `dp-grade <assignment-dir> <submission-file-or-dir>...` grades each
 submission and writes the results as JSON (to stdout, or `-o <file>`), with a
 one-line summary per submission on stderr. Options: `-j <n>` grades `n`
-submissions in parallel (default 2), `-g <name>` selects the graders to run
+submissions in parallel (default 2; each gets sandbox processes of its own), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 

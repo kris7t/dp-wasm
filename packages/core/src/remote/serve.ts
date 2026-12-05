@@ -10,7 +10,7 @@ import {
 } from "@dp-wasm/protocol";
 
 import type { RpcPeer } from "../rpc.ts";
-import type { Vm, VmProvider } from "../vm.ts";
+import type { Artifact, Vm, VmProvider } from "../vm.ts";
 import {
   CallParams,
   CompileParams,
@@ -23,6 +23,10 @@ import {
 /** Exposes `provider` to the other end of `peer`. */
 export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   const vms = new Map<number, Vm>();
+  // Compiled submissions stay here, for later VMs of this provider to load;
+  // the other end only gets a reference. They live as long as this process,
+  // which (in a process pool) serves only one job.
+  const artifacts = new Map<number, Artifact>();
   let nextId = 0;
   const vm = (vmId: number): Vm => {
     const found = vms.get(vmId);
@@ -41,13 +45,23 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     });
     return { vmId };
   });
-  peer.handle("compile", (params) => {
+  peer.handle("compile", async (params) => {
     const p = CompileParams.parse(params);
-    return vm(p.vmId).compile(p.source, p.fileName, p.timeoutMs);
+    const outcome = await vm(p.vmId).compile(p.source, p.fileName, p.timeoutMs);
+    if (!outcome.ok || !outcome.value.ok) return outcome;
+    const { artifact, diagnostics } = outcome.value;
+    const artifactId = artifacts.size;
+    artifacts.set(artifactId, artifact);
+    return {
+      ok: true,
+      value: { ok: true, artifact: { artifactId, byteLength: artifact.byteLength }, diagnostics },
+    };
   });
   peer.handle("load", (params) => {
     const p = LoadParams.parse(params);
-    return vm(p.vmId).load(p.artifact, p.timeoutMs, p.executionBudgetMs);
+    const artifact = artifacts.get(p.artifactId);
+    if (artifact === undefined) throw new Error(`no such artifact: ${String(p.artifactId)}`);
+    return vm(p.vmId).load(artifact, p.timeoutMs, p.executionBudgetMs);
   });
   peer.handle("call", (params) => {
     const p = CallParams.parse(params);

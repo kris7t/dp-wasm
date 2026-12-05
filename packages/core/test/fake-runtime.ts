@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { GraderHost } from "@dp-wasm/protocol";
 import {
+  type Artifact,
   ExecutionBudget,
   EXPIRED,
   type GraderCode,
@@ -100,10 +101,11 @@ export class FakeVm implements Vm {
   }
 
   load(
-    artifact: Uint8Array,
+    artifact: Artifact,
     _timeoutMs: number,
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>> {
+    if (!(artifact instanceof Uint8Array)) throw new Error("not a fake artifact");
     this.loaded = str(artifact);
     this.#executionBudget = new ExecutionBudget(executionBudgetMs);
     return Promise.resolve({ ok: true, value: undefined });

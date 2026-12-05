@@ -5,13 +5,14 @@ import type { CompileResult } from "@dp-wasm/protocol";
 
 import { MAX_DIAGNOSTICS, MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { HostLostError } from "../vm.ts";
+import { type Artifact, HostLostError } from "../vm.ts";
 import type { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
+import { vmOptions } from "./vm-options.ts";
 import { describeFailure, stopVm, studentOutput } from "./vm-results.ts";
 
 export type Compiled =
-  { ok: true; result: CompileResult; artifact: Uint8Array } | { ok: false; result: CompileResult };
+  { ok: true; result: CompileResult; artifact: Artifact } | { ok: false; result: CompileResult };
 
 export async function compile(
   leases: Leases,
@@ -19,12 +20,7 @@ export async function compile(
   jobDeadline: Deadline,
 ): Promise<Compiled> {
   const { limits } = spec;
-  const vm = await leases.lease({
-    role: "student",
-    memoryBytes: limits.memoryBytes,
-    outputBytes: limits.outputBytes,
-    payloadBytes: limits.payloadBytes,
-  });
+  const vm = await leases.lease(vmOptions("student", limits));
   const deadline = new Deadline(Math.min(limits.compileTimeoutMs, jobDeadline.remaining()));
   let outcome;
   let exit;

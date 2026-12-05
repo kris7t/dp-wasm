@@ -8,7 +8,13 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 
-import { type Channel, RemoteVmProvider, RpcPeer, type VmRole } from "@dp-wasm/core";
+import {
+  type Channel,
+  RemoteVmProvider,
+  RpcPeer,
+  type VmOptions,
+  type VmRole,
+} from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
 import type { UserId } from "./confinement.ts";
@@ -28,11 +34,12 @@ export interface HostLaunch {
   log: (message: string) => void;
 }
 
+/** What a host process keeps running besides the VM in use. */
 export interface HostCapacity {
-  /** VMs leased at the same time. */
-  slots: number;
-  /** Booted VMs kept ready. */
+  /** VMs booted ahead of the next lease. */
   warm: number;
+  /** A VM to boot as soon as the process starts, for its first lease. */
+  prewarm?: { runtime: string; options: VmOptions } | undefined;
 }
 
 export class HostProcess {
@@ -44,9 +51,6 @@ export class HostProcess {
   #child: ChildProcess | undefined;
   #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
-  active = 0;
-  leases = 0;
-  retiring = false;
   alive = true;
 
   constructor(role: VmRole, capacity: HostCapacity) {
@@ -76,7 +80,7 @@ export class HostProcess {
       "--no-warnings",
       ...conditionFlags(),
       fileURLForSibling("host-process"),
-      JSON.stringify({ warm: this.capacity.warm }),
+      JSON.stringify(this.capacity),
     ];
     const child = spawn(process.execPath, args, {
       // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).

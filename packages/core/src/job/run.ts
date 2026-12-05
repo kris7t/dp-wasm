@@ -1,6 +1,6 @@
 /**
- * Running a job: one attempt, and one more on isolated host processes if a
- * host process the first attempt used was lost.
+ * Running a job: one attempt, and one more if a host process the first
+ * attempt used was lost.
  */
 import type { CompileResult, JobResult, JobStatus, TestResult } from "@dp-wasm/protocol";
 
@@ -15,28 +15,34 @@ import type { JobSpec } from "./spec.ts";
 /**
  * Grades one submission. Never throws; failures are reported in the result.
  *
- * If a sandbox host process the job uses is lost (it may have died for
- * another job sharing it), the job is graded again from scratch, on
- * {@link VmProvider.isolated} host processes when the provider has them.
- * Losing a host again, while grading only this submission, is an
+ * Each attempt uses the provider's {@link VmProvider.forJob} VMs when it has
+ * them. If a sandbox host process the job uses is lost, the job is graded
+ * again from scratch on fresh ones; losing one again is an
  * `infrastructure_error` for review.
  */
 export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobResult> {
-  const first = await attempt(provider, spec);
+  const first = await attemptFor(provider, spec);
   if (first.lost === undefined) return first.result;
 
-  const isolated = provider.isolated?.() ?? provider;
+  const second = await attemptFor(provider, spec, first.lost);
+  if (second.lost === undefined) return second.result;
+  return {
+    ...second.result,
+    error: `A sandbox host process was lost twice: ${second.lost}`,
+  };
+}
+
+/** One attempt, with the provider's VMs for one job if it has them. */
+async function attemptFor(
+  provider: VmProvider,
+  spec: JobSpec,
+  retried?: string,
+): ReturnType<typeof attempt> {
+  const job = provider.forJob?.() ?? provider;
   try {
-    const second = await attempt(isolated, spec, first.lost);
-    if (second.lost === undefined) return second.result;
-    return {
-      ...second.result,
-      error:
-        "A sandbox host process was lost twice, the second time while grading only " +
-        `this submission: ${second.lost}`,
-    };
+    return await attempt(job, spec, retried);
   } finally {
-    if (isolated !== provider) await isolated.close();
+    if (job !== provider) await job.close();
   }
 }
 

@@ -136,16 +136,16 @@ export class Confiner {
 }
 
 /**
- * A disposed VM frees its memory only once its threads have terminated,
- * while its slot is already reused; so each slot may briefly hold two full
- * VMs (one shutting down), next to the warm ones.
+ * A host process runs one VM at a time, but a disposed VM frees its memory
+ * only once its threads have terminated, while the next one already runs;
+ * next to those two, it keeps its warm (or prewarmed) VMs.
  */
 function limits(
   role: VmRole,
-  { slots, warm }: HostCapacity,
+  { warm, prewarm }: HostCapacity,
   { vmMemoryBytes, vmOverheadBytes }: ConfinerOptions,
 ): CgroupLimits {
-  const vms = 2 * slots + warm;
+  const vms = 2 + Math.max(warm, prewarm === undefined ? 0 : 1);
   return {
     memoryBytes: vms * (vmMemoryBytes[role] + vmOverheadBytes) + BASE_MEMORY,
     // Threads count as well: about a dozen per VM.

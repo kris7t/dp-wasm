@@ -1,7 +1,7 @@
 /**
- * A pool of sandbox host processes, per role, handing out their VMs: slots,
- * waiting for capacity, recycling, the lease timeout, and isolated host
- * processes for retried jobs.
+ * Sandbox host processes for jobs: each job gets a student and a grader host
+ * process of its own, started ahead of time where possible and killed when
+ * the job ends.
  */
 import {
   abortable,
@@ -26,16 +26,24 @@ import {
 import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
 
 export interface ProcessPoolOptions {
-  /** Host processes for student VMs (untrusted code). Default 1. */
-  studentProcesses?: number;
-  /** Host processes for grader VMs. Default 1. */
-  graderProcesses?: number;
-  /** VMs that may be leased at the same time from one process. Default 2. */
-  slotsPerProcess?: number;
-  /** Booted VMs kept ready in each process. Default 1. */
-  warm?: number;
-  /** Leases after which a process is replaced once idle. Default 200. */
-  recycleAfter?: number;
+  /**
+   * Jobs that may have host processes at the same time; a job waits for its
+   * processes beyond that. Default 1.
+   */
+  jobs?: number;
+  /** Host processes per role started ahead of the jobs that will get them. Default 1. */
+  prestart?: number;
+  /**
+   * VMs a host process boots ahead of its next lease, per role. Default 1 for
+   * students (the next test's VM boots while a test runs) and 0 for graders
+   * (a job usually runs one grader).
+   */
+  warm?: Record<VmRole, number>;
+  /**
+   * What a job's first VM of each role will be: a host process boots one as
+   * soon as it starts, so that pre-started processes have one ready.
+   */
+  prewarm?: { runtime: string; options: Record<VmRole, VmOptions> };
   /**
    * Directories host processes may read (code and runtime assets). Defaults
    * to the directory that contains this installation's `node_modules`.
@@ -70,42 +78,45 @@ export interface ProcessPoolOptions {
   maxMessageBytes?: number;
   /**
    * How long a host process may take to start and hand out a VM before it
-   * counts as lost (`HostLostError`) and gets no more leases. Waiting for a
-   * free slot doesn't count. Default 60 s; a VM boots in well under a second.
+   * counts as lost (`HostLostError`) and is killed. Waiting for a job's turn
+   * doesn't count. Default 60 s; a VM boots in well under a second.
    */
   leaseTimeoutMs?: number;
   /** Receives notable events, such as a host process being OOM-killed. */
   log?: (message: string) => void;
 }
 
-const LEASE_ATTEMPTS = 2;
-/** How long a disposed VM may take to report its exit before its slot is reclaimed. */
-const DISPOSE_GRACE_MS = 10_000;
 const MiB = 1024 * 1024;
 
 /**
- * Runs VMs in long-lived child processes under Node's permission model:
- * no filesystem writes (but their own `oom_score_adj`), reads limited to code
- * and runtime assets, no network (denied since Node 25; host processes refuse
- * to run otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no eval. Student and grader VMs live in
- * separate processes, so a student crashing a process can't take a grader with it.
+ * Runs VMs in child processes under Node's permission model: no filesystem
+ * writes (but their own `oom_score_adj`), reads limited to code and runtime
+ * assets, no network (denied since Node 25; host processes refuse to run
+ * otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no
+ * eval.
+ *
+ * A host process serves one job ({@link forJob}): student VMs for its
+ * compilation and tests, which load the compiled submission without it ever
+ * leaving the process, or its grader VMs. So whatever a submission does to
+ * its host process, or a reply does to a grader's, affects that job only.
  */
 export class ProcessPool implements VmProvider {
-  readonly #options: Required<Omit<ProcessPoolOptions, "user">>;
+  readonly #options: Required<Omit<ProcessPoolOptions, "user" | "prewarm">> &
+    Pick<ProcessPoolOptions, "prewarm">;
   readonly #confiner: Confiner;
-  readonly #groups: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
+  /** Started host processes not yet given to a job. */
+  readonly #idle: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
+  /** Host processes of jobs. */
+  readonly #assigned: Record<VmRole, Set<HostProcess>> = { student: new Set(), grader: new Set() };
   readonly #waiting: Record<VmRole, (() => void)[]> = { student: [], grader: [] };
-  /** Host processes of {@link isolated} providers. */
-  readonly #isolated = new Set<HostProcess>();
   #closed = false;
 
   constructor(options: ProcessPoolOptions = {}) {
     this.#options = {
-      studentProcesses: options.studentProcesses ?? 1,
-      graderProcesses: options.graderProcesses ?? 1,
-      slotsPerProcess: options.slotsPerProcess ?? 2,
-      warm: options.warm ?? 1,
-      recycleAfter: options.recycleAfter ?? 200,
+      jobs: options.jobs ?? 1,
+      prestart: options.prestart ?? 1,
+      warm: options.warm ?? { student: 1, grader: 0 },
+      ...(options.prewarm === undefined ? {} : { prewarm: options.prewarm }),
       readPaths: options.readPaths ?? [installationRoot()],
       inheritStderr: options.inheritStderr ?? false,
       confine: options.confine ?? fromEnvironment("DP_WASM_CONFINE", parseConfineMode) ?? "auto",
@@ -129,49 +140,28 @@ export class ProcessPool implements VmProvider {
     return this.#confiner.confinement();
   }
 
-  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    // A host process may die between being picked and answering; try another.
-    for (let attempt = 1; ; attempt++) {
-      // Waiting for a free slot is bounded by `signal` only: a full pool is
-      // not a lost host.
-      const host = await this.#acquire(options.role, signal);
-      let abandoned: Promise<unknown> | undefined;
-      try {
-        const vm = await this.#leaseFrom(host, runtime, options, signal, (settled) => {
-          abandoned = settled;
-        });
-        return this.#trackSlot(host, vm);
-      } catch (error) {
-        // A VM may still be booting for an abandoned lease: its slot stays
-        // taken until it is gone, so the host never runs more VMs than it has
-        // slots for.
-        if (abandoned === undefined) this.#release(host);
-        else this.#releaseWhen(host, abandoned, "a VM booted for an abandoned lease did not stop");
-        if (!(error instanceof HostLostError) || signal?.aborted || attempt >= LEASE_ATTEMPTS) {
-          throw error;
-        }
-      }
-    }
-  }
-
   /**
-   * Host processes of its own for one job: one per role, with one slot and
-   * no warm VMs, shared with no other job. Close it after the job.
+   * VMs for one job, from host processes of its own (one per role, assigned
+   * on its first lease of that role). Closing it kills them.
    */
-  isolated(): VmProvider {
+  forJob(): VmProvider {
     const hosts = new Map<VmRole, HostProcess>();
     let closed = false;
+    // Not narrowed by TypeScript across awaits, unlike reading `closed` directly.
+    const isClosed = () => closed;
     return {
       lease: async (runtime, options, signal) => {
-        if (closed || this.#closed) throw new Error("process pool is closed");
+        if (closed) throw new Error("the job's VMs are closed");
         let host = hosts.get(options.role);
-        if (host?.alive !== true) {
-          host = this.#spawn(options.role, { slots: 1, warm: 0 });
-          this.#isolated.add(host);
+        if (host === undefined) {
+          host = await this.#assign(options.role, signal);
+          if (isClosed()) {
+            host.kill();
+            throw new Error("the job's VMs are closed");
+          }
           hosts.set(options.role, host);
         }
-        // The isolated host isn't slot-counted, and is killed after the job.
-        return this.#leaseFrom(host, runtime, options, signal, () => undefined);
+        return this.#leaseFrom(host, runtime, options, signal);
       },
       close: () => {
         closed = true;
@@ -181,150 +171,75 @@ export class ProcessPool implements VmProvider {
     };
   }
 
-  /**
-   * Leases a VM from `host`, which must start and hand it out within the
-   * lease timeout. A host process that doesn't is reported as lost and gets
-   * no more leases: the main thread may still answer heartbeats while a VM
-   * boot hangs in its worker threads.
-   */
-  async #leaseFrom(
-    host: HostProcess,
-    runtime: string,
-    options: VmOptions,
-    signal: AbortSignal | undefined,
-    onAbandoned: (settled: Promise<unknown>) => void,
-  ): Promise<Vm> {
-    const { leaseTimeoutMs } = this.#options;
-    const timeout = new AbortController();
-    const timer = setTimeout(() => {
-      timeout.abort(
-        new HostLostError(`no VM became available within ${String(leaseTimeoutMs)} ms`),
-      );
-    }, leaseTimeoutMs);
-    const bounded =
-      signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
-    let leased: Promise<Vm> | undefined;
+  /** A VM from a host process of its own, which is killed when the VM exits. */
+  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+    const job = this.forJob();
     try {
-      await abortable(host.ready, bounded);
-      // Not aborted by `bounded` itself: if the lease is abandoned, the VM
-      // that may still arrive is disposed here, and `onAbandoned` learns
-      // when that is done.
-      leased = host.provider.lease(runtime, options);
-      return await abortable(leased, bounded);
+      const vm = await job.lease(runtime, options, signal);
+      void vm.exited.then(() => job.close());
+      return vm;
     } catch (error) {
-      if (leased !== undefined && bounded.aborted) {
-        onAbandoned(
-          leased.then(
-            (late) => {
-              late.dispose();
-              return late.exited;
-            },
-            () => undefined,
-          ),
-        );
-      }
-      if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
-        this.#options.log(
-          `retired a ${host.role} host process: no VM within ${String(leaseTimeoutMs)} ms`,
-        );
-        host.retiring = true;
-      }
+      await job.close();
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
-  }
-
-  /**
-   * Frees `host`'s slot once `done` settles; if that takes longer than a VM
-   * may take to boot and stop, frees it anyway and retires the host, which
-   * is killed once its other VMs are done.
-   */
-  #releaseWhen(host: HostProcess, done: Promise<unknown>, stuck: string): void {
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      this.#release(host);
-    };
-    void done.then(release, release);
-    setTimeout(() => {
-      if (released) return;
-      this.#options.log(`retired a ${host.role} host process: ${stuck}`);
-      host.retiring = true;
-      release();
-    }, this.#options.leaseTimeoutMs + DISPOSE_GRACE_MS).unref();
-  }
-
-  /**
-   * Frees the VM's slot once it has exited. A disposed VM that doesn't report
-   * its exit in time (its teardown hangs in the host process) frees its slot
-   * anyway, and its host process is retired: killed once its other VMs are
-   * done, which also ends the stuck one.
-   */
-  #trackSlot(host: HostProcess, vm: Vm): Vm {
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      this.#release(host);
-    };
-    void vm.exited.then(release);
-    const dispose = () => {
-      vm.dispose();
-      if (released) return;
-      setTimeout(() => {
-        if (released) return;
-        this.#options.log(`retired a ${host.role} host process: a VM did not stop`);
-        host.retiring = true;
-        release();
-      }, DISPOSE_GRACE_MS).unref();
-    };
-    return {
-      runtime: vm.runtime,
-      exited: vm.exited,
-      compile: (...args) => vm.compile(...args),
-      load: (...args) => vm.load(...args),
-      call: (...args) => vm.call(...args),
-      runGrader: (...args) => vm.runGrader(...args),
-      dispose,
-    };
   }
 
   /** Stops all host processes. */
   close(): Promise<void> {
     this.#closed = true;
-    for (const host of [...this.#groups.student, ...this.#groups.grader, ...this.#isolated]) {
-      host.kill();
+    for (const role of ["student", "grader"] as const) {
+      for (const host of [...this.#idle[role], ...this.#assigned[role]]) host.kill();
+      for (const wake of this.#waiting[role].splice(0)) wake();
     }
-    for (const waiters of Object.values(this.#waiting))
-      for (const wake of waiters.splice(0)) wake();
     return Promise.resolve();
   }
 
-  async #acquire(role: VmRole, signal?: AbortSignal): Promise<HostProcess> {
-    const { slotsPerProcess } = this.#options;
-    const limit =
-      role === "student" ? this.#options.studentProcesses : this.#options.graderProcesses;
+  /**
+   * A host process for a job: a pre-started one if there is one, else a new
+   * one, once fewer than `jobs` jobs have one. Waiting is bounded by `signal`
+   * only: a busy pool is not a lost host.
+   */
+  async #assign(role: VmRole, signal: AbortSignal | undefined): Promise<HostProcess> {
     for (;;) {
       if (this.#closed) throw new Error("process pool is closed");
-      const group = this.#groups[role];
-      const free = group.find((h) => h.alive && !h.retiring && h.active < slotsPerProcess);
-      if (free !== undefined) {
-        free.active++;
-        free.leases++;
-        if (free.leases >= this.#options.recycleAfter) free.retiring = true;
-        return free;
-      }
-      if (group.filter((h) => h.alive && !h.retiring).length < limit) {
-        group.push(this.#spawn(role, { slots: slotsPerProcess, warm: this.#options.warm }));
-        continue;
+      if (this.#assigned[role].size < this.#options.jobs) {
+        const host = this.#takeIdle(role) ?? this.#spawn(role);
+        this.#assigned[role].add(host);
+        this.#prestart(role);
+        return host;
       }
       await this.#wait(role, signal);
     }
   }
 
-  /** Waits until a host process of `role` may have a free slot. */
+  #takeIdle(role: VmRole): HostProcess | undefined {
+    for (let host = this.#idle[role].shift(); host !== undefined; host = this.#idle[role].shift()) {
+      if (host.alive) return host;
+    }
+    return undefined;
+  }
+
+  /**
+   * Starts processes for the next jobs. Only on demand, so that a process
+   * that can't start (e.g. without the confinement it requires) isn't
+   * restarted in a loop.
+   */
+  #prestart(role: VmRole): void {
+    const { jobs, prestart } = this.#options;
+    const idle = this.#idle[role];
+    while (
+      !this.#closed &&
+      idle.length < prestart &&
+      this.#assigned[role].size + idle.length < jobs + prestart
+    ) {
+      const host = this.#spawn(role);
+      // A failed start is reported to the job that gets the process.
+      host.ready.catch(() => undefined);
+      idle.push(host);
+    }
+  }
+
+  /** Waits until a job gives up its host process of `role`. */
   #wait(role: VmRole, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const waiters = this.#waiting[role];
@@ -346,13 +261,14 @@ export class ProcessPool implements VmProvider {
     });
   }
 
-  #release(host: HostProcess): void {
-    host.active--;
-    if (host.retiring && host.active === 0) host.kill();
-    this.#waiting[host.role].shift()?.();
-  }
-
-  #spawn(role: VmRole, capacity: HostCapacity): HostProcess {
+  #spawn(role: VmRole): HostProcess {
+    const prewarm = this.#options.prewarm;
+    const capacity: HostCapacity = {
+      warm: this.#options.warm[role],
+      ...(prewarm === undefined
+        ? {}
+        : { prewarm: { runtime: prewarm.runtime, options: prewarm.options[role] } }),
+    };
     const host = new HostProcess(role, capacity);
     host.ready = this.#start(host).catch((error: unknown) => {
       host.kill();
@@ -362,22 +278,63 @@ export class ProcessPool implements VmProvider {
     return host;
   }
 
-  #remove(host: HostProcess): void {
-    const group = this.#groups[host.role];
-    const index = group.indexOf(host);
-    if (index >= 0) group.splice(index, 1);
-    this.#isolated.delete(host);
-    // Waiters may now spawn a replacement.
-    for (const wake of this.#waiting[host.role].splice(0)) wake();
-  }
-
   async #start(host: HostProcess): Promise<void> {
     const cgroup = await this.#confiner.cgroup(host.role, host.capacity);
+    if (!host.alive) {
+      // Killed while its cgroup was set up, e.g. its job ended.
+      if (cgroup !== null) void this.#confiner.release(cgroup);
+      throw new Error("the host process was stopped before it started");
+    }
     const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
     const user = this.#confiner.users?.[host.role];
     await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
       this.#remove(host);
       if (cgroup !== null) void this.#confiner.release(cgroup);
     });
+  }
+
+  #remove(host: HostProcess): void {
+    const idle = this.#idle[host.role];
+    const index = idle.indexOf(host);
+    if (index >= 0) idle.splice(index, 1);
+    if (this.#assigned[host.role].delete(host)) this.#waiting[host.role].shift()?.();
+  }
+
+  /**
+   * Leases a VM from `host`, which must start and hand it out within the
+   * lease timeout. A host process that doesn't is reported as lost and
+   * killed: the main thread may still answer heartbeats while a VM boot hangs
+   * in its worker threads.
+   */
+  async #leaseFrom(
+    host: HostProcess,
+    runtime: string,
+    options: VmOptions,
+    signal: AbortSignal | undefined,
+  ): Promise<Vm> {
+    const { leaseTimeoutMs } = this.#options;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => {
+      timeout.abort(
+        new HostLostError(`no VM became available within ${String(leaseTimeoutMs)} ms`),
+      );
+    }, leaseTimeoutMs);
+    const bounded =
+      signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
+    try {
+      await abortable(host.ready, bounded);
+      // A VM that arrives after the lease was abandoned is disposed; it can
+      // only take resources from this job's own process.
+      return await host.provider.lease(runtime, options, bounded);
+    } catch (error) {
+      if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
+        const reason = `no VM within ${String(leaseTimeoutMs)} ms`;
+        this.#options.log(`killed a ${host.role} host process: ${reason}`);
+        host.kill(`the host process was killed: ${reason}`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

@@ -5,11 +5,10 @@
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
 import { open, readdir, stat, writeFile } from "node:fs/promises";
-import { availableParallelism } from "node:os";
 import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { maxMessageBytes, runJob } from "@dp-wasm/core";
+import { maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
 import {
   type Confinement,
   jobSpec,
@@ -87,13 +86,17 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  // Each job holds one grader VM and one student VM at a time.
-  const processes = Math.max(1, Math.min(Math.ceil(concurrency / 2), availableParallelism()));
-  const { limits } = assignment.manifest;
+  // Each job gets a student and a grader process of its own; while there are
+  // more submissions than run at once, one more of each starts ahead, with
+  // the next job's first VMs booting.
+  const { limits, runtime } = assignment.manifest;
   const pool = new ProcessPool({
-    studentProcesses: processes,
-    graderProcesses: processes,
-    slotsPerProcess: Math.ceil(concurrency / processes),
+    jobs: concurrency,
+    prestart: files.length > concurrency ? 1 : 0,
+    prewarm: {
+      runtime,
+      options: { student: vmOptions("student", limits), grader: vmOptions("grader", limits) },
+    },
     inheritStderr: values.debug,
     ...(confine === undefined ? {} : { confine }),
     ...(user === undefined ? {} : { user }),

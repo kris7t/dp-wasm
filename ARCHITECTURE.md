@@ -37,28 +37,28 @@ flowchart LR
     S --> R[Test-case router]
     R --> RES[Result aggregation]
   end
-  subgraph gp["Grader host process(es)"]
+  subgraph gp["Grader host process (one per job)"]
     G1[grader VM]
   end
-  subgraph sp["Sandbox host processes (untrusted, --permission, cgroup)"]
-    W1[student VM] --- W2[student VM] --- W3[warm VMs]
+  subgraph sp["Sandbox host process (one per job; untrusted, --permission, cgroup)"]
+    A[artifact] --- W1[student VM] --- W2[warm VM]
   end
   G1 <-- grader protocol --> R
   R <-- call payloads (opaque bytes) --> W1
 ```
 
 - **Coordinator:** runs trusted TypeScript. It owns the job queue, the scheduler, the pools, the resource limits and the result schema. It routes grader requests to student VMs, and it is the only component that decides a test's status.
-- **Host processes (Node):** long-lived child processes, each running several VM _slots_.
-  - **Sandbox hosts** run student VMs. They are untrusted, run under the Node permission model, are confined by a cgroup when one can be delegated, and run as an unprivileged user when the coordinator can switch users.
-  - **Grader hosts** run grader VMs. They are separate from sandbox hosts, so a student who manages to crash a process can't take a grader down with it.
-  - A host is recycled after a crash, after missing heartbeats, or after a configured number of VMs.
+- **Host processes (Node):** child processes that run VMs, one VM at a time (plus one booting ahead). **Each job gets a host process of each kind to itself**, killed when the job ends, so whatever happens in one can only affect that job.
+  - **Sandbox hosts** run a job's student VMs: its compilation, then each test's fresh VM. They keep the compiled artifact, which never leaves the process. They are untrusted, run under the Node permission model, are confined by a cgroup when one can be delegated, and run as an unprivileged user when the coordinator can switch users.
+  - **Grader hosts** run a job's grader VMs. They are separate from sandbox hosts, so a student who manages to crash a process can't take a grader down with it.
+  - The pool starts the next job's processes ahead of time, with its first VMs already booting, and caps how many jobs have processes at once. A process that misses heartbeats is killed.
 - **Runtime adapters:** start a runtime in a worker, and implement compile, load and call. They also provide the in-language support libraries: the student-side stub and the grader library.
 
 In **browser mode** the coordinator, adapters and VMs run inside the page. VMs run in Web Workers instead of host processes, and only the public grader is ever sent to the browser.
 
 ## Grading a submission
 
-1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only. If compilation fails, the job ends with `compile_error` and no grader runs.
+1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only; the artifact stays in the job's sandbox host process, and the coordinator only gets a reference to it. If compilation fails, the job ends with `compile_error` and no grader runs.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
 2. **Start the grader.** Lease a grader VM and evaluate the grader script. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
@@ -72,9 +72,9 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 5. **Finish.** The grader returns, the host aggregates the test records into the result, and the grader VM is discarded.
    - Tests the grader leaves open are recorded with status `error`.
    - During grading, expiry of the overall job wall-clock deadline produces `grader_error`. An open test gets status `error` if it had no prior outcome.
-   - **Losing a host process** (it died, stopped answering, sent an invalid message, or took longer than the lease timeout, 60 s, to start and hand out a VM) is never charged to a submission: it may have been caused by another job sharing the process. The job is abandoned in whatever phase it was and graded again from scratch on isolated host processes, which serve only that job, and `retried` records why. Losing a host again while grading only that submission makes it an `infrastructure_error` for review. Waiting for a free slot is not a lost host: it is bounded only by the job deadline, and running out of job time while waiting is reported like any job timeout during grading, and as an `infrastructure_error` before compilation. A slot stays taken until its VM is gone, also when the lease was abandoned while the VM was still booting (the late VM is disposed when it arrives), so a host never runs more VMs than it has slots; a VM that doesn't go away in time (10 s after disposal, or the lease timeout plus that for an abandoned boot) frees its slot anyway, and its host process is retired.
+   - **Losing a host process** (it died, stopped answering, sent an invalid message, or took longer than the lease timeout, 60 s, to start and hand out a VM) is never charged to the submission directly: it may be the infrastructure. The job is abandoned in whatever phase it was and graded again from scratch on fresh host processes, and `retried` records why. Losing a host again makes it an `infrastructure_error` for review. Waiting for a job's turn is not a lost host: it is bounded only by the job deadline, and running out of job time while waiting is reported like any job timeout during grading, and as an `infrastructure_error` before compilation.
 
-Tests within a job run one after another, because the grader is sequential. Different jobs run in parallel up to the pool's capacity.
+Tests within a job run one after another, because the grader is sequential. Different jobs run in parallel, as many as the pool allows (`dp-grade -j`).
 
 ### Grader protocol (grader VM → host)
 
@@ -104,11 +104,11 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 
 ## Security model
 
-| Zone        | Code                        | Data                         | Isolation                                                                       |
-| ----------- | --------------------------- | ---------------------------- | ------------------------------------------------------------------------------- |
-| Coordinator | trusted                     | metadata and opaque payloads | normal process                                                                  |
-| Grader VM   | trusted (assignment author) | untrusted (student replies)  | Wasm + grader host process                                                      |
-| Student VM  | **untrusted**               | untrusted                    | Wasm + worker thread + sandbox host process (permission model, optional cgroup) |
+| Zone        | Code                        | Data                         | Isolation                                                                                 |
+| ----------- | --------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------- |
+| Coordinator | trusted                     | metadata and opaque payloads | normal process                                                                            |
+| Grader VM   | trusted (assignment author) | untrusted (student replies)  | Wasm + the job's grader host process                                                      |
+| Student VM  | **untrusted**               | untrusted                    | Wasm + worker thread + the job's sandbox host process (permission model, optional cgroup) |
 
 - **Wasm is the primary sandbox.** A VM can only reach its imports. However, those imports are general-purpose runtime glue and were not designed as a capability set. The proof of concept found two hazards:
   - **Popcorn's `run_js`** is always callable from Elixir and makes the host evaluate a JS string. The host must override it, and the process should also run with `--disallow-code-generation-from-strings`.
@@ -132,16 +132,16 @@ The coordinator talks to each host process over a pair of pipes: it writes to th
 
 ### Resource limits
 
-| Resource                                  | Enforcement                                                                                                                                                                                                                                                                |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Student VM time per test                  | Cumulative elapsed time at the runtime boundary, enforced by the adapter with `Worker.terminate()`                                                                                                                                                                         |
-| Wall time per test, load, compile and job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                                                                                                   |
-| Memory per VM                             | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                                                                                                           |
-| Memory per host process                   | cgroup `memory.max` = (2 × slots + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while its slot is already reused, hence two VMs per slot |
-| Processes and threads                     | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                          |
-| CPU                                       | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                                   |
-| Output and payloads                       | Truncated or rejected by the host process before they reach the coordinator (artifacts and replies by `payloadSize`, output by `outputSize`, diagnostics and feedback to fixed counts and lengths)                                                                         |
-| Coordinator memory                        | The CLI reads at most `submission.maxSize` + 1 bytes of a submission. Messages from host processes are length-prefixed; one longer than the most a host process keeping to the limits sends is refused from its header, and that host process is killed                    |
+| Resource                                  | Enforcement                                                                                                                                                                                                                                                                           |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Student VM time per test                  | Cumulative elapsed time at the runtime boundary, enforced by the adapter with `Worker.terminate()`                                                                                                                                                                                    |
+| Wall time per test, load, compile and job | Host deadline, then `Worker.terminate()`, then SIGKILL of the host process as a backstop                                                                                                                                                                                              |
+| Memory per VM                             | Maximum size of the Wasm linear memory, set by the host when the runtime starts (Popcorn `maxMemory`; for swipl, a custom `WebAssembly.Memory` with a `maximum`)                                                                                                                      |
+| Memory per host process                   | cgroup `memory.max` = (2 + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while the next one already runs, hence two VMs next to the warm one         |
+| Processes and threads                     | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                                     |
+| CPU                                       | One running VM per host process; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                              |
+| Output and payloads                       | Truncated or rejected by the host process before they reach the coordinator (replies by `payloadSize`, output by `outputSize`, diagnostics and feedback to fixed counts and lengths). Artifacts never reach the coordinator; their size is checked against `payloadSize` all the same |
+| Coordinator memory                        | The CLI reads at most `submission.maxSize` + 1 bytes of a submission. Messages from host processes are length-prefixed; one longer than the most a host process keeping to the limits sends is refused from its header, and that host process is killed                               |
 
 ### cgroup confinement
 
@@ -171,7 +171,7 @@ The [Dockerfile](Dockerfile) builds a distroless Node image (about 240 MB) in wh
 - **What remains different from a default container:** only the helper's first steps run with `CAP_SYS_ADMIN` and without AppArmor, and the container's own cgroup subtree is writable by its root user (the coordinator). Student code runs as an unprivileged user and can't write it.
 - **Compared to running on the host:** the container adds a separate filesystem (the image plus read-only mounts), separate PID and network namespaces (`--network none` works, since nothing needs the network), seccomp, AppArmor, and container-wide limits. On the host, an escape from the Wasm sandbox and Node's permission model would act as the operator's user, with their files and network.
 
-Popcorn VMs take about 0.3 s to start. Each host keeps a **warm pool** of started, empty VMs, so leasing one costs only loading the artifact.
+Popcorn VMs take about 0.3 s to start. A job's sandbox host boots the next test's VM while a test runs, and the pool starts the next job's processes ahead, each booting its first VM, so leasing one usually costs only loading the artifact.
 
 ## Browser mode
 
@@ -242,7 +242,7 @@ interface JobResult {
   submission: string;
   status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
   error?: string; // for grader_error and infrastructure_error
-  retried?: string; // why the job was graded again in isolation (a host process was lost)
+  retried?: string; // why the job was graded again (a host process was lost)
   compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
   log?: string; // grader VM output, for assignment authors
   tests: {
@@ -284,7 +284,7 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 | `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                    |
 | `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                        |
 
-- **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` spreads leases over sandbox host processes, each serving a `LocalVmProvider`.
+- **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` gives each job (`forJob()`) host processes of its own, each serving a `LocalVmProvider`. A provider's VMs load artifacts compiled by its own VMs; a remote provider keeps them on the serving side.
 - **Remote replies are validated** with zod on the trusted side, because host processes belong to the untrusted zone.
 
 - **Development runs straight from source.** Packages export a `source` condition that points at `src/*.ts`, and Node runs it with type stripping (`node --conditions=source`).
@@ -465,6 +465,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
-- Compiling grader scripts once per assignment instead of evaluating them for every job.
-- Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again in isolation (see `retried`), but the cause is unknown.
+- Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again (see `retried`), but the cause is unknown.
+- Telling an OOM kill of a job's sandbox host process (the submission's doing, now that the process is its own) apart from other host loss, to report it as exceeding the memory limit instead of retrying.
+- Compiling grader scripts and their included files once per assignment, and loading the result into each job's grader VM, instead of evaluating them for every job.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI. The server needs the network, but its host processes must not get it: run them in a network namespace without interfaces, e.g. in a separate grading container with `--network none` that the server talks to over a socket or a queue, with Node's network permission as the second layer.

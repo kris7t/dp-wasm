@@ -14,7 +14,7 @@ const MESSAGE_OVERHEAD = 64 * 1024;
 
 /**
  * The largest message a host process sends when it keeps to `limits` (in
- * JSON, with bytes as base64): one payload or artifact, a VM's output, the
+ * JSON, with bytes as base64): one payload, a VM's output, the
  * kept diagnostics, and one text such as feedback. A coordinator can refuse
  * anything larger before reading it.
  */

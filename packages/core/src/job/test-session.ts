@@ -18,9 +18,10 @@ import {
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { HostLostError, type Vm, type VmExit } from "../vm.ts";
+import { type Artifact, HostLostError, type Vm, type VmExit } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
+import { vmOptions } from "./vm-options.ts";
 import { describeFailure, stopVm, studentOutput } from "./vm-results.ts";
 
 export const HOST_LOST: unique symbol = Symbol("host lost");
@@ -48,7 +49,7 @@ interface TestSessionOptions {
   leases: Leases;
   spec: JobSpec;
   grader: string;
-  artifact: Uint8Array;
+  artifact: Artifact;
   jobDeadline: Deadline;
   /** Results are appended here. */
   tests: TestResult[];
@@ -62,7 +63,7 @@ export class TestSession implements GraderHost {
   readonly #leases: Leases;
   readonly #spec: JobSpec;
   readonly #grader: string;
-  readonly #artifact: Uint8Array;
+  readonly #artifact: Artifact;
   readonly #jobDeadline: Deadline;
   readonly #tests: TestResult[];
   #open: OpenTest | null = null;
@@ -123,12 +124,7 @@ export class TestSession implements GraderHost {
 
     let vm: Vm;
     try {
-      vm = await this.#leases.lease({
-        role: "student",
-        memoryBytes: limits.memoryBytes,
-        outputBytes: limits.outputBytes,
-        payloadBytes: limits.payloadBytes,
-      });
+      vm = await this.#leases.lease(vmOptions("student", limits));
     } catch (error) {
       if (error instanceof JobExpiredError || this.#jobDeadline.remaining() === 0) {
         return { ok: false, error: "grading timed out" };

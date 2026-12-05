@@ -4,12 +4,13 @@
  */
 import type { TestResult } from "@dp-wasm/protocol";
 
-import { MAX_LOG, MAX_TEXT } from "../bounds.ts";
+import { MAX_TEXT } from "../bounds.ts";
 import { type Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { HostLostError, type Vm } from "../vm.ts";
+import { type Artifact, HostLostError, type Vm } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
 import type { GraderSource, JobSpec } from "./spec.ts";
 import { HOST_LOST, TestSession } from "./test-session.ts";
+import { vmOptions } from "./vm-options.ts";
 import { describeFailure, stopVm } from "./vm-results.ts";
 
 export type GradeOutcome = { kind: "ok" } | { kind: "error" | "infrastructure"; error: string };
@@ -18,7 +19,7 @@ export async function grade(
   leases: Leases,
   spec: JobSpec,
   grader: GraderSource,
-  compiled: { artifact: Uint8Array },
+  compiled: { artifact: Artifact },
   jobDeadline: Deadline,
   tests: TestResult[],
   log: string[],
@@ -27,12 +28,7 @@ export async function grade(
 
   let vm: Vm;
   try {
-    vm = await leases.lease({
-      role: "grader",
-      memoryBytes: spec.limits.graderMemoryBytes,
-      outputBytes: MAX_LOG,
-      payloadBytes: spec.limits.payloadBytes,
-    });
+    vm = await leases.lease(vmOptions("grader", spec.limits));
   } catch (error) {
     if (error instanceof JobExpiredError) return { kind: "error", error: "grading timed out" };
     throw error;

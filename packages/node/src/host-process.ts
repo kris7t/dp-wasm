@@ -14,7 +14,20 @@ import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 import { sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 import { installWebWorkerGlobals } from "./web-worker.ts";
 
-const HostConfig = z.strictObject({ warm: z.int().nonnegative() });
+const HostConfig = z.strictObject({
+  warm: z.int().nonnegative(),
+  prewarm: z
+    .strictObject({
+      runtime: z.string(),
+      options: z.strictObject({
+        role: z.enum(["student", "grader"]),
+        memoryBytes: z.int().positive(),
+        outputBytes: z.int().positive(),
+        payloadBytes: z.int().positive(),
+      }),
+    })
+    .optional(),
+});
 export type HostConfig = z.infer<typeof HostConfig>;
 
 // Refuse to serve VMs on a runtime, or with flags, that would let them reach
@@ -43,6 +56,10 @@ const provider = new LocalVmProvider({
     console.error("[host] warm VM failed to boot:", error);
   },
 });
+// Boot the job's first VM while the job is still waiting for this process.
+if (config.prewarm !== undefined) {
+  provider.prewarm(config.prewarm.runtime, config.prewarm.options);
+}
 const peer = new RpcPeer(streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD })));
 serveVmProvider(peer, provider);
 peer.onClose(() => {

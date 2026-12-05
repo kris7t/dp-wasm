@@ -21,8 +21,13 @@ export const CompileParams = VmParams.extend({
   fileName: z.string(),
   timeoutMs: z.int(),
 });
+/** A compiled submission, kept by the serving side. */
+export const ArtifactRef = z.strictObject({
+  artifactId: z.int().nonnegative(),
+  byteLength: z.int().nonnegative(),
+});
 export const LoadParams = VmParams.extend({
-  artifact: Bytes,
+  artifactId: z.int().nonnegative(),
   timeoutMs: z.int(),
   executionBudgetMs: z.int().positive(),
 });
@@ -55,7 +60,7 @@ export const outcome = <T extends z.ZodType>(value: T) =>
 export const Diagnostics = z.array(z.string());
 export const CompileOutcomeSchema = outcome(
   z.union([
-    z.strictObject({ ok: z.literal(true), artifact: Bytes, diagnostics: Diagnostics }),
+    z.strictObject({ ok: z.literal(true), artifact: ArtifactRef, diagnostics: Diagnostics }),
     z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
   ]),
 );
