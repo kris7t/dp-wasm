@@ -35,7 +35,13 @@ export class LocalVmProvider implements VmProvider {
     const adapter = this.#adapters.get(runtime);
     if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);
 
-    const key = JSON.stringify([runtime, options.role, options.memoryBytes, options.outputBytes]);
+    const key = JSON.stringify([
+      runtime,
+      options.role,
+      options.memoryBytes,
+      options.outputBytes,
+      options.payloadBytes,
+    ]);
     const pool = this.#warm.get(key) ?? [];
     this.#warm.set(key, pool);
 

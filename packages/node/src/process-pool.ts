@@ -1,9 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
 import {
+  type Channel,
+  maxMessageBytes,
   RemoteVmProvider,
   RpcClosedError,
   RpcPeer,
@@ -12,8 +15,9 @@ import {
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
+import { DEFAULT_LIMITS } from "@dp-wasm/protocol";
 
-import { childProcessChannel } from "./ipc-channel.ts";
+import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 
 export interface ProcessPoolOptions {
   /** Host processes for student VMs (untrusted code). Default 1. */
@@ -52,6 +56,12 @@ export interface ProcessPoolOptions {
    * Defaults to the `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
    */
   user?: SandboxUser;
+  /**
+   * Largest message accepted from a host process; a host process sending a
+   * larger one is killed before the message is read. Defaults to what a host
+   * process keeping to the default limits may send (see `maxMessageBytes`).
+   */
+  maxMessageBytes?: number;
   /** Receives notable events, such as a host process being OOM-killed. */
   log?: (message: string) => void;
 }
@@ -143,6 +153,7 @@ export class ProcessPool implements VmProvider {
       confine: options.confine ?? fromEnvironment("DP_WASM_CONFINE", parseConfineMode) ?? "auto",
       vmMemoryBytes: options.vmMemoryBytes ?? { student: 256 * MiB, grader: 512 * MiB },
       vmOverheadBytes: options.vmOverheadBytes ?? 320 * MiB,
+      maxMessageBytes: options.maxMessageBytes ?? maxMessageBytes(DEFAULT_LIMITS),
       log: options.log ?? (() => undefined),
     };
     this.#users = resolveUsers(
@@ -261,12 +272,25 @@ export class ProcessPool implements VmProvider {
       JSON.stringify({ warm: this.#options.warm }),
     ];
     const child = spawn(process.execPath, args, {
-      stdio: ["ignore", "ignore", this.#options.inheritStderr ? "inherit" : "ignore", "ipc"],
-      serialization: "advanced",
+      // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
+      stdio: ["pipe", "ignore", this.#options.inheritStderr ? "inherit" : "ignore", "pipe"],
       env: {},
       ...(this.#users?.[host.role] ?? {}),
     });
-    host.attach(child);
+    const input = child.stdio[CHANNEL_FD];
+    if (!(input instanceof Readable) || child.stdin === null) {
+      throw new Error("no channel to the host process");
+    }
+    host.attach(
+      child,
+      streamChannel(input, child.stdin, {
+        maxMessageBytes: this.#options.maxMessageBytes,
+        onInvalid: (reason) => {
+          this.#options.log(`killed a ${host.role} host process: ${reason}`);
+          host.kill();
+        },
+      }),
+    );
     child.once("exit", () => {
       this.#remove(host);
       if (cgroup !== null) void this.#cleanUp(cgroup);
@@ -351,6 +375,7 @@ class HostProcess {
   ready: Promise<void> = Promise.resolve();
   #provider: RemoteVmProvider | undefined;
   #child: ChildProcess | undefined;
+  #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
   active = 0;
   leases = 0;
@@ -366,15 +391,17 @@ class HostProcess {
     return this.#provider;
   }
 
-  attach(child: ChildProcess): void {
+  attach(child: ChildProcess, channel: Channel): void {
     this.#child = child;
+    this.#channel = channel;
     // Failed signals are reported as errors; without a listener they would throw.
     child.on("error", () => undefined);
-    const peer = new RpcPeer(childProcessChannel(child));
+    const peer = new RpcPeer(channel);
     this.#provider = new RemoteVmProvider(peer);
     child.once("exit", () => {
       this.alive = false;
       clearInterval(this.#heartbeat);
+      channel.close();
     });
     // The main thread of a host process never runs VM code, so it should
     // always answer; if it doesn't, the process is killed.
@@ -395,7 +422,7 @@ class HostProcess {
   }
 
   /**
-   * Stops the process: SIGKILL, and closing the IPC channel, on which a
+   * Stops the process: SIGKILL, and closing the channel, on which a
    * host process exits by itself. The latter matters for a coordinator that
    * may not signal processes of other users (no `CAP_KILL`, e.g. in a
    * container with all capabilities dropped); a hung host process can only
@@ -403,10 +430,8 @@ class HostProcess {
    */
   kill(): void {
     this.alive = false;
-    const child = this.#child;
-    if (child === undefined) return;
-    child.kill("SIGKILL");
-    if (child.connected) child.disconnect();
+    this.#child?.kill("SIGKILL");
+    this.#channel?.close();
   }
 }
 

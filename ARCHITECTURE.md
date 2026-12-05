@@ -121,6 +121,14 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
   - The grader library decodes defensively.
 - **New runtimes must be audited for host-reaching imports and filesystem setup.** For swipl-wasm, verify that it uses an in-memory filesystem (not `NODEFS` or `NODERAWFS`) and that `shell/1` and `process_create/3` have no effect.
 
+### Coordinator–host channel
+
+The coordinator talks to each host process over a pair of pipes: it writes to the host's stdin and reads from file descriptor 3. Each message is a 4-byte big-endian length and that many bytes of UTF-8 JSON, with byte arrays as base64.
+
+- **Why not Node's built-in IPC:** Node buffers and deserializes each IPC message in its internals before handing it over, with no size limit, so a compromised host process could make the coordinator allocate without bound. With `serialization: "advanced"`, V8 deserialization of untrusted bytes adds amplification, e.g. a few bytes describing a sparse array with billions of elements.
+- **Why two pipes:** stdout is avoided because stray runtime logging there would corrupt the stream. A single socket on fd 3 is avoided because host processes may not use `node:net` under the permission model of Node 25 and later; `fs` streams on a descriptor are allowed.
+- **Portability:** extra stdio pipes are supported by Node on all platforms (on Windows, the same way it passes its own IPC channel), but only Linux is tested.
+
 ### Resource limits
 
 | Resource                                  | Enforcement                                                                                                                                                                                                                                                                |
@@ -131,7 +139,8 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 | Memory per host process                   | cgroup `memory.max` = (2 × slots + warm VMs) × (Wasm maximum + overhead of 320 MiB) + 128 MiB, no swap, `memory.oom.group` (when confined; see below). A disposed VM frees its memory only after its threads end, while its slot is already reused, hence two VMs per slot |
 | Processes and threads                     | cgroup `pids.max` (when confined)                                                                                                                                                                                                                                          |
 | CPU                                       | One VM per slot; BEAM runs with one scheduler (about one core). When confined, `cpu.weight` (coordinator 400, graders 200, students 100) but deliberately no `cpu.max` quota (see below)                                                                                   |
-| Output and payloads                       | Truncated or rejected by the host                                                                                                                                                                                                                                          |
+| Output and payloads                       | Truncated or rejected by the host process before they reach the coordinator (artifacts and replies by `payloadSize`, output by `outputSize`, diagnostics and feedback to fixed counts and lengths)                                                                         |
+| Coordinator memory                        | The CLI reads at most `submission.maxSize` + 1 bytes of a submission. Messages from host processes are length-prefixed; one longer than the most a host process keeping to the limits sends is refused from its header, and that host process is killed                    |
 
 ### cgroup confinement
 
@@ -157,7 +166,7 @@ The [Dockerfile](Dockerfile) builds a distroless Node image (about 240 MB) in wh
 
   The coordinator and the host processes therefore run under Docker's usual AppArmor confinement (verified: `docker-default (enforce)`), the coordinator with only the three capabilities above (`CapEff` and `CapBnd` 0xe0), host processes as unprivileged users (65534 for students, 65533 for graders) with no capabilities at all. Removing capabilities from the bounding set needs `CAP_SETPCAP`, which is part of the default set; when dropping all capabilities, add back `SYS_ADMIN` and `SETPCAP` for cgroups, and `SETUID`, `SETGID` and `KILL` for the coordinator.
 
-- **What `docker run` needs:** `--cap-add SYS_ADMIN` for the remount, and `--security-opt apparmor=unconfined` on hosts with AppArmor, whose `docker-default` profile denies mounts. The default seccomp profile is fine. Without them, the helper explains what is missing and grading fails; `-e DP_WASM_CONFINE=auto` runs without cgroups instead, keeping the other layers and the OOM preference. That mode needs no privileges: with `--cap-drop ALL`, add back only `SETUID` and `SETGID` (to run host processes as unprivileged users) and `KILL` (to stop a hung one; otherwise host processes are stopped by closing their IPC channel, on which they exit).
+- **What `docker run` needs:** `--cap-add SYS_ADMIN` for the remount, and `--security-opt apparmor=unconfined` on hosts with AppArmor, whose `docker-default` profile denies mounts. The default seccomp profile is fine. Without them, the helper explains what is missing and grading fails; `-e DP_WASM_CONFINE=auto` runs without cgroups instead, keeping the other layers and the OOM preference. That mode needs no privileges: with `--cap-drop ALL`, add back only `SETUID` and `SETGID` (to run host processes as unprivileged users) and `KILL` (to stop a hung one; otherwise host processes are stopped by closing their channel to the coordinator, on which they exit).
 - **What remains different from a default container:** only the helper's first steps run with `CAP_SYS_ADMIN` and without AppArmor, and the container's own cgroup subtree is writable by its root user (the coordinator). Student code runs as an unprivileged user and can't write it.
 - **Compared to running on the host:** the container adds a separate filesystem (the image plus read-only mounts), separate PID and network namespaces (`--network none` works, since nothing needs the network), seccomp, AppArmor, and container-wide limits. On the host, an escape from the Wasm sandbox and Node's permission model would act as the operator's user, with their files and network.
 
@@ -273,7 +282,7 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 | `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                    |
 | `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                        |
 
-- **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (Node IPC now; a `MessagePort` to a worker in the browser later); `ProcessPool` spreads leases over sandbox host processes, each serving a `LocalVmProvider`.
+- **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` spreads leases over sandbox host processes, each serving a `LocalVmProvider`.
 - **Remote replies are validated** with zod on the trusted side, because host processes belong to the untrusted zone.
 
 - **Development runs straight from source.** Packages export a `source` condition that points at `src/*.ts`, and Node runs it with type stripping (`node --conditions=source`).

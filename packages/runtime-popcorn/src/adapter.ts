@@ -4,6 +4,8 @@ import {
   EXPIRED,
   fitOutput,
   type GraderCode,
+  MAX_DIAGNOSTICS,
+  MAX_TEXT,
   type GraderRun,
   type Outcome,
   type RuntimeAdapter,
@@ -12,11 +14,12 @@ import {
   type VmExit,
   type VmOptions,
   type VmOutputChunk,
+  truncate,
 } from "@dp-wasm/core";
 import type { GraderHost } from "@dp-wasm/protocol";
 import * as z from "zod";
 
-import { fromBase64, toBase64 } from "./base64.ts";
+import { base64Fits, fromBase64, toBase64 } from "./base64.ts";
 import { handleGraderEvent } from "./grader-bridge.ts";
 import {
   loadPopcorn,
@@ -91,12 +94,14 @@ class PopcornVm implements Vm {
   readonly #popcorn: PopcornInstance;
   readonly #output: VmOutputChunk[] = [];
   #outputRemaining: number;
+  readonly #payloadBytes: number;
   #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
   #resolveExited!: (exit: VmExit) => void;
 
   constructor(Popcorn: PopcornClass, options: VmOptions) {
     this.#outputRemaining = options.outputBytes;
+    this.#payloadBytes = options.payloadBytes;
     this.exited = new Promise((resolve) => {
       this.#resolveExited = resolve;
     });
@@ -137,11 +142,19 @@ class PopcornVm implements Vm {
   ): Promise<Outcome<CompileOutcome>> {
     const reply = await this.#call(CompileReply, ["compile", source, fileName], timeoutMs);
     if (!reply.ok) return reply;
-    if (!reply.value.ok)
-      return { ok: true, value: { ok: false, diagnostics: reply.value.diagnostics } };
+    // Bounded here, so that the message to the coordinator is.
+    const diagnostics = reply.value.diagnostics
+      .slice(0, MAX_DIAGNOSTICS)
+      .map((d) => truncate(d, MAX_TEXT));
+    if (!reply.value.ok) return { ok: true, value: { ok: false, diagnostics } };
+    if (!base64Fits(reply.value.artifact, this.#payloadBytes)) {
+      const limit = String(this.#payloadBytes);
+      const tooLarge = `The compiled submission exceeds ${limit} bytes.`;
+      return { ok: true, value: { ok: false, diagnostics: [tooLarge] } };
+    }
     const artifact = fromBase64(reply.value.artifact);
     if (artifact === null) return protocolError("invalid base64");
-    return { ok: true, value: { ok: true, artifact, diagnostics: reply.value.diagnostics } };
+    return { ok: true, value: { ok: true, artifact, diagnostics } };
   }
 
   async load(
@@ -181,6 +194,9 @@ class PopcornVm implements Vm {
 
     const reply = this.#parseReply(CallReply, "call", result);
     if (!reply.ok) return reply;
+    if (!base64Fits(reply.value.payload, this.#payloadBytes)) {
+      return protocolError(`the reply exceeds ${String(this.#payloadBytes)} bytes`);
+    }
     const bytes = fromBase64(reply.value.payload);
     if (bytes === null) return protocolError("invalid base64");
     return { ok: true, value: bytes };
@@ -193,7 +209,7 @@ class PopcornVm implements Vm {
   ): Promise<Outcome<GraderRun>> {
     // Only grader VMs listen to events: requests from student VMs go nowhere.
     const unsubscribe = this.#popcorn.onEvent((event) => {
-      void handleGraderEvent(host, event).then(async (response) => {
+      void handleGraderEvent(host, event, this.#payloadBytes).then(async (response) => {
         if (response !== null && this.#exit === undefined) {
           await this.#popcorn.trySend(response.target, response.reply);
         }

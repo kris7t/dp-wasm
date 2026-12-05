@@ -8,6 +8,11 @@ export interface VmOptions {
   memoryBytes: number;
   /** Combined stdout and stderr the VM may write before it is killed. */
   outputBytes: number;
+  /**
+   * Largest artifact or reply the VM may pass on. The host process refuses
+   * larger ones itself, so its messages to the coordinator stay bounded.
+   */
+  payloadBytes: number;
 }
 
 /** Why a VM stopped. `disposed` is the normal end of a VM's life. */

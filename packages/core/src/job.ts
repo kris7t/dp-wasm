@@ -15,6 +15,7 @@ import {
   type TestStatus,
 } from "@dp-wasm/protocol";
 
+import { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT } from "./bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "./deadline.ts";
 import { fitOutput } from "./output.ts";
 import type { GraderCode, Vm, VmExit, VmFailure, VmOutputChunk, VmProvider } from "./vm.ts";
@@ -37,9 +38,6 @@ export interface JobSpec {
   graders: GraderSource[];
 }
 
-const MAX_DIAGNOSTICS = 50;
-const MAX_TEXT = 10_000;
-const MAX_LOG = 64 * 1024;
 const EXIT_WAIT_MS = 1_000;
 
 /** Grades one submission. Never throws; failures are reported in the result. */
@@ -68,13 +66,11 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
   };
 
   try {
-    const size = new TextEncoder().encode(spec.source).byteLength;
-    if (size > spec.maxBytes) {
+    // The caller may have read only the first `maxBytes + 1` bytes.
+    if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
       return finish("compile_error", {
         ok: false,
-        diagnostics: [
-          `Submission is ${String(size)} bytes; the limit is ${String(spec.maxBytes)}.`,
-        ],
+        diagnostics: [`The submission exceeds the limit of ${String(spec.maxBytes)} bytes.`],
       });
     }
 
@@ -113,6 +109,7 @@ async function compile(
     role: "student",
     memoryBytes: limits.memoryBytes,
     outputBytes: limits.outputBytes,
+    payloadBytes: limits.payloadBytes,
   });
   const deadline = new Deadline(Math.min(limits.compileTimeoutMs, jobDeadline.remaining()));
   let outcome;
@@ -198,6 +195,7 @@ async function grade(
     role: "grader",
     memoryBytes: spec.limits.graderMemoryBytes,
     outputBytes: MAX_LOG,
+    payloadBytes: spec.limits.payloadBytes,
   });
   const session = new TestSession({
     provider,
@@ -330,6 +328,7 @@ class TestSession implements GraderHost {
         role: "student",
         memoryBytes: limits.memoryBytes,
         outputBytes: limits.outputBytes,
+        payloadBytes: limits.payloadBytes,
       });
     } catch (error) {
       if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
@@ -414,7 +413,7 @@ class TestSession implements GraderHost {
             test,
             "error",
             { outcome: "protocol_error" },
-            "The VM sent an invalid reply.",
+            `The VM sent an invalid reply${failure.detail === undefined ? "" : `: ${failure.detail}`}.`,
           );
         case "crashed":
           return this.#fail(

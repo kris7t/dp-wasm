@@ -3,6 +3,7 @@
  * protocol. Events arrive through Popcorn's `onEvent` as plain objects with
  * snake_case keys; replies go back to the requesting process with `trySend`.
  */
+import { MAX_TEXT, truncate } from "@dp-wasm/core";
 import {
   type BeginTestReply,
   type CallReply,
@@ -13,7 +14,7 @@ import {
 } from "@dp-wasm/protocol";
 import * as z from "zod";
 
-import { fromBase64, toBase64 } from "./base64.ts";
+import { base64Fits, fromBase64, toBase64 } from "./base64.ts";
 
 const Envelope = z.object({
   id: z.number(),
@@ -57,6 +58,7 @@ type Reply = Record<string, unknown>;
 export async function handleGraderEvent(
   host: GraderHost,
   event: unknown,
+  payloadBytes: number,
 ): Promise<{ target: object; reply: Reply } | null> {
   const envelope = Envelope.safeParse(event);
   if (!envelope.success) return null;
@@ -70,6 +72,9 @@ export async function handleGraderEvent(
     };
   }
 
+  if (parsed.data.type === "call" && !base64Fits(parsed.data.payload, payloadBytes)) {
+    return { target, reply: { id, outcome: "invalid", error: "payload too large" } };
+  }
   const request = toRequest(parsed.data);
   if (request === null)
     return { target, reply: { id, outcome: "invalid", error: "invalid payload" } };
@@ -102,7 +107,8 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
         type: "endTest",
         testId: event.test_id,
         score: event.score,
-        ...(event.feedback === undefined ? {} : { feedback: event.feedback }),
+        // Bounded here, so that the message to the coordinator is.
+        ...(event.feedback === undefined ? {} : { feedback: truncate(event.feedback, MAX_TEXT) }),
       };
   }
 }

@@ -192,6 +192,66 @@ void describe(
       assert.match(fib.feedback ?? "", /Solution\.fib\/1 is undefined or private/);
     });
 
+    void it("bounds diagnostics, artifacts and replies in the host process", async () => {
+      const unused = Array.from({ length: 120 }, (_, i) => `def f${String(i)}(x), do: 1`);
+      const spec = jobSpec(
+        assignment,
+        "large",
+        `
+        defmodule Solution do
+          ${unused.join("\n")}
+          def big, do: String.duplicate("a", 100_000)
+        end
+        `,
+      );
+      const grader = {
+        name: "large",
+        fileName: "large.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "big" do
+          t -> {:error, :protocol_error} = Sandbox.call(t, Solution, :big, [])
+        end
+        `,
+      };
+      const limited = (payloadBytes: number) =>
+        runJob(pool, { ...spec, limits: { ...spec.limits, payloadBytes }, graders: [grader] });
+
+      const result = await limited(64_000);
+      assert.equal(result.status, "graded");
+      assert.equal(result.compile.diagnostics.length, 50);
+      assert.match(result.compile.diagnostics[0] ?? "", /variable "x" is unused/);
+      const [big] = result.tests;
+      assert.equal(big?.status, "error");
+      assert.equal(big.detail, "The VM sent an invalid reply: the reply exceeds 64000 bytes.");
+
+      const tiny = await limited(1_000);
+      assert.equal(tiny.status, "compile_error");
+      assert.deepEqual(tiny.compile.diagnostics, ["The compiled submission exceeds 1000 bytes."]);
+    });
+
+    void it("kills a host process that sends an oversized message, unread", async () => {
+      const log: string[] = [];
+      const small = new ProcessPool({
+        warm: 0,
+        maxMessageBytes: 1_000,
+        log: (message) => log.push(message),
+      });
+      try {
+        const source = await readFile(join(example, "submissions", "good.exs"), "utf8");
+        const result = await runJob(small, jobSpec(assignment, "good", source));
+        assert.notEqual(result.status, "graded");
+      } finally {
+        await small.close();
+      }
+      assert.match(
+        log.join("\n"),
+        /killed a student host process: message of \d+ bytes exceeds the limit of 1000 bytes/,
+      );
+    });
+
     void it("transfers only data structures the grader accepts", async () => {
       const spec = jobSpec(
         assignment,

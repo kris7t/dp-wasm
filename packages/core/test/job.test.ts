@@ -308,7 +308,7 @@ void describe("runJob", () => {
 void describe("LocalVmProvider", () => {
   void it("keeps warm VMs booted ahead of leases", async () => {
     const { runtime, provider } = setup({}, 2);
-    const options = { role: "student", memoryBytes: 1, outputBytes: 1 } as const;
+    const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
     const vm = await provider.lease("fake", options);
     assert.equal(runtime.boots, 3); // the leased VM + 2 warm
     vm.dispose();
@@ -357,7 +357,12 @@ void describe("RemoteVmProvider", () => {
     serveVmProvider(serverPeer, local);
     const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
 
-    const vm = await remote.lease("fake", { role: "student", memoryBytes: 1, outputBytes: 1 });
+    const vm = await remote.lease("fake", {
+      role: "student",
+      memoryBytes: 1,
+      outputBytes: 1,
+      payloadBytes: 1,
+    });
     await remote.close();
     const exit = await vm.exited;
     assert.equal(exit.reason, "crashed");

@@ -4,12 +4,12 @@
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { open, readdir, stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { runJob } from "@dp-wasm/core";
+import { maxMessageBytes, runJob } from "@dp-wasm/core";
 import {
   type Confinement,
   jobSpec,
@@ -98,6 +98,7 @@ async function main(): Promise<number> {
     ...(confine === undefined ? {} : { confine }),
     ...(user === undefined ? {} : { user }),
     vmMemoryBytes: { student: limits.memoryBytes, grader: limits.graderMemoryBytes },
+    maxMessageBytes: maxMessageBytes(limits),
     log: (message) => process.stderr.write(`dp-grade: ${message}\n`),
   });
   const confinement = await pool.confinement().catch(async (error: unknown) => {
@@ -111,7 +112,7 @@ async function main(): Promise<number> {
   const worker = async () => {
     for (let i = next++; i < files.length; i = next++) {
       const file = files[i] ?? "";
-      const source = await readFile(file, "utf8");
+      const source = await readSubmission(file, assignment.manifest.submission.maxBytes);
       const result = await runJob(pool, jobSpec(assignment, basename(file), source));
       results[i] = result;
       process.stderr.write(`${summary(result)}\n`);
@@ -139,6 +140,26 @@ function describe(confinement: Confinement): string {
   const user =
     users === null ? "" : `, students as ${id(users.student)}, graders as ${id(users.grader)}`;
   return `sandbox: ${cgroup}${user}`;
+}
+
+/**
+ * Reads at most one byte more than `maxBytes`: enough for the job to reject
+ * an oversized submission without the whole file ever being read.
+ */
+async function readSubmission(file: string, maxBytes: number): Promise<string> {
+  const handle = await open(file, "r");
+  try {
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    while (length < buffer.byteLength) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.byteLength - length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buffer.toString("utf8", 0, length);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Files given directly, plus files with the submission's extension in given directories. */

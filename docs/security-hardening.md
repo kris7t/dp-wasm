@@ -62,30 +62,36 @@ by the coordinator on every reply) a poor bound on decoded size.
   atom, a forged `Sandbox.Handle` struct) and for transferring allowed,
   unsupported and unknown structs.
 
-## 3. Enforce size limits before the coordinator allocates [2]
+## 3. Enforce size limits before the coordinator allocates [2] — done
 
-The coordinator, which serves every job in the batch, currently allocates whole
+The coordinator, which serves every job in the batch, allocated whole
 submissions, artifacts, replies and diagnostics before checking their sizes.
 Worker cgroups do not cover those allocations.
 
-- **CLI intake:** `stat`, then read at most the submission limit plus 1 byte.
-  Reject larger files without reading them.
-- **IPC transport:** replace Node's built-in IPC (`process.send`, advanced
-  serialization) with length-prefixed frames on a dedicated pipe (fd 3).
-  - The coordinator reads the 4-byte length first. Above the maximum frame
-    size (derived from the limits: payload, output and diagnostics, plus
-    overhead), it kills the host without buffering the frame.
-  - Frames are JSON with base64 for `Bytes`, not `v8.deserialize`, which has
-    amplification cases such as sparse arrays with huge lengths that zod would
-    then iterate.
-  - The `Channel` interface stays the same, so `RpcPeer` and browser mode are
-    untouched.
-- **Host side, for robustness only:** the adapter checks base64 lengths
-  against `payloadBytes` before decoding; `server.ex` caps the number and
-  length of diagnostics. The coordinator's frame limit remains the security
-  boundary, because a compromised host may ignore these.
-- **Tests:** unit tests of the frame reader (oversized header, split frames,
-  garbage); an integration test with huge diagnostics or output.
+- **CLI intake:** reads at most the submission limit plus 1 byte; `runJob`
+  rejects anything longer ("exceeds the limit of N bytes").
+- **Transport:** Node's built-in IPC buffers and deserializes each message
+  in its internals, with no size limit, so it can't be hardened from outside.
+  It is replaced by length-prefixed JSON frames (`packages/node/src/frames.ts`,
+  bytes as base64): the coordinator writes to the host's stdin and reads from
+  fd 3. A frame whose header announces more than `maxMessageBytes` (derived
+  from the limits by `maxMessageBytes()` in core) closes the channel unread,
+  and the pool kills the host and logs why. Invalid JSON does the same.
+  - Not stdout, where stray runtime logging would corrupt the stream; not a
+    `node:net` socket, which host processes may not open under the permission
+    model of Node 25+. Extra stdio pipes should work on Windows too, but only
+    Linux is tested.
+  - The `Channel` interface is unchanged; it now promises JSON values with
+    `Uint8Array`s, where `undefined` properties may go missing.
+- **Host side:** `VmOptions.payloadBytes` lets the adapter check base64
+  lengths before decoding: an oversized artifact is a compile error, an
+  oversized reply a `protocol_error` with that detail. The adapter caps
+  diagnostics (count and length), and the grader bridge refuses oversized call
+  payloads and truncates feedback, so an honest host's messages always fit.
+- **Tests:** unit tests of the frame reader and stream channel (split and
+  joined frames, oversized header, invalid JSON); integration tests for capped
+  diagnostics, oversized artifacts and replies, and a host process killed for
+  an oversized message.
 
 ## 4. Host loss and VM acquisition [4]
 
@@ -95,7 +101,14 @@ zero-scored test. Initial leases are also awaited outside the job deadline.
 
 - **Distinct outcome:** add `VmExit.reason: "host_lost"`, separate from
   `crashed`. Set it in `remote.ts` when the peer closes, and when a host is
-  killed for an oversized frame (step 3).
+  killed for an oversized or invalid message (step 3).
+- **Misclassified host kills from step 3:** a host killed for an oversized
+  message currently surfaces as `crashed` ("the host process exited"), so in
+  the compile phase the submission gets a `compile_error`. It must become
+  `host_lost` like any other host loss, keeping the reason the pool logs as
+  the detail. Tighten the integration test "kills a host process that sends
+  an oversized message, unread", which only asserts that the job wasn't
+  graded.
 - **Abort and retry:** in `runJob`, a `host_lost` on a student or grader VM in
   any phase aborts the job with a retryable failure. It is never mapped to a
   compile error or a test score.
@@ -115,16 +128,26 @@ zero-scored test. Initial leases are also awaited outside the job deadline.
   and during grading; a lease stalls; a job sharing the dead host is retried
   and scores normally.
 
-## 5. Deployment guidance (docs only) [3]
+## 5. Node 26 and deployment guidance [3]
 
-- **README Docker example:** add `--network none`, `--memory`,
-  `--pids-limit` and `--cpus` to the primary example. State that real
-  submissions need `--confine cgroup --sandbox-user required` (the image's
-  defaults); `auto` is for development.
+- **Bump to Node 26:** under `--permission`, Node 25+ also denies network
+  access (`node:net` and friends) unless `--allow-net` is given, so host
+  processes get a network sandbox on the Node side too. (Observed on Node
+  26.13.1: opening a socket in a host process fails with `ERR_ACCESS_DENIED`,
+  permission `Net`.) Update `engines`, the Dockerfile's build and runtime
+  images (check that a distroless `nodejs26` image is published), CI, and the
+  docs that say Node 24. Never pass `--allow-net` to host processes.
+- **README Docker example:** keep the Docker-side sandboxing regardless: add
+  `--network none`, `--memory`, `--pids-limit` and `--cpus` to the primary
+  example. State that real submissions need `--confine cgroup
+--sandbox-user required` (the image's defaults); `auto` is for development.
 - **ARCHITECTURE security model:**
-  - Node's permission model is defence in depth, not a boundary.
-  - Network isolation of host processes relies on the container's network
-    namespace, because Node 24 has no network permission.
-  - A future REST server needs network, so its host processes must run in a
-    separate network namespace. Add this to the open items.
-  - Node's network permission (Node 25+) is a possible later upgrade.
+  - Node's permission model is defence in depth, not a boundary, including
+    its network restriction.
+  - Network isolation therefore still relies on the container's network
+    namespace as well.
+  - A future REST server needs network, so its host processes should still
+    run in a separate network namespace, with Node's network permission as a
+    second layer. Add this to the open items.
+- **Fix the `ProcessPool` doc comment,** which claims host processes have no
+  network; true only from Node 26 on.

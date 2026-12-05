@@ -10,6 +10,14 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/**
+ * Whether `base64` can decode to at most `bytes` bytes; checked before
+ * decoding, so that oversized data is never copied.
+ */
+export function base64Fits(base64: string, bytes: number): boolean {
+  return base64.length <= Math.ceil(bytes / 3) * 4;
+}
+
 /** Returns `null` for malformed input. */
 export function fromBase64(base64: string): Uint8Array | null {
   let binary: string;

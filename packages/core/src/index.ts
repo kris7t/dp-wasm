@@ -1,3 +1,4 @@
+export { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT, maxMessageBytes } from "./bounds.ts";
 export { Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
 export { runJob } from "./job.ts";
 export type { GraderSource, JobSpec } from "./job.ts";

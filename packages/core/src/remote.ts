@@ -31,6 +31,7 @@ const VmOptionsSchema = z.strictObject({
   role: z.enum(["student", "grader"]),
   memoryBytes: z.int().positive(),
   outputBytes: z.int().positive(),
+  payloadBytes: z.int().positive(),
 });
 
 const LeaseParams = z.strictObject({ runtime: z.string(), options: VmOptionsSchema });
@@ -79,7 +80,13 @@ const CompileOutcomeSchema = outcome(
     z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
   ]),
 );
-const LoadOutcome = outcome(z.undefined());
+// A JSON channel drops `value: undefined` (see Channel).
+const LoadOutcome = z.union([
+  z
+    .strictObject({ ok: z.literal(true), value: z.undefined().optional() })
+    .transform(() => ({ ok: true as const, value: undefined })),
+  Failure,
+]);
 const CallTiming = { studentVmMs: z.number().nonnegative().optional() };
 const CallOutcome = z.union([
   z.strictObject({ ok: z.literal(true), value: Bytes, ...CallTiming }),

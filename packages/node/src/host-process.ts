@@ -1,15 +1,16 @@
 /**
  * Entry point of a sandbox host process: runs VMs in worker threads and
- * serves them to the coordinator over IPC. Started by {@link ProcessPool}
+ * serves them to the coordinator over stdin and the pipe at `CHANNEL_FD`. Started by {@link ProcessPool}
  * under Node's permission model.
  */
+import { createWriteStream } from "node:fs";
 import { writeFile } from "node:fs/promises";
 
 import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 import * as z from "zod";
 
-import { parentProcessChannel } from "./ipc-channel.ts";
+import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 import { installWebWorkerGlobals } from "./web-worker.ts";
 
 const HostConfig = z.strictObject({ warm: z.int().nonnegative() });
@@ -32,7 +33,7 @@ const provider = new LocalVmProvider({
     console.error("[host] warm VM failed to boot:", error);
   },
 });
-const peer = new RpcPeer(parentProcessChannel());
+const peer = new RpcPeer(streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD })));
 serveVmProvider(peer, provider);
 peer.onClose(() => {
   void provider.close().finally(() => process.exit(0));

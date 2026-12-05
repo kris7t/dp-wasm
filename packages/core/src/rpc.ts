@@ -1,8 +1,9 @@
 import * as z from "zod";
 
 /**
- * A bidirectional message pipe that preserves structured-clonable values,
- * including `Uint8Array`: a `MessagePort`, or Node IPC with advanced serialization.
+ * A bidirectional message pipe: a `MessagePort`, or a stream between Node
+ * processes. Messages are JSON values, which may contain `Uint8Array`s; an
+ * `undefined` property may arrive missing.
  */
 export interface Channel {
   send(message: unknown): void;
