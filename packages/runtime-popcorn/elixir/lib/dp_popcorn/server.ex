@@ -123,7 +123,9 @@ defmodule DpPopcorn.Server do
           {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", binary)
         end
 
-        Sandbox.Term.allow_structs(for {mod, _} <- modules, do: mod)
+        loaded = for {mod, _} <- modules, do: mod
+        Sandbox.Term.allow_structs(loaded)
+        Sandbox.Plan.loaded(loaded)
         # Defined by the artifact, so not known when this module is compiled.
         apply(DpGrader.Script, :run_test, [index])
       end)

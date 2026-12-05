@@ -204,6 +204,32 @@ void describe("runJob", () => {
     assert.equal(boom.stderr, "crash report\n");
   });
 
+  void it("reports a grader's own error, unless the host decided first", async () => {
+    const graderError = "** (KeyError) key :points not found\n    hidden.exs:12";
+    const { provider } = setup({
+      g: [
+        test("buggy", 2, async (host) => {
+          const a = await begin(host, "buggy", 2);
+          await host.endTest({ type: "endTest", testId: a, score: 2, graderError });
+        }),
+        test("after a crash", 1, async (host) => {
+          const a = await begin(host, "after a crash");
+          assert.equal(await call(host, a, "crash"), "crashed");
+          await host.endTest({ type: "endTest", testId: a, score: 0, graderError });
+        }),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.score, t.detail?.split("\n")[0]]),
+      [
+        ["grader_error", 0, "** (KeyError) key :points not found"],
+        ["crashed", 0, "The VM crashed: halt."],
+      ],
+    );
+  });
+
   void it("skips graders when compilation fails", async () => {
     let ran = false;
     const { provider } = setup({
@@ -383,6 +409,34 @@ void describe("compileGraders", () => {
     }
     assert.equal(runtime.graderBuilds, 1);
     assert.deepEqual(runtime.includes, [["lib/common.exs"], ["lib/common.exs"]]);
+  });
+
+  void it("scores a job out of the compiled graders' points, whatever ran", async () => {
+    const { provider } = setup({
+      a: [
+        test("one", 2, async (host) =>
+          end(host, await begin(host, "one", 2), 2).then(() => undefined),
+        ),
+      ],
+      b: [
+        test("two", 3, async (host) =>
+          end(host, await begin(host, "two", 3), 0).then(() => undefined),
+        ),
+      ],
+    });
+    const job = spec("S", ["a", "b"]);
+    const graders = await compileGraders(provider, "fake", job.graders, job.limits);
+    const broken = await runJob(provider, { ...job, source: "SYNTAX ERROR", graders });
+    assert.deepEqual([broken.status, broken.score, broken.maxScore], ["compile_error", 0, 5]);
+    const graded = await runJob(provider, { ...job, graders });
+    assert.deepEqual([graded.status, graded.score, graded.maxScore], ["graded", 2, 5]);
+    // Only the graders selected count.
+    const one = await runJob(provider, {
+      ...job,
+      source: "SYNTAX ERROR",
+      graders: graders.slice(1),
+    });
+    assert.equal(one.maxScore, 3);
   });
 
   void it("reports a grader that doesn't compile, before any job", async () => {

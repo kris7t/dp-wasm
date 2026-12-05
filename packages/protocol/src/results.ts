@@ -1,22 +1,31 @@
 import * as z from "zod";
 
-/** Outcome of one test case. Decided by the host, not by the grader. */
+/**
+ * Outcome of one test case. Decided by the host, not by the grader, except
+ * `grader_error`: the grader reported that it failed in the test (e.g. an
+ * exception other than a failed assertion), a mistake to fix in the grader.
+ */
 export const TestStatus = z.enum([
   "passed",
   "failed",
   "timeout",
   "grader_timeout",
   "crashed",
+  "grader_error",
   "error",
 ]);
 export type TestStatus = z.infer<typeof TestStatus>;
 
-/** Outcome of grading one submission. */
+/**
+ * Outcome of grading one submission. `input_error`: the submission couldn't
+ * be read, so it wasn't graded.
+ */
 export const JobStatus = z.enum([
   "graded",
   "compile_error",
   "grader_error",
   "infrastructure_error",
+  "input_error",
 ]);
 export type JobStatus = z.infer<typeof JobStatus>;
 
@@ -59,7 +68,7 @@ export type CompileResult = z.infer<typeof CompileResult>;
 export const JobResult = z.object({
   submission: z.string(),
   status: JobStatus,
-  /** Set for `grader_error` and `infrastructure_error`. */
+  /** Set for `grader_error`, `infrastructure_error` and `input_error`. */
   error: z.string().optional(),
   /**
    * Why the job was graded again, in isolation: a sandbox host process it
@@ -71,6 +80,10 @@ export const JobResult = z.object({
   log: z.string().optional(),
   tests: z.array(TestResult),
   score: z.number(),
+  /**
+   * The points the job's graders make possible, whether or not their tests
+   * ran (e.g. after a compile error), when they were compiled ahead.
+   */
   maxScore: z.number(),
   /** Sum of the reported student VM request times for all tests. */
   studentVmMs: z.number().nonnegative().optional(),

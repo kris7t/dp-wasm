@@ -48,6 +48,11 @@ export const EndTestRequest = z.strictObject({
   testId: z.string(),
   score: z.number(),
   feedback: z.string().max(100_000).optional(),
+  /**
+   * The grader failed in the test: an exception other than a failed
+   * assertion, or a body that returned no result, and where in the grader.
+   */
+  graderError: z.string().max(100_000).optional(),
 });
 export type EndTestRequest = z.infer<typeof EndTestRequest>;
 

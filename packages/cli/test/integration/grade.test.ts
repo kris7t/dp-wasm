@@ -437,27 +437,52 @@ void describe(
             Sandbox.test "returns a comparison" do
               t -> Sandbox.call(t, Solution.id(1)) == {:ok, 1}
             end
+
+            Sandbox.test "fails an assertion" do
+              t -> assert {:ok, 2} = Sandbox.call(t, Solution.id(1))
+            end
+
+            Sandbox.test "matches a student's result without asserting" do
+              t ->
+                {:ok, 2} = Sandbox.call(t, Solution.id(1))
+                :pass
+            end
+
+            Sandbox.test "has a bug of its own" do
+              _ ->
+                rubric = %{points: 1}
+                {:score, rubric.pionts}
+            end
             `,
           },
         ],
       });
+      // Only a failed assertion fails a test; the grader's mistakes are its own.
       assert.deepEqual(
-        result.tests.map((t) => [t.name, t.score]),
+        result.tests.map((t) => [t.name, t.status, t.score]),
         [
-          ["ends with an assertion", 1],
-          ["returns a student call's result by mistake", 0],
-          ["returns partial credit", 1],
-          ["returns a comparison", 0],
+          ["ends with an assertion", "passed", 1],
+          ["returns a student call's result by mistake", "grader_error", 0],
+          ["returns partial credit", "failed", 1],
+          ["returns a comparison", "grader_error", 0],
+          ["fails an assertion", "failed", 0],
+          ["matches a student's result without asserting", "grader_error", 0],
+          ["has a bug of its own", "grader_error", 0],
         ],
       );
+      const [, mistake, , comparison, assertion, match, bug] = result.tests;
+      assert.match(comparison?.detail ?? "", /^the test returned true, which is not a result/);
       assert.match(
-        result.tests[3]?.feedback ?? "",
-        /The test returned true, which is not a result/,
+        mistake?.detail ?? "",
+        /^the test returned \{:ok, \{:error, :crashed\}\}, which is not a result/,
       );
-      assert.match(
-        result.tests[1]?.feedback ?? "",
-        /The test returned \{:ok, \{:error, :crashed\}\}, which is not a result/,
-      );
+      assert.match(assertion?.feedback ?? "", /match \(=\) failed/);
+      assert.equal(assertion?.detail, undefined);
+      // The exception, and where in the grader it happened.
+      assert.match(match?.detail ?? "", /^\*\* \(MatchError\) no match of right hand side value/);
+      assert.match(match?.detail ?? "", /\n {4}results\.exs:\d+: /);
+      assert.match(bug?.detail ?? "", /^\*\* \(KeyError\) key :pionts not found/);
+      assert.match(bug?.detail ?? "", /\n {4}results\.exs:\d+: /);
     });
 
     void it("rejects a test's max_score outside the protocol's range", async () => {
@@ -524,9 +549,10 @@ void describe(
       });
       assert.equal(result.status, "graded");
       const [funs] = result.tests;
-      assert.equal(funs?.status, "failed");
+      // The grader's mistake, not the submission's.
+      assert.equal(funs?.status, "grader_error");
       assert.equal(funs.calls, 0);
-      assert.match(funs.feedback ?? "", /funs can't be passed to the student VM/);
+      assert.match(funs.detail ?? "", /funs can't be passed to the student VM/);
     });
 
     void it("transfers only data structures the grader accepts", async () => {

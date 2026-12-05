@@ -1,0 +1,90 @@
+/**
+ * What dp-grade prints on stderr: a line per submission, and for a single
+ * submission, a line per test that didn't fully pass.
+ */
+import type { JobResult, TestResult } from "@dp-wasm/protocol";
+
+export interface SummaryOptions {
+  /** Width of the submission column. */
+  width: number;
+  /** The tests of the selected graders, as compiled. */
+  plannedTests: number;
+}
+
+/** One line for a submission: its outcome, score, time and what stands out. */
+export function summary(result: JobResult, { width, plannedTests }: SummaryOptions): string {
+  const score = `${String(result.score)}/${String(result.maxScore)}`;
+  const seconds = (result.durationMs / 1000).toFixed(1);
+  const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
+  return [
+    result.submission.padEnd(width),
+    result.status.padEnd(20),
+    score.padStart(7),
+    `${seconds.padStart(5)}s`,
+    `${notes(result, plannedTests)}${retried}`,
+  ].join("  ");
+}
+
+function notes(result: JobResult, plannedTests: number): string {
+  if (result.status === "graded") {
+    const { tests } = result;
+    const passed = tests.filter((t) => t.status === "passed").length;
+    const partial = tests.filter((t) => t.status === "failed" && t.score > 0).length;
+    const graderErrors = tests.filter((t) => t.status === "grader_error").length;
+    return [
+      `${String(passed)}/${String(tests.length)} tests passed`,
+      ...(partial === 0 ? [] : [`${String(partial)} with partial credit`]),
+      ...(graderErrors === 0 ? [] : [`${String(graderErrors)} failed in the grader`]),
+    ].join(", ");
+  }
+  const reason = firstLine(result.error ?? result.compile.diagnostics[0] ?? "");
+  if (result.status === "compile_error") {
+    return `0 of ${String(plannedTests)} tests run: ${reason}`;
+  }
+  return reason;
+}
+
+/** Lines of a test's explanation shown at most. */
+const MAX_LINES = 8;
+
+/**
+ * Lines for each test that didn't fully pass, with its score and why: the
+ * grader's feedback (e.g. a failed assertion's message) when it failed the
+ * test, otherwise what the host saw (e.g. a timeout) or the grader's own
+ * error, with where in the grader it happened.
+ */
+export function details(result: JobResult): string[] {
+  const failing = result.tests.filter((t) => t.status !== "passed");
+  const width = Math.max(0, ...failing.map((t) => label(t).length));
+  return failing.flatMap((test) => {
+    const score = `${String(test.score)}/${String(test.maxScore)}`;
+    const status = test.status === "failed" ? "" : `${test.status}: `;
+    const why = test.status === "failed" ? test.feedback : (test.detail ?? test.feedback);
+    const [first = "", ...rest] = (why ?? "").trim().split("\n").slice(0, MAX_LINES);
+    return [
+      `  ${label(test).padEnd(width)}  ${score.padStart(7)}  ${status}${first}`,
+      ...rest.map((line) => `      ${line.trimStart()}`),
+    ];
+  });
+}
+
+function label(test: TestResult): string {
+  return `${test.grader}: ${test.name}`;
+}
+
+/**
+ * Whether a result needs someone to look at the grading rather than the
+ * submission: the infrastructure failed, the submission couldn't be read,
+ * or the grader failed in a test.
+ */
+export function needsReview(result: JobResult): boolean {
+  return (
+    result.status === "infrastructure_error" ||
+    result.status === "input_error" ||
+    result.tests.some((t) => t.status === "grader_error")
+  );
+}
+
+function firstLine(text: string): string {
+  return text.split("\n")[0] ?? "";
+}

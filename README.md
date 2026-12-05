@@ -26,7 +26,15 @@ submission and writes the results as JSON (to stdout, or `-o <file>`), with a
 one-line summary per submission on stderr. A submission is a file, or a file
 with the submission's extension in a given directory; it is identified by its
 path as given, so that one directory per student works, and a file given
-twice is refused. With `--glob`, the arguments are glob patterns (quote
+twice is refused. When grading a single submission, each test that didn't
+fully pass gets a line with its score and why (the grader's feedback, e.g.
+a failed assertion, or what went wrong). The exit code is 1 if a result
+needs a look at the grading rather than the submission: an infrastructure
+error, a submission that couldn't be read (its result says why; the others
+are still graded), or a grader that failed in a test (`grader_error`, e.g.
+an exception other than a failed assertion, with where in the grader it
+happened). Graders should check what the student VM returns with
+assertions (`assert {:ok, x} = Sandbox.call(…)`), not bare matches. With `--glob`, the arguments are glob patterns (quote
 them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
 there is no limit on the length of the command line. Options: `-j <n>` grades `n`
 submissions in parallel (default 2; each gets sandbox processes of its own), `-g <name>` selects the graders to run

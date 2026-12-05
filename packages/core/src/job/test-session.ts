@@ -266,6 +266,15 @@ export class TestSession implements GraderHost {
       this.#expireGrader(test);
       return { ok: false, error: "grader timed out" };
     }
+    // What the host decided, e.g. that the student VM timed out, comes first:
+    // a grader that then fails on the missing result didn't make a mistake.
+    if (request.graderError !== undefined) {
+      test.failure ??= {
+        status: "grader_error",
+        reply: { outcome: "crashed" },
+        detail: request.graderError,
+      };
+    }
     await this.#record(test, request.score, request.feedback);
     return { ok: true };
   }

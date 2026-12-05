@@ -80,11 +80,17 @@ defmodule Sandbox do
     * Otherwise, the body returns `:pass` for the full score, `{:score, score}`
       or `{:score, score, feedback}` for partial credit, and `:fail` or
       `{:fail, feedback}` for none. Any other value, `true` and `false`
-      included, scores zero, with feedback saying so: a test that returns,
-      say, a student call's result or a comparison by mistake never awards
-      credit.
-    * A body that raises scores zero; the exception message becomes the
-      feedback.
+      included, is a grader error (see below): a test that returns, say, a
+      student call's result or a comparison by mistake never awards credit.
+    * A failed assertion scores zero, with its message as the feedback; so
+      does a student stream that fails (`Sandbox.StreamError`).
+    * Any other exception, throw or exit in the body is a mistake of the
+      grader's: the test scores zero and is reported as a grader error, with
+      where in the grader it happened. So check what the student VM returns
+      with assertions, which can bind as well:
+      `assert {:ok, pid} = Sandbox.call(t, Solution.counter())`, not a bare
+      match, which would raise `MatchError` when a submission returns
+      something else.
 
   A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` is a compile
   error: it would award the score whatever the student VM returned.
@@ -136,34 +142,56 @@ defmodule Sandbox do
   end
 
   @doc false
-  # Runs a registered test (see Sandbox.Plan).
+  # Runs a registered test (see Sandbox.Plan). A failed assertion, or a
+  # student stream that failed, fails the test like `{:fail, message}`. Any
+  # other exception (or throw, or exit) is the grader's: it should check what
+  # the student VM returns with assertions, so the host reports it as a
+  # grader error, with where it happened in the grader.
   @spec run_test(String.t(), keyword(), (Test.t() -> term())) :: :ok
   def run_test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
     test = begin_test(name, opts)
-
-    {score, feedback} =
-      try do
-        score(fun.(test), test.max_score)
-      rescue
-        error -> {0, Exception.message(error)}
-      catch
-        kind, reason -> {0, Exception.format_banner(kind, reason)}
-      end
-
-    end_test(test, score, feedback)
+    {score, feedback, error} = outcome(fun, test)
+    end_test(test, score, feedback, error)
   end
 
-  defp score(:pass, max), do: {max, nil}
-  defp score(:fail, _max), do: {0, nil}
-  defp score({:fail, feedback}, _max), do: {0, feedback}
-  defp score({:score, score}, _max) when is_number(score), do: {score, nil}
-  defp score({:score, score, feedback}, _max) when is_number(score), do: {score, feedback}
+  # The score, the feedback and the grader's error, if any, of running a test.
+  defp outcome(fun, test) do
+    case fun.(test) do
+      :pass -> {test.max_score, nil, nil}
+      :fail -> {0, nil, nil}
+      {:fail, feedback} -> {0, feedback, nil}
+      {:score, score} when is_number(score) -> {score, nil, nil}
+      {:score, score, feedback} when is_number(score) -> {score, feedback, nil}
+      other -> {0, nil, not_a_result(other)}
+    end
+  rescue
+    error in [ExUnit.AssertionError, StreamError] ->
+      {0, String.trim(Exception.message(error)), nil}
 
-  defp score(other, _max) do
-    {0,
-     "The test returned #{inspect(other, limit: 10, printable_limit: 200)}, which is not a " <>
-       "result: end it with an assertion, or return :pass, :fail, {:fail, feedback} or " <>
-       "{:score, score}."}
+    error ->
+      {0, nil, grader_error(:error, error, __STACKTRACE__)}
+  catch
+    kind, reason -> {0, nil, grader_error(kind, reason, __STACKTRACE__)}
+  end
+
+  defp not_a_result(value) do
+    "the test returned #{inspect(value, limit: 10, printable_limit: 200)}, which is not a " <>
+      "result: end it with an assertion, or return :pass, :fail, {:fail, feedback} or " <>
+      "{:score, score}"
+  end
+
+  # The exception, and where in the grader it happened: the frames of the
+  # grader's own modules (its script and included files).
+  defp grader_error(kind, reason, stacktrace) do
+    {reason, stacktrace} = Exception.blame(kind, reason, stacktrace)
+    modules = Sandbox.Plan.modules()
+
+    frames =
+      for {mod, _, _, _} = entry <- stacktrace, mod in modules do
+        "    " <> Exception.format_stacktrace_entry(entry)
+      end
+
+    Enum.join([Exception.format_banner(kind, reason, stacktrace) | Enum.take(frames, 5)], "\n")
   end
 
   # Assertions return their argument's value, not a result: a test clause
@@ -242,7 +270,7 @@ defmodule Sandbox do
   Calls `Module.function(args...)` in the test's student VM:
 
       assert {:ok, 55} = Sandbox.call(t, Solution.fib(10))
-      {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+      assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
 
   The call is written as a remote call, but it isn't made in the grader: the
   module, the function and the arguments are evaluated here, and the call is
@@ -363,12 +391,15 @@ defmodule Sandbox do
   end
 
   @doc false
-  # Ends a test case with a score (clamped by the host to `[0, max_score]`).
-  @spec end_test(Test.t(), number(), String.t() | nil) :: :ok
-  def end_test(%Test{id: id}, score, feedback \\ nil) when is_number(score) do
+  # Ends a test case with a score (clamped by the host to `[0, max_score]`),
+  # or with an error of the grader's.
+  @spec end_test(Test.t(), number(), String.t() | nil, String.t() | nil) :: :ok
+  def end_test(%Test{id: id}, score, feedback \\ nil, grader_error \\ nil)
+      when is_number(score) do
     request =
       %{type: "endTest", test_id: id, score: score}
       |> put_present(:feedback, feedback && to_string(feedback))
+      |> put_present(:grader_error, grader_error)
 
     case host_request(request) do
       %{"ok" => true} -> :ok

@@ -19,6 +19,8 @@ import {
 } from "@dp-wasm/node";
 import type { JobResult } from "@dp-wasm/protocol";
 
+import { gradeBatch } from "./batch.ts";
+import { details, needsReview, summary } from "./report.ts";
 import { submissionFiles } from "./submissions.ts";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
@@ -140,23 +142,29 @@ async function main(): Promise<number> {
     },
   );
 
-  const results: JobResult[] = new Array<JobResult>(files.length);
+  const plannedTests = graders.reduce((sum, g) => sum + (g.build?.tests.length ?? 0), 0);
+  const maxScore = graders
+    .flatMap((g) => g.build?.tests ?? [])
+    .reduce((sum, t) => sum + t.maxScore, 0);
   // Summary lines align on the longest path.
   const width = Math.max(...files.map((file) => file.length));
-  let next = 0;
-  const worker = async () => {
-    for (let i = next++; i < files.length; i = next++) {
-      const file = files[i] ?? "";
-      const source = await readSubmission(file, assignment.manifest.submission.maxBytes);
-      // Identified by its path as given: names alone may repeat across directories.
-      const spec = { ...jobSpec(assignment, file, source), graders };
-      const result = await runJob(pool, spec);
-      results[i] = result;
-      process.stderr.write(`${summary(result, width)}\n`);
-    }
-  };
+  let results: JobResult[];
   try {
-    await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker));
+    results = await gradeBatch({
+      files,
+      concurrency,
+      maxScore,
+      read: (file) => readSubmission(file, assignment.manifest.submission.maxBytes),
+      // Identified by its path as given: names alone may repeat across directories.
+      grade: (file, source) => runJob(pool, { ...jobSpec(assignment, file, source), graders }),
+      onResult: (result) => {
+        process.stderr.write(`${summary(result, { width, plannedTests })}\n`);
+        // A single submission is being worked on: show what it lost points for.
+        if (files.length === 1) {
+          for (const line of details(result)) process.stderr.write(`${line}\n`);
+        }
+      },
+    });
   } finally {
     await pool.close();
   }
@@ -164,7 +172,8 @@ async function main(): Promise<number> {
   const json = `${JSON.stringify(results, null, 2)}\n`;
   if (values.out === undefined) process.stdout.write(json);
   else await writeFile(values.out, json);
-  return results.some((r) => r.status === "infrastructure_error") ? 1 : 0;
+  // The report is complete either way; 1 asks to review the grading itself.
+  return results.some(needsReview) ? 1 : 0;
 }
 
 function describe(confinement: Confinement): string {
@@ -202,18 +211,6 @@ async function readSubmission(file: string, maxBytes: number): Promise<string> {
   } finally {
     await handle.close();
   }
-}
-
-function summary(result: JobResult, width: number): string {
-  const score = `${String(result.score)}/${String(result.maxScore)}`;
-  const seconds = (result.durationMs / 1000).toFixed(1);
-  const failed = result.tests.filter((t) => t.status !== "passed").length;
-  const notes =
-    result.status === "graded"
-      ? `${String(result.tests.length - failed)}/${String(result.tests.length)} tests passed`
-      : (result.error ?? result.compile.diagnostics[0] ?? "").split("\n")[0];
-  const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
-  return `${result.submission.padEnd(width)}  ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}${retried}`;
 }
 
 process.exitCode = await main().catch((error: unknown) => {

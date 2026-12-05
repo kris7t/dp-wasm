@@ -46,6 +46,7 @@ const Event = z.discriminatedUnion("type", [
     test_id: z.string(),
     score: z.number(),
     feedback: z.string().optional(),
+    grader_error: z.string().optional(),
   }),
 ]);
 
@@ -109,6 +110,9 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
         score: event.score,
         // Bounded here, so that the message to the coordinator is.
         ...(event.feedback === undefined ? {} : { feedback: truncate(event.feedback, MAX_TEXT) }),
+        ...(event.grader_error === undefined
+          ? {}
+          : { graderError: truncate(event.grader_error, MAX_TEXT) }),
       };
   }
 }

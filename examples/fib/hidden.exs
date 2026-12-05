@@ -29,7 +29,7 @@ end
 # Interactive: all calls of one test reach the same VM.
 Sandbox.test "counter keeps state across calls", max_score: 2 do
   t ->
-    {:ok, pid} = Sandbox.call(t, Solution.counter())
+    assert {:ok, pid} = Sandbox.call(t, Solution.counter())
     results = for _ <- 1..3, do: Sandbox.call(t, Solution.increment(pid))
 
     case Enum.map(results, &elem(&1, 1)) do
@@ -42,15 +42,15 @@ end
 # Kept state: the stacks never leave the student VM; only popped values do.
 Sandbox.test "stack", max_score: 2 do
   t ->
-    {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
     assert {:ok, {2, s}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
     assert {:ok, {1, _}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals" do
   t ->
-    {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
+    assert {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
     assert Enum.take(naturals, 3) == [0, 1, 2]
 end

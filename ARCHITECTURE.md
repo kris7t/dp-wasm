@@ -66,11 +66,13 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
    - sends `beginTest`, and the host leases a warm student VM and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
    - sends `endTest` with a score and feedback, and the host discards the VM. Unless the host already decided the outcome, the test is `passed` with the full score and `failed` otherwise.
+   - or sends `endTest` with a `graderError`: the grader failed in the test, e.g. with an exception other than a failed assertion (see Elixir below). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
 4. **Timeouts.**
    - If the student execution budget runs out, the adapter kills the student VM. The pending call and any later calls in that test return `timeout`. The grader can still attach feedback.
    - The grader's wall-clock budget runs from `beginTest` until `endTest`, including VM setup and student calls. The manifest sets the default and each test can override it. On expiry the coordinator stops the test's grader VM, records the test as `grader_timeout` unless the host already recorded a student failure, and moves on to the next test.
 5. **Finish.** The host aggregates the test records into the result.
-   - A test the grader leaves open, or doesn't run, is recorded with status `error`. `grader_error` is only for a grader that doesn't compile, which can only happen when it isn't compiled ahead.
+   - A test the grader leaves open, or doesn't run, is recorded with status `error`. The job status `grader_error` is only for a grader that doesn't compile, which can only happen when it isn't compiled ahead; a grader failing in a test is that test's status.
+   - **The maximum score** is the selected graders' planned total when they were compiled ahead (as `dp-grade` does), so it doesn't depend on how far grading got: a submission that doesn't compile is 0 of all of them.
    - When the overall job wall-clock deadline expires during grading, the open test and the tests not run yet are recorded with status `error` ("Grading timed out.").
    - **Losing a host process** (it died, stopped answering, sent an invalid message, or took longer than the lease timeout, 60 s, to start and hand out a VM) is never charged to the submission directly: it may be the infrastructure. The job is abandoned in whatever phase it was and graded again from scratch on fresh host processes, and `retried` records why. Losing a host again makes it an `infrastructure_error` for review. Waiting for a job's turn is not a lost host: it is bounded only by the job deadline, and running out of job time while waiting is reported like any job timeout during grading, and as an `infrastructure_error` before compilation.
 
@@ -84,7 +86,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `beginTest {name, maxScore, timeoutMs?, graderTimeoutMs?}` | `{testId}` \| error                                                                                 |
 | `call {testId, payload}`                                   | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
-| `endTest {testId, score, feedback?}`                       | `ok` \| error                                                                                       |
+| `endTest {testId, score, feedback?, graderError?}`         | `ok` \| error                                                                                       |
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
 - **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputSize`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
@@ -278,19 +280,26 @@ A job produces this result; the host owns the schema:
 ```ts
 interface JobResult {
   submission: string;
-  status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
-  error?: string; // for grader_error and infrastructure_error
+  status: "graded" | "compile_error" | "grader_error" | "infrastructure_error" | "input_error";
+  error?: string; // for grader_error, infrastructure_error and input_error (unreadable)
   retried?: string; // why the job was graded again (a host process was lost)
   compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
   log?: string; // grader VM output, for assignment authors
   tests: {
     grader: string; // e.g. "public" or "hidden"
     name: string;
-    status: "passed" | "failed" | "timeout" | "grader_timeout" | "crashed" | "error";
+    status:
+      | "passed"
+      | "failed"
+      | "timeout"
+      | "grader_timeout"
+      | "crashed"
+      | "grader_error" // the grader failed in the test; detail says how and where
+      | "error";
     score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
     maxScore: number;
     feedback?: string; // from the grader
-    detail?: string; // from the host, e.g. why the test timed out or crashed
+    detail?: string; // from the host, e.g. why the test timed out or crashed, or the grader's error
     stdout?: string;
     stderr?: string;
     calls: number;
@@ -299,7 +308,7 @@ interface JobResult {
     durationMs: number;
   }[];
   score: number;
-  maxScore: number;
+  maxScore: number; // the selected graders' points, when compiled ahead
   studentVmMs: number; // sum across tests
   gradingWallMs: number; // elapsed grading phase, including grader setup and teardown
   durationMs: number; // full job elapsed time, including compilation
@@ -384,16 +393,16 @@ end
 # Options include max_score, timeout (student VM time), and grader_timeout (wall time).
 Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   t ->
-    {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
-    {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
     # Keep the second element of the result in the student VM.
     assert {:ok, {2, _s}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals is a lazy stream" do
   t ->
-    {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
+    assert {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
     assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
@@ -405,7 +414,9 @@ end
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
 - **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
 - **`{:stream, element_shape}`** works anywhere in a return or fetch shape. The grader gets a standard lazy enumerable it can use with `Enum` and `Stream` inside the test. Each traversal starts a fresh reduction of the original enumerable in the student VM, applies the element shape there, and transfers one item per IPC request as needed. Halting the grader's traversal closes the corresponding student traversal. Enumeration errors raise `Sandbox.StreamError` with the call error as its `reason`.
-- **Scoring is explicit:** a test only scores what its body awards. A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …) gets the full score if it completes. Otherwise it returns `:pass` (full score), `{:score, n}` or `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`; any other value, `true` and `false` included (e.g. a comparison, or a student call's result returned by mistake), scores zero with feedback saying so. A body that raises scores zero, with the exception message as feedback. A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` doesn't compile, since it would award the score whatever the student VM returned.
+- **Scoring is explicit:** a test only scores what its body awards. A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …) gets the full score if it completes. Otherwise it returns `:pass` (full score), `{:score, n}` or `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`; a failed assertion, or a student stream that fails (`Sandbox.StreamError`), scores zero with its message as feedback.
+- **Everything else is a grader error:** any other exception, throw or exit, and any other return value (`true` and `false` included, e.g. a comparison, or a student call's result returned by mistake). The test scores zero with status `grader_error`, and its detail has the exception and where in the grader it happened (frames of the script and its included files). So a grader checks what the student VM returns with assertions, which bind as well (`assert {:ok, pid} = Sandbox.call(t, Solution.counter())`): a bare match would raise `MatchError` when a submission returns something else, which then reads as a mistake in the grader. A grader error is never the submission's fault alone, so `dp-grade` flags it for review.
+- **Doesn't compile:** a body that ends with a bare `Sandbox.call` or `Sandbox.fetch` doesn't compile, since it would award the score whatever the student VM returned.
 - **Checking the contract:** only through calls. Award marks for behaviour the grader observes, never for what the student VM claims about the submission. A missing function fails each call that needs it with a `{:raise, "UndefinedFunctionError", message}` reason.
 
 ### Prolog (`library(grader)`, planned)

@@ -7,6 +7,7 @@ defmodule Sandbox.Plan do
   # `run_test/1` runs one test, each in a fresh grader VM.
 
   @compiling {__MODULE__, :compiling}
+  @modules {__MODULE__, :modules}
 
   @doc "Compiles a grader script into `module` (see `__before_compile__/1`)."
   @spec compile(Macro.t(), module(), String.t()) :: [{module(), binary()}]
@@ -29,6 +30,17 @@ defmodule Sandbox.Plan do
       Process.delete(@compiling)
     end
   end
+
+  @doc """
+  Records the modules of the grader loaded into this VM (its script and
+  included files), whose frames locate its errors.
+  """
+  @spec loaded([module()]) :: :ok
+  def loaded(modules), do: :persistent_term.put(@modules, modules)
+
+  @doc "The modules of the grader loaded into this VM."
+  @spec modules() :: [module()]
+  def modules, do: :persistent_term.get(@modules, [])
 
   @doc "Whether a grader script is being compiled (so there is no grader host)."
   @spec compiling?() :: boolean()

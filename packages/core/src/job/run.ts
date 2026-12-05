@@ -69,7 +69,7 @@ async function attempt(
       ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
       tests,
       score: tests.reduce((sum, t) => sum + t.score, 0),
-      maxScore: tests.reduce((sum, t) => sum + t.maxScore, 0),
+      maxScore: possiblePoints(spec, tests),
       studentVmMs: tests.reduce((sum, t) => sum + (t.studentVmMs ?? 0), 0),
       gradingWallMs: gradingStarted === undefined ? 0 : Math.round(finished - gradingStarted),
       durationMs: Math.round(finished - started),
@@ -113,4 +113,19 @@ async function attempt(
   } finally {
     jobDeadline.cancel();
   }
+}
+
+/**
+ * The points a job's graders make possible: from their plans when they were
+ * compiled ahead, so that a submission that doesn't compile, or a job that
+ * ends early, is still out of all of them; otherwise from the tests recorded
+ * (a grader compiled in the job records all of its tests once compiled).
+ */
+function possiblePoints(spec: JobSpec, tests: TestResult[]): number {
+  let points = 0;
+  for (const grader of spec.graders) {
+    if (grader.build === undefined) return tests.reduce((sum, t) => sum + t.maxScore, 0);
+    points += grader.build.tests.reduce((sum, t) => sum + t.maxScore, 0);
+  }
+  return points;
 }

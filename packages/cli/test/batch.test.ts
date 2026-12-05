@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { describe, it } from "node:test";
+
+import type { JobResult, TestResult } from "@dp-wasm/protocol";
+
+import { gradeBatch } from "../src/batch.ts";
+import { details, needsReview, summary } from "../src/report.ts";
+
+function graded(submission: string, tests: TestResult[] = []): JobResult {
+  return {
+    submission,
+    status: "graded",
+    compile: { ok: true, diagnostics: [] },
+    tests,
+    score: tests.reduce((sum, t) => sum + t.score, 0),
+    maxScore: 3,
+    durationMs: 1500,
+  };
+}
+
+function test(name: string, fields: Partial<TestResult>): TestResult {
+  return {
+    grader: "hidden",
+    name,
+    status: "passed",
+    score: 1,
+    maxScore: 1,
+    calls: 1,
+    durationMs: 1,
+    ...fields,
+  };
+}
+
+void describe("gradeBatch", () => {
+  void it("grades the other submissions when one can't be read, in order", async () => {
+    const results = await gradeBatch({
+      files: ["a.ex", "unreadable.ex", "c.ex"],
+      concurrency: 2,
+      maxScore: 3,
+      read: (file) =>
+        file === "unreadable.ex"
+          ? Promise.reject(new Error("EACCES: permission denied"))
+          : Promise.resolve(file),
+      // The first finishes last.
+      grade: async (file) => {
+        if (file === "a.ex") await delay(20);
+        return graded(file);
+      },
+    });
+    assert.deepEqual(
+      results.map((r) => [r.submission, r.status, r.maxScore]),
+      [
+        ["a.ex", "graded", 3],
+        ["unreadable.ex", "input_error", 3],
+        ["c.ex", "graded", 3],
+      ],
+    );
+    assert.equal(results[1]?.error, "The submission couldn't be read: EACCES: permission denied");
+    assert.deepEqual(results.map(needsReview), [false, true, false]);
+  });
+});
+
+void describe("report", () => {
+  const result = graded("subs/alice/fib.ex", [
+    test("fib(0)", {}),
+    test("counter", {
+      status: "failed",
+      score: 1,
+      maxScore: 2,
+      feedback: "the count is not kept",
+    }),
+    test("stack", {
+      status: "grader_error",
+      score: 0,
+      detail: "** (KeyError) key :x not found\n    hidden.exs:12: DpGrader.Script.f/1",
+    }),
+    test("slow", { status: "timeout", score: 0, detail: "Student VM time limit exceeded." }),
+  ]);
+
+  void it("summarizes a submission, with partial credit and grader errors", () => {
+    assert.equal(
+      summary(result, { width: 20, plannedTests: 4 }),
+      "subs/alice/fib.ex     graded                    2/3    1.5s  " +
+        "1/4 tests passed, 1 with partial credit, 1 failed in the grader",
+    );
+    assert.ok(needsReview(result));
+  });
+
+  void it("says how many tests a submission that doesn't compile missed", () => {
+    const broken: JobResult = {
+      ...graded("broken.ex"),
+      status: "compile_error",
+      compile: { ok: false, diagnostics: ["invalid syntax\nat line 3"] },
+      score: 0,
+      maxScore: 14,
+    };
+    assert.match(
+      summary(broken, { width: 9, plannedTests: 11 }),
+      /compile_error .* 0\/14 .* 0 of 11 tests run: invalid syntax$/,
+    );
+  });
+
+  void it("details the tests that didn't fully pass", () => {
+    assert.deepEqual(details(result), [
+      "  hidden: counter      1/2  the count is not kept",
+      "  hidden: stack        0/1  grader_error: ** (KeyError) key :x not found",
+      "      hidden.exs:12: DpGrader.Script.f/1",
+      "  hidden: slow         0/1  timeout: Student VM time limit exceeded.",
+    ]);
+  });
+});
