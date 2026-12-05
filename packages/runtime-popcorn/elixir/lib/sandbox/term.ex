@@ -2,7 +2,7 @@ defmodule Sandbox.Term do
   @moduledoc false
   # Grader-VM side of the value contract (see DpPopcorn.Transfer).
 
-  alias Sandbox.{Handle, UnknownAtom}
+  alias Sandbox.{Handle, Test, UnknownAtom}
 
   @doc """
   Decodes a reply from the student VM. `[:safe]` refuses atoms unknown to
@@ -10,7 +10,7 @@ defmodule Sandbox.Term do
   as `Sandbox.UnknownAtom`. Raw pids, references, ports or funs can only come
   from a forged stub and are rejected.
   """
-  @spec decode(binary(), String.t()) :: {:ok, term()} | :error
+  @spec decode(binary(), Test.t() | nil) :: {:ok, term()} | :error
   def decode(etf, test) do
     {:ok, etf |> :erlang.binary_to_term([:safe]) |> restore(test)}
   rescue
@@ -25,7 +25,14 @@ defmodule Sandbox.Term do
     ArgumentError -> %UnknownAtom{name: name}
   end
 
-  defp restore({:"$h", id}, test) when is_integer(id), do: %Handle{test: test, id: id}
+  defp restore({:"$h", id}, test) when is_integer(id),
+    do: %Handle{test: test && test.id, id: id}
+
+  defp restore({:"$s", id}, %Test{} = test) when is_integer(id) and id > 0,
+    do: Sandbox.remote_stream(test, id)
+
+  defp restore({:"$s", _}, _test), do: throw(:forged)
+
   defp restore([h | t], test), do: [restore(h, test) | restore(t, test)]
 
   defp restore(t, test) when is_tuple(t),

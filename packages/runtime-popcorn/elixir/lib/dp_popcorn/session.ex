@@ -37,6 +37,11 @@ defmodule DpPopcorn.Session do
     end
   end
 
+  defp run({operation, id}, table) when operation in [:stream_next, :stream_close] do
+    {cursor, table} = Transfer.take_cursor(table, id)
+    run({operation, id, cursor}, table)
+  end
+
   defp run(request, table) do
     {encoded, table} = handle(request, table)
     {{:ok, encoded}, table}
@@ -56,25 +61,35 @@ defmodule DpPopcorn.Session do
       {{:error, Transfer.encode({:exit, inspect(reason)})}, table}
   end
 
-  defp handle({:call, mod, fun, args, shape, results}, table) do
+  defp handle({:call, mod, fun, args, shape}, table) do
     result = apply(mod, fun, Transfer.resolve(args, table))
+    Transfer.shape(result, shape, table)
+  end
 
-    case results do
-      :one -> Transfer.shape(result, shape, table)
-      {:all, limit} -> Transfer.shape(Enum.take(result, limit), [shape], table)
-      :lazy -> Transfer.keep(Cursor.new(result), table)
+  defp handle({:stream_open, id}, table) do
+    case Transfer.lookup(table, id) do
+      {:stream_source, enumerable, shape} ->
+        {{:"$h", cursor_id}, table} = Transfer.keep(Cursor.new(enumerable, shape), table)
+        {cursor_id, table}
+
+      _ ->
+        throw({Transfer, {:invalid_handle, id}})
     end
   end
 
-  defp handle({:next, id, count, shape}, table) do
-    case Transfer.lookup(table, id) do
-      %Cursor{} = cursor ->
-        {items, cursor} = Cursor.pull(cursor, count)
-        Transfer.shape(items, [shape], Transfer.replace(table, id, cursor))
-
-      _other ->
-        throw({Transfer, {:not_a_cursor, id}})
+  defp handle({:stream_next, id, %Cursor{} = cursor}, table) do
+    case Cursor.next(cursor, table) do
+      {[], nil, table} -> {[], table}
+      {items, cursor, table} -> {items, Transfer.replace(table, id, cursor)}
     end
+  end
+
+  defp handle({:stream_next, id, nil}, _table),
+    do: throw({Transfer, {:invalid_handle, id}})
+
+  defp handle({:stream_close, _id, cursor}, table) do
+    if cursor != nil, do: Cursor.close(cursor)
+    Transfer.shape(:ok, :value, table)
   end
 
   defp handle({:fetch, id, shape}, table) do

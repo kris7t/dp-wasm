@@ -7,10 +7,13 @@ defmodule DpPopcorn.Transfer do
     * every atom becomes `{:"$a", name}`; the grader restores atoms it
       knows and represents the others as `Sandbox.UnknownAtom`,
     * pids, references, ports and funs are kept and become handles,
-    * a handle is `{:"$h", id}`.
+    * a handle is `{:"$h", id}`,
+    * a stream source is `{:"$s", id}`.
 
   Since every genuine atom is wrapped, the markers can't be confused with data.
   """
+
+  alias DpPopcorn.Cursor
 
   @type table :: %{next: pos_integer(), values: %{pos_integer() => term()}}
 
@@ -35,6 +38,14 @@ defmodule DpPopcorn.Transfer do
   @spec replace(table(), pos_integer(), term()) :: table()
   def replace(table, id, value), do: %{table | values: Map.put(table.values, id, value)}
 
+  @doc "Removes an active cursor so a failing operation cannot resume it twice."
+  def take_cursor(%{values: values} = table, id) do
+    case Map.pop(values, id) do
+      {%Cursor{} = cursor, rest} -> {cursor, %{table | values: rest}}
+      _ -> {nil, table}
+    end
+  end
+
   @doc """
   Replaces `Sandbox.Handle`s in call arguments with the kept values, and
   `Sandbox.UnknownAtom`s with the atoms they stand for.
@@ -57,6 +68,15 @@ defmodule DpPopcorn.Transfer do
   def shape(value, :value, table), do: value(value, table)
   def shape(value, :handle, table), do: keep(value, table)
   def shape(_value, :ignore, table), do: value(nil, table)
+
+  def shape(value, {:stream, element}, table) do
+    if Enumerable.impl_for(value) == nil or (is_function(value) and not is_function(value, 2)) do
+      mismatch(value)
+    else
+      {{:"$h", id}, table} = keep({:stream_source, value, element}, table)
+      {{:"$s", id}, table}
+    end
+  end
 
   def shape(value, [element], table) when is_list(value) do
     if proper_list?(value),

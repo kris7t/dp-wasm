@@ -1,8 +1,8 @@
 defmodule Sandbox do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
-  separate student VMs, one per test case, and is reached only through
-  `call/5`, `next/4` and `fetch/3`.
+  separate student VMs, one per test case. Use `call/5` and `fetch/3` to
+  transfer values and enumerate any streams they return within the test.
 
       Sandbox.test "fib(10)", fn t ->
         assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
@@ -26,7 +26,6 @@ defmodule Sandbox do
           | {:exit, String.t()}
           | {:shape_mismatch, preview :: String.t()}
           | {:invalid_handle, pos_integer()}
-          | {:not_a_cursor, pos_integer()}
           | :session_lost
           | :timeout
           | :crashed
@@ -34,6 +33,14 @@ defmodule Sandbox do
           | :protocol_error
 
   @type result :: {:ok, term()} | {:error, reason()}
+
+  defmodule StreamError do
+    @moduledoc "An error raised while enumerating a student stream."
+    defexception [:reason]
+
+    @impl true
+    def message(%{reason: reason}), do: "student stream failed: #{inspect(reason)}"
+  end
 
   @doc """
   Runs one test case in a fresh student VM.
@@ -97,9 +104,9 @@ defmodule Sandbox do
   ## Options
 
     * `:return` - the shape of the result (`Sandbox.Shape`); defaults to `:value`.
-    * `:results` - `:one` (default); `{:all, limit}` to take up to `limit`
-      elements of an enumerable result, each shaped by `:return`; or `:lazy`
-      for a handle to a cursor over an enumerable result (see `next/4`).
+      Use `{:stream, element_shape}` for a lazy stream. Enumerating it starts a
+      traversal of the student enumerable and transfers each element on demand.
+      Errors during enumeration raise `Sandbox.StreamError`.
 
   After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` the student
   VM is gone, and every later call in the same test fails the same way.
@@ -107,23 +114,10 @@ defmodule Sandbox do
   @spec call(Test.t(), module(), atom(), list(), keyword()) :: result()
   def call(%Test{} = test, mod, fun, args, opts \\ [])
       when is_atom(mod) and is_atom(fun) and is_list(args) do
-    shape = Shape.validate!(Keyword.get(opts, :return, :value))
-    results = validate_results!(Keyword.get(opts, :results, :one))
+    opts = Keyword.validate!(opts, return: :value)
+    shape = Shape.validate!(opts[:return])
     Term.check_handles!(args, test.id)
-    request(test, {:call, mod, fun, args, shape, results})
-  end
-
-  @doc """
-  Pulls up to `count` elements from a cursor returned by a `results: :lazy`
-  call; fewer once the enumeration is exhausted. The `:return` option shapes
-  each element.
-  """
-  @spec next(Test.t(), Handle.t(), pos_integer(), keyword()) :: result()
-  def next(%Test{} = test, %Handle{} = cursor, count \\ 1, opts \\ [])
-      when is_integer(count) and count > 0 do
-    shape = Shape.validate!(Keyword.get(opts, :return, :value))
-    Term.check_handles!(cursor, test.id)
-    request(test, {:next, cursor.id, count, shape})
+    request(test, {:call, mod, fun, args, shape})
   end
 
   @doc "Transfers (part of) a kept value, without running student code."
@@ -133,20 +127,42 @@ defmodule Sandbox do
     request(test, {:fetch, handle.id, Shape.validate!(shape)})
   end
 
-  defp validate_results!(:one), do: :one
-  defp validate_results!(:lazy), do: :lazy
+  @doc false
+  def remote_stream(%Test{} = test, source) do
+    Stream.resource(
+      fn ->
+        case stream_result!(test, {:stream_open, source}) do
+          id when is_integer(id) and id > 0 -> id
+          _ -> raise StreamError, reason: :protocol_error
+        end
+      end,
+      fn cursor ->
+        case stream_result!(test, {:stream_next, cursor}) do
+          [item] -> {[item], cursor}
+          [] -> {:halt, nil}
+          _ -> raise StreamError, reason: :protocol_error
+        end
+      end,
+      fn
+        nil -> :ok
+        cursor -> stream_result!(test, {:stream_close, cursor})
+      end
+    )
+  end
 
-  defp validate_results!({:all, limit}) when is_integer(limit) and limit >= 0,
-    do: {:all, limit}
+  defp stream_result!(test, operation) do
+    case request(test, operation) do
+      {:ok, result} -> result
+      {:error, reason} -> raise StreamError, reason: reason
+    end
+  end
 
-  defp validate_results!(other), do: raise(ArgumentError, "invalid results: #{inspect(other)}")
-
-  defp request(%Test{id: id}, request) do
+  defp request(%Test{id: id} = test, request) do
     payload = request |> :erlang.term_to_binary() |> Base.encode64()
 
     case host_request(%{type: "call", test_id: id, payload: payload}) do
       %{"outcome" => "ok", "payload" => payload} ->
-        decode_result(payload, id)
+        decode_result(payload, test)
 
       %{"outcome" => "timeout"} ->
         {:error, :timeout}

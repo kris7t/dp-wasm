@@ -1,7 +1,7 @@
 defmodule Sandbox.Handle do
   @moduledoc """
   A value kept in the student VM: the result (or part of a result) of a call
-  made with the `:handle` shape, a lazy cursor, or a pid, reference, port or
+  made with the `:handle` shape, or a pid, reference, port or
   fun, which can't be transferred.
 
   Pass it anywhere in the arguments of later calls in the same test, where

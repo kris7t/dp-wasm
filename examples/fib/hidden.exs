@@ -38,8 +38,6 @@ Sandbox.test("stack", [max_score: 2], fn t ->
 end)
 
 Sandbox.test("naturals", fn t ->
-  assert {:ok, [0, 1, 2]} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 3})
-  {:ok, cursor} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
-  assert {:ok, [0, 1]} = Sandbox.next(t, cursor, 2)
-  assert {:ok, [2]} = Sandbox.next(t, cursor)
+  {:ok, naturals} = Sandbox.call(t, Solution, :naturals, [], return: {:stream, :value})
+  assert Enum.take(naturals, 3) == [0, 1, 2]
 end)

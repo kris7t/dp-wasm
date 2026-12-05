@@ -152,5 +152,64 @@ void describe(
       assert.equal(quiet?.stdout, undefined);
       assert.equal(quiet?.stderr, undefined);
     });
+
+    void it("enumerates shaped Elixir streams on demand in the student session", async () => {
+      const spec = jobSpec(
+        assignment,
+        "lazy",
+        `
+        defmodule Solution do
+          def items do
+            items = Stream.resource(
+              fn -> 0 end,
+              fn
+                3 -> {:halt, 3}
+                n ->
+                  Process.put(:produced, Process.get(:produced, 0) + 1)
+                  {[{n, {:kept, n}}], n + 1}
+              end,
+              fn _ -> Process.put(:closed, Process.get(:closed, 0) + 1) end
+            )
+            %{items: items}
+          end
+
+          def counts, do: {Process.get(:produced, 0), Process.get(:closed, 0)}
+        end
+        `,
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "lazy",
+            fileName: "lazy.exs",
+            include: [],
+            source: `
+            import ExUnit.Assertions
+
+            Sandbox.test("lazy enumeration", fn t ->
+              {:ok, handle} = Sandbox.call(t, Solution, :items, [], return: :handle)
+              {:ok, %{items: items}} = Sandbox.fetch(t, handle, %{items: {:stream, {:value, :handle}}})
+              assert {:ok, {0, 0}} = Sandbox.call(t, Solution, :counts, [])
+
+              assert [{0, kept}] = Enum.take(items, 1)
+              assert {:ok, {:kept, 0}} = Sandbox.fetch(t, kept)
+              assert {:ok, {1, 1}} = Sandbox.call(t, Solution, :counts, [])
+
+              assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
+              assert {:ok, {4, 2}} = Sandbox.call(t, Solution, :counts, [])
+
+              {:ok, %{items: invalid}} = Sandbox.fetch(t, handle, %{items: {:stream, [:value]}})
+              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
+              assert {:shape_mismatch, _} = error.reason
+              assert {:ok, {5, 3}} = Sandbox.call(t, Solution, :counts, [])
+            end)
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      assert.equal(result.tests[0]?.status, "passed", result.tests[0]?.feedback);
+    });
   },
 );

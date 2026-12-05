@@ -77,7 +77,7 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 ### Grader protocol (grader VM → host)
 
-The protocol is language-agnostic. Each runtime has a small grader library that implements it: an Elixir `Sandbox` module and a Prolog `sandbox` module.
+The protocol is language-agnostic. Elixir implements it in the `Sandbox` module. The planned Prolog library is `library(grader)`.
 
 | Request                                  | Reply                                                                                               |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -275,17 +275,16 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 
 ## Student-side contract
 
-Every runtime's student-side stub implements the same contract, whatever the language. The host protocol doesn't see any of it: it lives in the call payloads, encoded in the runtime's codec.
+Each runtime's student-side stub implements sessions, handles and shapes. Calls follow the language's evaluation model. The runtime encodes these operations in opaque call payloads.
 
-| Concept          | Meaning                                                                                                                                                                                                                                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Session**      | Created when the submission is loaded into a test's fresh VM. All calls of the test run in the same execution context (in Elixir, one process), so state kept between calls is never copied.                                                                       |
-| **Handle**       | An index into the session's table of kept values. Handles may appear anywhere in later call arguments, where the stub substitutes the kept values. They are valid only within their test. Forged handles are harmless: they only index the student VM's own table. |
-| **Shape**        | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                      |
-| **Results mode** | `one` (default): the call's result. `all(limit)`: up to `limit` results of an enumeration (Prolog solutions, an Elixir enumerable). `lazy`: a handle to a cursor, from which `next(handle, count)` pulls results.                                                  |
-| **Fetch**        | `fetch(handle, shape)` transfers (part of) a kept value later, without running student code.                                                                                                                                                                       |
+| Concept     | Meaning                                                                                                                                                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Session** | Created when the submission is loaded into a test's fresh VM. All calls of the test run in the same execution context (in Elixir, one process), so state kept between calls is never copied.                                                                       |
+| **Handle**  | An index into the session's table of kept values. Handles may appear anywhere in later call arguments, where the stub substitutes the kept values. They are valid only within their test. Forged handles are harmless: they only index the student VM's own table. |
+| **Shape**   | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                      |
+| **Fetch**   | `fetch(handle, shape)` transfers (part of) a kept value later, without running student code.                                                                                                                                                                       |
 
-Shapes have the same grammar in every language; only the syntax differs:
+The shape determines the transfer of a value. Elixir also has a shape for lazy enumerables.
 
 | Shape      | Applies to                    | Elixir syntax                             | Prolog syntax                                     |
 | ---------- | ----------------------------- | ----------------------------------------- | ------------------------------------------------- |
@@ -295,6 +294,7 @@ Shapes have the same grammar in every language; only the syntax differs:
 | positional | tuples, compound terms        | `{:value, :handle}`                       | `f(value, handle)` (functor and arity must match) |
 | keyed      | maps, structs, objects        | `%{count: :value}` (only the listed keys) | —                                                 |
 | elements   | each element of a list        | `[:handle]`                               | `[handle]`                                        |
+| stream     | each item of an enumerable    | `{:stream, :value}`                       | —                                                 |
 
 A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is reported as `shape_mismatch`, with a preview of the value.
 
@@ -325,43 +325,50 @@ Sandbox.test("stack keeps its state", [max_score: 2, timeout: 500], fn t ->
 end)
 
 Sandbox.test("naturals is a lazy stream", fn t ->
-  {:ok, cursor} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
-  assert {:ok, [0, 1, 2]} = Sandbox.next(t, cursor, 3)
-  assert {:ok, [0, 1]} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 2})
+  {:ok, naturals} = Sandbox.call(t, Solution, :naturals, [], return: {:stream, :value})
+  assert Enum.take(naturals, 3) == [0, 1, 2]
 end)
 ```
 
 - **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`.
-  - Options: `return:` (a shape, default `:value`) and `results:` (`:one`, `{:all, limit}` or `:lazy`).
+  - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
-- **`Sandbox.next(test, cursor, count, opts)`** pulls up to `count` results from a lazy cursor (fewer once it is exhausted). **`Sandbox.fetch(test, handle, shape)`** transfers a kept value.
+- **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
+- **`{:stream, element_shape}`** works anywhere in a return or fetch shape. The grader gets a standard lazy enumerable it can use with `Enum` and `Stream` inside the test. Each traversal starts a fresh reduction of the original enumerable in the student VM, applies the element shape there, and transfers one item per IPC request as needed. Halting the grader's traversal closes the corresponding student traversal. Enumeration errors raise `Sandbox.StreamError` with the call error as its `reason`.
 - **Scoring:** the test function scores zero if it returns `:fail`, `false` or `{:fail, feedback}`, or raises (the message becomes the feedback). It returns `{:score, n}` or `{:score, n, feedback}` for partial credit. Any other result, such as the value of a successful `assert`, is the full score.
 - **Checking the contract:** `Sandbox.compile_info/0` and `Sandbox.exported?/3` describe what the submission defines.
 
 ### Prolog (`library(grader)`, planned)
 
-SWI-Prolog already has a `library(sandbox)`, hence the different name. A call is a goal, plus a **template** in the style of `findall/3`. Every `Var@Shape` subterm of the template is replaced by `Var`'s binding, transferred according to `Shape`. The result is unified with the template in the grader. `@` is a standard operator (`op(200, xfx, @)`) that binds tighter than `-` and `/`, so difference lists and pairs keep their usual syntax.
+SWI-Prolog already has a `library(sandbox)`. The planned `student_call(Test, Goal)` runs the annotated goal in the student VM. It succeeds for each solution, asks the student VM to resume the goal on backtracking, and fails when the solutions are exhausted.
+
+Put each output annotation directly where the variable occurs in the goal, as `Var@Shape`. Every variable that is unbound at call entry needs an annotation. Repeated occurrences refer to the same student variable and use a consistent shape. The library strips the annotations before running the goal and unifies the shaped bindings with the grader's variables for each answer. Bound inputs and existing handles can appear directly in the goal. Use `_@ignore` to discard an output. Declare `@` as `op(200, xfx, @)` so the annotations bind tightly inside compound arguments. For example, `R@value-S1@handle` represents one `-/2` term with two annotated arguments. [SWI-Prolog operator declarations](https://www.swi-prolog.org/pldoc/man?predicate=op/3)
 
 ```prolog
 :- use_module(library(grader)).
+:- op(200, xfx, @).
 
 :- test_case("fib(10)", [], T),
-   student_call(T, fib(10, X), X@value, Outcome),
-   (  Outcome == true, X == 55 -> test_pass(T) ; test_fail(T, "expected fib(10, 55)") ).
+   (  student_call(T, fib(10, X@value)), X == 55
+   -> test_pass(T)
+   ;  test_fail(T, "expected fib(10, 55)")
+   ).
 
 :- test_case("solver keeps its state", [max_score(2), timeout(500)], T),
-   student_call(T, new_solver(p1, S0), S0@handle, true),
-   student_call(T, step(S0, R, S1), R@value-S1@handle, true),
-   student_call(T, solutions(S1, N), N@value, true),
-   (  R == progress, N =:= 3 -> test_pass(T) ; test_score(T, 1, "wrong count") ).
+   (  student_call(T, new_solver(p1, S0@handle)),
+      student_call(T, step(S0, R@value-S1@handle)),
+      student_call(T, solutions(S1, N@value)),
+      R == progress, N == 3
+   -> test_pass(T)
+   ;  test_score(T, 1, "wrong state or count")
+   ).
 
 :- test_case("all paths", [], T),
-   student_call(T, path(a, z, P), P@value, [results(all(100))], Ps),
+   findall(P, student_call(T, path(a, z, P@value)), Ps),
    (  msort(Ps, [[a, b, z], [a, c, z]]) -> test_pass(T) ; test_fail(T, "wrong paths") ).
 ```
 
-- **`Outcome`** is `true`, `false` (the goal failed), `error(E)` (the exception term, transferred as data), or one of `timeout`, `crashed`, `output_limit`, `shape_mismatch(Preview)`.
-- **`results(all(Limit))`** binds the list of instantiated templates, as `findall/3` does. **`results(lazy)`** binds a cursor handle for `student_next/4`. It is backed by a SWI-Prolog engine kept in the session.
+Use normal Prolog control constructs to consume answers, such as `once/1` for the first answer and `findall/3` to collect them. A student-side engine can retain the goal's choice points between IPC requests. In the grader, `setup_call_cleanup/3` can release the engine when the query is exhausted, cut, or unwound by an exception. Student exceptions and sandbox failures surface as grader exceptions. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates), [cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup/3)
 
 ## Proof-of-concept findings
 
