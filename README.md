@@ -57,11 +57,17 @@ namespace writable; it drops the capability before starting the grader.
 own limits as usual (`--memory`, `--pids-limit`, `--network none`). See
 "Container image" in the architecture for the details.
 
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) lints and tests
+everything, builds the image, smoke-tests it (confined grading of the example
+assignment, and refusal without the options above), and publishes it to GHCR as
+`ghcr.io/<owner>/<repository>` for pushes to `main` and `v*` tags.
+
 ## Development
 
 ```sh
 npm run check              # format:check + lint + build + unit tests
 npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
+DP_WASM_IMAGE=dp-wasm npm run test:image   # smoke-tests a built container image
 npm run build              # tsc -b → packages/*/dist
 npm run lint               # ESLint (typescript-eslint strictTypeChecked)
 npm run format             # Prettier
