@@ -54,9 +54,10 @@ subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 When running as root, each runs as an unprivileged user of its own, with a
 uid from 2000000000-2000999999 (`--sandbox-user`; `required` fails unless that
 is possible; a range such as `1900000000-1900099999` picks other uids, and
-`<uid>[:<gid>],<uid>[:<gid>]` fixed ones for students and graders). Uids are
-unique per `dp-grade` run: graders running side by side on one host, outside
-containers, need disjoint ranges. Both settings can also come from
+`<uid>[:<gid>],<uid>[:<gid>]` fixed ones for students and graders). A uid
+is never handed out while a process has it, but graders running side by side
+on one host, outside containers, need disjoint ranges: both could pick the
+same free uid at once. Both settings can also come from
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
 

@@ -9,6 +9,7 @@ import {
   type CgroupPaths,
   parseConfineMode,
   parseSandboxUser,
+  runningUids,
   UidAllocator,
 } from "@dp-wasm/node";
 
@@ -86,6 +87,22 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     assert.equal(await readFile(join(gone, "cgroup.kill"), "utf8"), "1");
     assert.equal(await readFile(join(reused, "cgroup.kill"), "utf8"), "1");
     await assert.rejects(readFile(join(running, "cgroup.kill"), "utf8"), { code: "ENOENT" });
+    // Directories that keep a file can't be removed, like populated cgroups.
+    assert.deepEqual([...result.delegation.leftovers].sort(), [gone, reused].sort());
+  });
+
+  void it("is acquired once per process, so that later pools don't sweep earlier ones", async () => {
+    const { paths, scope } = await fakeSystem(dir, {});
+    const first = await CgroupDelegation.acquire(paths);
+    assert.ok(first.ok);
+    const sandbox = await first.delegation.create({ memoryBytes: 1 << 30, pids: 100 });
+    const second = await CgroupDelegation.acquire(paths);
+    assert.ok(second.ok);
+    assert.equal(second.delegation, first.delegation);
+    await assert.rejects(readFile(join(sandbox.path, "cgroup.kill"), "utf8"), { code: "ENOENT" });
+    const next = await second.delegation.create({ memoryBytes: 1 << 30, pids: 100 });
+    assert.notEqual(next.path, sandbox.path);
+    assert.ok(next.path.startsWith(scope));
   });
 
   void it("removes a cgroup whose limits can't be set", async () => {
@@ -166,16 +183,63 @@ void describe("confinement settings", () => {
 });
 
 void describe("UidAllocator", () => {
-  void it("hands out uids in order, never one in use, wrapping around", () => {
-    const uids = new UidAllocator({ first: 10, last: 12 });
-    assert.deepEqual([uids.acquire(), uids.acquire(), uids.acquire()], [10, 11, 12]);
-    assert.throws(() => uids.acquire(), /every sandbox uid from 10 to 12 is in use/);
+  const none = () => Promise.resolve(new Set<number>());
+
+  void it("hands out uids in order, never one in use, wrapping around", async () => {
+    const uids = new UidAllocator({ first: 10, last: 12 }, { handedOut: new Set(), running: none });
+    assert.deepEqual(
+      [await uids.acquire(), await uids.acquire(), await uids.acquire()],
+      [10, 11, 12],
+    );
+    await assert.rejects(uids.acquire(), /every sandbox uid from 10 to 12 is in use/);
     uids.release(11);
-    assert.equal(uids.acquire(), 11);
+    assert.equal(await uids.acquire(), 11);
     uids.release(10);
     uids.release(12);
     // Wrapping around continues after the last one handed out.
-    assert.equal(uids.acquire(), 12);
-    assert.equal(uids.acquire(), 10);
+    assert.equal(await uids.acquire(), 12);
+    assert.equal(await uids.acquire(), 10);
+  });
+
+  void it("never hands out a uid another allocator of the process handed out", async () => {
+    const handedOut = new Set<number>();
+    const first = new UidAllocator({ first: 10, last: 11 }, { handedOut, running: none });
+    const second = new UidAllocator({ first: 11, last: 12 }, { handedOut, running: none });
+    assert.equal(await second.acquire(), 11);
+    assert.equal(await first.acquire(), 10);
+    await assert.rejects(first.acquire(), /in use/);
+    assert.equal(await second.acquire(), 12);
+  });
+
+  void it("never hands out the uid of a running process", async () => {
+    const running = new Set([10]);
+    const uids = new UidAllocator(
+      { first: 10, last: 11 },
+      { handedOut: new Set(), running: () => Promise.resolve(running) },
+    );
+    assert.equal(await uids.acquire(), 11);
+    // Given back, but its process lives on, e.g. left behind by a crash.
+    uids.release(11);
+    running.add(11);
+    await assert.rejects(uids.acquire(), /in use/);
+    running.delete(10);
+    assert.equal(await uids.acquire(), 10);
+  });
+
+  void it("reads the uids of running processes", async () => {
+    const uids = await runningUids();
+    if (process.platform === "linux") assert.ok(uids.has(process.getuid?.() ?? -1));
+
+    const proc = await mkdtemp(join(tmpdir(), "dp-wasm-proc-"));
+    try {
+      await mkdir(join(proc, "7"));
+      await writeFile(join(proc, "7/status"), "Name:\tx\nUid:\t5\t6\t7\t8\nGid:\t1\t1\t1\t1\n");
+      // Gone meanwhile.
+      await mkdir(join(proc, "9"));
+      await mkdir(join(proc, "self"));
+      assert.deepEqual([...(await runningUids(proc))].sort(), [5, 6, 7, 8]);
+    } finally {
+      await rm(proc, { recursive: true, force: true });
+    }
   });
 });

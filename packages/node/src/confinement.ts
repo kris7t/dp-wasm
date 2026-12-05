@@ -3,6 +3,8 @@
  * cleanup) and the unprivileged users they run as.
  */
 import { readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import type { VmRole } from "@dp-wasm/core";
 
@@ -70,27 +72,44 @@ function parseUserId(value: string): UserId | undefined {
   return uid >= 1 && uid <= MAX_ID && gid >= 1 && gid <= MAX_ID ? { uid, gid } : undefined;
 }
 
+/** Uids that pools of this process handed out and haven't given back. */
+const HANDED_OUT = new Set<number>();
+
+export interface UidAllocatorOptions {
+  /** Uids handed out and not yet given back, shared by all allocators of the process. */
+  handedOut?: Set<number>;
+  /** The uids of running processes (see {@link runningUids}). */
+  running?: () => Promise<ReadonlySet<number>>;
+}
+
 /**
- * Hands out uids from a range, in order, wrapping around, never one still in
- * use: a uid is released only once nothing of its last process can remain.
+ * Hands out uids from a range, in order, wrapping around, never one that is
+ * handed out (by any allocator of this process, as ranges may overlap) or
+ * that a running process has: the system, not bookkeeping, has the last word,
+ * so that processes this coordinator doesn't know about keep their uids, e.g.
+ * ones an earlier coordinator left behind (it crashed, and couldn't stop them).
  */
 export class UidAllocator {
   readonly #range: UidRange;
-  readonly #inUse = new Set<number>();
+  readonly #handedOut: Set<number>;
+  readonly #running: () => Promise<ReadonlySet<number>>;
   #next: number;
 
-  constructor(range: UidRange) {
+  constructor(range: UidRange, options: UidAllocatorOptions = {}) {
     this.#range = range;
+    this.#handedOut = options.handedOut ?? HANDED_OUT;
+    this.#running = options.running ?? (() => runningUids());
     this.#next = range.first;
   }
 
-  acquire(): number {
+  async acquire(): Promise<number> {
+    const running = await this.#running();
     const { first, last } = this.#range;
     const size = last - first + 1;
     for (let i = 0; i < size; i++) {
       const uid = first + ((this.#next - first + i) % size);
-      if (!this.#inUse.has(uid)) {
-        this.#inUse.add(uid);
+      if (!this.#handedOut.has(uid) && !running.has(uid)) {
+        this.#handedOut.add(uid);
         this.#next = uid === last ? first : uid + 1;
         return uid;
       }
@@ -98,9 +117,31 @@ export class UidAllocator {
     throw new Error(`every sandbox uid from ${String(first)} to ${String(last)} is in use`);
   }
 
+  /** Gives back a uid, once nothing of its last process can remain. */
   release(uid: number): void {
-    this.#inUse.delete(uid);
+    this.#handedOut.delete(uid);
   }
+}
+
+/**
+ * The uids (real, effective, saved and filesystem) of every process this one
+ * can see in `/proc`: all of its PID namespace, unless `/proc` is mounted
+ * with `hidepid`. Empty where there is no `/proc`.
+ */
+export async function runningUids(proc = "/proc"): Promise<Set<number>> {
+  const uids = new Set<number>();
+  const entries = await readdir(proc).catch(() => []);
+  await Promise.all(
+    entries
+      .filter((entry) => /^\d+$/.test(entry))
+      .map(async (pid) => {
+        // A process that is gone meanwhile has no uid any more.
+        const status = await readFile(join(proc, pid, "status"), "utf8").catch(() => "");
+        const ids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/m.exec(status);
+        for (const uid of ids?.slice(1) ?? []) uids.add(Number(uid));
+      }),
+  );
+  return uids;
 }
 
 export function fromEnvironment<T>(
@@ -153,9 +194,14 @@ export class Confiner implements HostSandbox {
     this.#delegation =
       options.confine === "none"
         ? Promise.resolve({ unavailable: "disabled" })
-        : CgroupDelegation.acquire().then((result) =>
-            result.ok ? result.delegation : { unavailable: result.reason },
-          );
+        : CgroupDelegation.acquire().then((result) => {
+            if (!result.ok) return { unavailable: result.reason };
+            for (const path of result.delegation.leftovers) {
+              // Its processes keep their uids (see UidAllocator).
+              options.log(`couldn't remove ${path}, which an earlier coordinator left behind`);
+            }
+            return result.delegation;
+          });
   }
 
   /** Rejects if `confine: "cgroup"` was requested but no delegated cgroup is available. */
@@ -182,10 +228,10 @@ export class Confiner implements HostSandbox {
    * The user a new host process of `role` runs as, if switched: with a range,
    * one of its own, until {@link releaseUser}d.
    */
-  user(role: VmRole): UserId | undefined {
+  async user(role: VmRole): Promise<UserId | undefined> {
     if (this.users?.kind === "role") return this.users.users[role];
     if (this.#uids === null) return undefined;
-    const uid = this.#uids.acquire();
+    const uid = await this.#uids.acquire();
     return { uid, gid: uid };
   }
 

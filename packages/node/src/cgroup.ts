@@ -35,18 +35,21 @@ const SYSTEM_PATHS: CgroupPaths = { proc: "/proc", cgroup: "/sys/fs/cgroup" };
  * killed, or crashed), killing whatever is still in them, e.g. something an
  * escaped submission started. A sandbox cgroup is named after its
  * coordinator's pid: it is left behind if that process is gone, or is this
- * one, which hasn't created any yet (e.g. a restarted container, whose
- * coordinator has the same pid).
+ * one, which hasn't created any yet (the sweep runs once per process, before
+ * any; e.g. a restarted container, whose coordinator has the same pid).
+ * Resolves the cgroups that couldn't be removed: their processes may live on.
  */
-async function sweep(dir: string): Promise<void> {
+async function sweep(dir: string): Promise<string[]> {
+  const leftovers: string[] = [];
   const entries = await readdir(dir).catch(() => []);
   for (const entry of entries) {
     const pid = /^sandbox-(\d+)-\d+$/.exec(entry)?.[1];
     if (pid === undefined || !(Number(pid) === process.pid || !running(Number(pid)))) continue;
     const cgroup = new SandboxCgroup(join(dir, entry));
     await cgroup.kill();
-    await cgroup.remove();
+    if (!(await cgroup.remove())) leftovers.push(cgroup.path);
   }
+  return leftovers;
 }
 
 /** Whether a process with this pid exists (as any user). */
@@ -67,23 +70,45 @@ export type Delegation = { ok: true; delegation: CgroupDelegation } | { ok: fals
 /** Weight of the coordinator's leaf, so that it stays responsive under load. */
 const COORDINATOR_WEIGHT = 400;
 
-/** A writable cgroup subtree with the memory and pids (and possibly cpu) controllers. */
+/** Acquisitions in this process, by the paths they were made with. */
+const acquisitions = new Map<string, Promise<Delegation>>();
+
+/**
+ * A writable cgroup subtree with the memory and pids (and possibly cpu)
+ * controllers. There is one per process, shared by all its pools.
+ */
 export class CgroupDelegation {
   readonly root: string;
   /** Whether CPU weights can be set. */
   readonly cpu: boolean;
+  /** Sandbox cgroups an earlier coordinator left behind that couldn't be removed. */
+  readonly leftovers: readonly string[];
   #counter = 0;
 
-  private constructor(root: string, cpu: boolean) {
+  private constructor(root: string, cpu: boolean, leftovers: readonly string[]) {
     this.root = root;
     this.cpu = cpu;
+    this.leftovers = leftovers;
   }
 
   /**
    * Finds and prepares a delegated subtree: moves this process and its
-   * ancestors into a leaf cgroup and enables the controllers for children.
+   * ancestors into a leaf cgroup, enables the controllers for children, and
+   * sweeps what an earlier coordinator left behind. Done once per process:
+   * later calls share the result, so that the sweep can't take another
+   * pool's cgroups for leftovers and cgroup names stay unique.
    */
-  static async acquire(paths: CgroupPaths = SYSTEM_PATHS): Promise<Delegation> {
+  static acquire(paths: CgroupPaths = SYSTEM_PATHS): Promise<Delegation> {
+    const key = `${paths.proc}\0${paths.cgroup}`;
+    let acquisition = acquisitions.get(key);
+    if (acquisition === undefined) {
+      acquisition = CgroupDelegation.#acquire(paths);
+      acquisitions.set(key, acquisition);
+    }
+    return acquisition;
+  }
+
+  static async #acquire(paths: CgroupPaths): Promise<Delegation> {
     if (process.platform !== "linux") return unavailable("not Linux");
     const own = await ownCgroup(paths);
     if (own === null) return unavailable("no cgroup v2 hierarchy");
@@ -119,7 +144,7 @@ export class CgroupDelegation {
     } catch (error) {
       return unavailable(`setting up ${dir} failed: ${String(error)}`);
     }
-    await sweep(dir);
+    const leftovers = await sweep(dir);
     // CPU weights are a bonus: without the cpu controller, CPU is shared evenly.
     const cpu =
       controllers.includes("cpu") &&
@@ -129,7 +154,7 @@ export class CgroupDelegation {
           () => true,
           () => false,
         ));
-    return { ok: true, delegation: new CgroupDelegation(dir, cpu) };
+    return { ok: true, delegation: new CgroupDelegation(dir, cpu, leftovers) };
   }
 
   /**

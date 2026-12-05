@@ -4,12 +4,14 @@ export {
   DEFAULT_UID_RANGE,
   parseConfineMode,
   parseSandboxUser,
+  runningUids,
   UidAllocator,
 } from "./confinement.ts";
 export type {
   ConfineMode,
   Confinement,
   SandboxUser,
+  UidAllocatorOptions,
   UidRange,
   UserAssignment,
 } from "./confinement.ts";

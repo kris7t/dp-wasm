@@ -21,6 +21,8 @@ interface Fake {
   uid?: number;
   /** Called when the cgroup is acquired; throws to fail. */
   cgroup?: (host: HostProcess) => void;
+  /** Whether a process can be added to the cgroup. */
+  confines?: boolean;
   /** Whether the cgroup can be removed. */
   removable?: boolean;
 }
@@ -30,15 +32,16 @@ function fakeSandbox(host: () => HostProcess, fake: Fake) {
   const events: string[] = [];
   const sandbox: HostSandbox = {
     user: () => {
-      if (fake.uid === undefined) return undefined;
+      if (fake.uid === undefined) return Promise.resolve(undefined);
       events.push("user");
-      return { uid: fake.uid, gid: fake.uid };
+      // The gid of this process, so that a process that isn't root can switch to its own user.
+      return Promise.resolve({ uid: fake.uid, gid: process.getgid?.() ?? fake.uid });
     },
     releaseUser: () => events.push("releaseUser"),
     cgroup: () => {
       events.push("cgroup");
       fake.cgroup?.(host());
-      return Promise.resolve(new FakeCgroup("/nonexistent"));
+      return Promise.resolve(new FakeCgroup("/nonexistent", fake.confines ?? true));
     },
     removeCgroup: () => {
       events.push("removeCgroup");
@@ -50,8 +53,15 @@ function fakeSandbox(host: () => HostProcess, fake: Fake) {
 
 /** A cgroup that confines nothing. */
 class FakeCgroup extends SandboxCgroup {
+  readonly #confines: boolean;
+
+  constructor(path: string, confines: boolean) {
+    super(path);
+    this.#confines = confines;
+  }
+
   override add(): Promise<void> {
-    return Promise.resolve();
+    return this.#confines ? Promise.resolve() : Promise.reject(new Error("not added"));
   }
 }
 
@@ -111,6 +121,23 @@ void describe("HostProcess", () => {
     });
     assert.deepEqual(events, ["user", "cgroup", "removeCgroup"]);
   });
+
+  void it(
+    "releases its user only once its process has exited if it wasn't confined",
+    { skip: process.getuid === undefined && "no uids" },
+    async () => {
+      // A process may switch to its own user.
+      const { host, events, error } = await start({
+        uid: process.getuid?.() ?? 0,
+        confines: false,
+      });
+      assert.equal(error?.message, "not added");
+      await host.disposed;
+      // Given back once both the cgroup's removal and the exit are seen.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(events, ["user", "cgroup", "removeCgroup", "releaseUser"]);
+    },
+  );
 
   void it("releases everything once, after its process exits", async () => {
     const { host, events, error } = await start({});

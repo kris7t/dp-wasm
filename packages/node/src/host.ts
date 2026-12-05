@@ -46,8 +46,8 @@ export interface HostCapacity {
  * `Confiner`).
  */
 export interface HostSandbox {
-  /** A user to run as, if switching; throws if none is available. */
-  user(role: VmRole): UserId | undefined;
+  /** A user to run as, if switching; rejects if none is available. */
+  user(role: VmRole): Promise<UserId | undefined>;
   /** Gives back a user, once nothing of its process can remain. */
   releaseUser(user: UserId): void;
   /** A cgroup to confine the process in, or `null` without confinement. */
@@ -65,7 +65,8 @@ const EXIT_WAIT_MS = 5_000;
  * acquired, so whatever ends the host (its exit, a failed start, a kill, the
  * pool closing) unwinds exactly what it holds, in reverse: the process is
  * stopped, then its cgroup emptied and removed, then its user given back,
- * but only if nothing of the process can remain.
+ * once nothing of the process can remain: its cgroup is removed, or, if it
+ * wasn't confined yet, it has exited (which may come after the teardown).
  */
 export class HostProcess {
   readonly role: VmRole;
@@ -119,21 +120,24 @@ export class HostProcess {
   }
 
   async #start(launch: HostLaunch, sandbox: HostSandbox): Promise<void> {
-    // Whether nothing of the process can remain, so that its user may be
-    // used again: the cgroup's removal, which comes first, decides.
-    let gone = true;
-    const user = sandbox.user(this.role);
+    // Whether each thing that could still run as the user is gone, once it
+    // is: the user is given back only when all of it is.
+    const gone: Promise<boolean>[] = [];
+    const user = await sandbox.user(this.role);
     if (user !== undefined) {
       this.#resources.defer(() => {
-        if (gone) sandbox.releaseUser(user);
+        void Promise.all(gone).then((all) => {
+          if (all.every(Boolean)) sandbox.releaseUser(user);
+        });
       });
     }
     if (this.#stopping()) throw stopped();
     const cgroup = await sandbox.cgroup(this.role, this.capacity);
     if (cgroup !== null) {
       this.#resources.defer(async () => {
-        gone = false;
-        gone = await sandbox.removeCgroup(cgroup);
+        const removed = sandbox.removeCgroup(cgroup);
+        gone.push(removed);
+        await removed;
       });
     }
     // Killed meanwhile, e.g. because its job ended.
@@ -149,18 +153,21 @@ export class HostProcess {
         resolve(true);
       });
     });
+    let confined = false;
     this.#resources.defer(async () => {
       child.kill("SIGKILL");
+      // Once confined, the process is gone when its cgroup is removed (which
+      // kills it); until then, only its exit shows it, whenever that comes.
+      if (!confined) gone.push(exited);
       // Without CAP_KILL, the signal may not reach another user's process,
-      // which exits once its channel closes. If it doesn't exit, killing
-      // its cgroup will stop it; without one, its user isn't used again.
+      // which exits once its channel closes; failing that, killing its
+      // cgroup stops it.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<boolean>((resolve) => {
-        timer = setTimeout(resolve, EXIT_WAIT_MS, false);
+      const timedOut = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, EXIT_WAIT_MS);
       });
-      const exitedInTime = await Promise.race([exited, timedOut]);
+      await Promise.race([exited, timedOut]);
       clearTimeout(timer);
-      if (!exitedInTime && cgroup === null) gone = false;
     });
     child.once("exit", () => void this.dispose());
 
@@ -177,7 +184,10 @@ export class HostProcess {
         },
       }),
     );
-    if (cgroup !== null) await cgroup.add(child.pid);
+    if (cgroup !== null) {
+      await cgroup.add(child.pid);
+      confined = true;
+    }
   }
 
   /** Whether the host is being disposed of (not narrowed across awaits, unlike `alive`). */
