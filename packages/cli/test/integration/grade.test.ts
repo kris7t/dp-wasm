@@ -242,7 +242,12 @@ void describe(
       try {
         const source = await readFile(join(example, "submissions", "good.exs"), "utf8");
         const result = await runJob(small, jobSpec(assignment, "good", source));
-        assert.notEqual(result.status, "graded");
+        // Not a compile error: the job is graded again in isolation, and fails the same way.
+        assert.equal(result.status, "infrastructure_error");
+        const killed =
+          /^the host process was killed: message of \d+ bytes exceeds the limit of 1000 bytes$/;
+        assert.match(result.retried ?? "", killed);
+        assert.match(result.error ?? "", /lost twice/);
       } finally {
         await small.close();
       }
@@ -250,6 +255,21 @@ void describe(
         log.join("\n"),
         /killed a student host process: message of \d+ bytes exceeds the limit of 1000 bytes/,
       );
+    });
+
+    void it("counts a host process that can't hand out a VM in time as lost", async () => {
+      const log: string[] = [];
+      // No host process starts, let alone boots a VM, within 1 ms.
+      const slow = new ProcessPool({ leaseTimeoutMs: 1, log: (message) => log.push(message) });
+      try {
+        const source = await readFile(join(example, "submissions", "good.exs"), "utf8");
+        const result = await runJob(slow, jobSpec(assignment, "good", source));
+        assert.equal(result.status, "infrastructure_error");
+        assert.equal(result.retried, "no VM became available within 1 ms");
+      } finally {
+        await slow.close();
+      }
+      assert.match(log.join("\n"), /retired a student host process: no VM within 1 ms/);
     });
 
     void it("transfers only data structures the grader accepts", async () => {

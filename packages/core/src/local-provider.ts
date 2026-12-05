@@ -1,3 +1,4 @@
+import { abortable } from "./deadline.ts";
 import type { RuntimeAdapter, Vm, VmOptions, VmProvider } from "./vm.ts";
 
 export interface LocalVmProviderOptions {
@@ -30,7 +31,13 @@ export class LocalVmProvider implements VmProvider {
     this.#onWarmError = options.onWarmError ?? (() => undefined);
   }
 
-  async lease(runtime: string, options: VmOptions): Promise<Vm> {
+  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+    return abortable(this.#lease(runtime, options), signal, (vm) => {
+      vm.dispose();
+    });
+  }
+
+  async #lease(runtime: string, options: VmOptions): Promise<Vm> {
     if (this.#closed) throw new Error("provider is closed");
     const adapter = this.#adapters.get(runtime);
     if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);

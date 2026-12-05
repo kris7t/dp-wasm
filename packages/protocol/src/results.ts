@@ -61,6 +61,11 @@ export const JobResult = z.object({
   status: JobStatus,
   /** Set for `grader_error` and `infrastructure_error`. */
   error: z.string().optional(),
+  /**
+   * Why the job was graded again, in isolation: a sandbox host process it
+   * used was lost. The result is that of the second run.
+   */
+  retried: z.string().optional(),
   compile: CompileResult,
   /** Output of the grader VMs (truncated); for assignment authors, not students. */
   log: z.string().optional(),

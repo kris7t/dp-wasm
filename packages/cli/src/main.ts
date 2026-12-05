@@ -189,7 +189,8 @@ function summary(result: JobResult): string {
     result.status === "graded"
       ? `${String(result.tests.length - failed)}/${String(result.tests.length)} tests passed`
       : (result.error ?? result.compile.diagnostics[0] ?? "").split("\n")[0];
-  return `${result.submission.padEnd(24)} ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}`;
+  const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
+  return `${result.submission.padEnd(24)} ${result.status.padEnd(14)} ${score.padStart(7)}  ${seconds.padStart(5)}s  ${notes ?? ""}${retried}`;
 }
 
 process.exitCode = await main().catch((error: unknown) => {

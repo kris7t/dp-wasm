@@ -93,40 +93,54 @@ Worker cgroups do not cover those allocations.
   diagnostics, oversized artifacts and replies, and a host process killed for
   an oversized message.
 
-## 4. Host loss and VM acquisition [4]
+## 4. Host loss and VM acquisition [4] — done
 
-Two submissions can share a host process. When it dies, the coordinator maps
-its VMs to `crashed`, so another submission can get a compile error or a
-zero-scored test. Initial leases are also awaited outside the job deadline.
+Two submissions could share a host process. When it died, the coordinator
+mapped its VMs to `crashed`, so another submission could get a compile error
+or a zero-scored test; a host killed for an oversized message (step 3) showed
+up as a compile error the same way. Leases were also awaited outside the job
+deadline.
 
-- **Distinct outcome:** add `VmExit.reason: "host_lost"`, separate from
-  `crashed`. Set it in `remote.ts` when the peer closes, and when a host is
-  killed for an oversized or invalid message (step 3).
-- **Misclassified host kills from step 3:** a host killed for an oversized
-  message currently surfaces as `crashed` ("the host process exited"), so in
-  the compile phase the submission gets a `compile_error`. It must become
-  `host_lost` like any other host loss, keeping the reason the pool logs as
-  the detail. Tighten the integration test "kills a host process that sends
-  an oversized message, unread", which only asserts that the job wasn't
-  graded.
-- **Abort and retry:** in `runJob`, a `host_lost` on a student or grader VM in
-  any phase aborts the job with a retryable failure. It is never mapped to a
-  compile error or a test score.
-- **Isolated retry:** the batch runner retries the job once on an exclusive
-  host process (a new `ProcessPool` lease option that reserves a whole host).
-  If the isolated run also loses its host, the result is
-  `infrastructure_error`, with a detail naming the submission, for manual
-  review. This attributes deliberate host kills correctly and also covers the
-  unexplained intermittent host exit (see ARCHITECTURE.md open items).
-- **Cancellable leases:**
-  - `lease(runtime, options, signal)` takes an `AbortSignal`.
-  - `job.ts` bounds every lease by a lease timeout and the job deadline.
-  - `RemoteVmProvider` releases a VM that arrives after its lease was aborted.
-  - `LocalVmProvider` disposes the abandoned boot.
-  - A lease timeout counts as host loss: retryable, and the host is recycled.
-- **Tests:** in core with the fake runtime: the host dies mid-compile, mid-test
-  and during grading; a lease stalls; a job sharing the dead host is retried
-  and scores normally.
+- **Distinct outcome:** `VmExit.reason` and `VmFailure.kind` have
+  `host_lost`. `RemoteVmProvider` reports it for its VMs when the channel
+  closes, and its leases reject with `HostLostError`. The pool records why it
+  killed a host (`lose(reason)`): an oversized or invalid message, or no
+  heartbeat answer; VMs report that as the detail.
+- **Abort and retry:** `runJob` abandons an attempt on `host_lost` in any
+  phase (compilation, the grader VM, a test's student VM: lease, load, call or
+  exit) and grades the job again from scratch with a fresh deadline. It is
+  never mapped to a compile error or a test score.
+- **Isolated retry:** the retry uses `VmProvider.isolated()`, which
+  `ProcessPool` implements with host processes of its own for that job (one
+  per role, one slot, no warm VMs). `JobResult.retried` records why the job
+  was graded again, and the CLI's summary line shows it. Losing a host again
+  makes the job an `infrastructure_error` ("lost twice, the second time while
+  grading only this submission"). This also covers the unexplained
+  intermittent host exit, whose cause is still open.
+- **Cancellable leases:** `lease(runtime, options, signal)` takes an
+  `AbortSignal`, and `runJob` bounds every lease by the job deadline; running
+  out of job time while leasing is a job timeout during grading, and an
+  `infrastructure_error` before compilation. `RemoteVmProvider` disposes
+  a VM that arrives after its lease was aborted, `LocalVmProvider` disposes the
+  abandoned boot, and the pool stops waiting for a free slot.
+- **Lease timeout, in the pool:** only the pool can tell waiting for capacity
+  from a slow host, so it applies the lease timeout (`leaseTimeoutMs`, 60 s)
+  only once it has picked a host: to the host starting and handing out a VM.
+  A host that doesn't is reported as lost (`HostLostError`) and retired; the
+  heartbeat can't catch it, because the main thread stays responsive while a
+  boot hangs in worker threads. A full pool is bounded by the job deadline
+  only, and is never mistaken for a lost host.
+- **Leaked slots:** a slot used to be freed only when its VM reported its
+  exit, so a VM whose teardown hung kept its slot forever. Now a disposed VM
+  that hasn't reported its exit within 10 s frees its slot anyway, and its
+  host process is retired (killed once its other VMs are done).
+- **Tests:** core tests with a provider that loses or stalls chosen leases:
+  host lost during compilation, for the grader VM and for a test's student
+  VM, lost again in isolation, a lease reporting its host lost, and job time
+  running out while leasing. An integration test checks that a pool whose
+  hosts can't hand out a VM within the lease timeout retires them and reports
+  them as lost. The slot reclaim for a hung teardown is untested. The integration test of a host killed for an oversized
+  message now expects the isolated retry and then an `infrastructure_error`.
 
 ## 5. Node 26 and deployment guidance [3]
 

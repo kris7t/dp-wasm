@@ -72,7 +72,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 5. **Finish.** The grader returns, the host aggregates the test records into the result, and the grader VM is discarded.
    - Tests the grader leaves open are recorded with status `error`.
    - During grading, expiry of the overall job wall-clock deadline produces `grader_error`. An open test gets status `error` if it had no prior outcome.
-   - A host-process crash makes the job retryable (`infrastructure_error`).
+   - **Losing a host process** (it died, stopped answering, sent an invalid message, or took longer than the lease timeout, 60 s, to start and hand out a VM) is never charged to a submission: it may have been caused by another job sharing the process. The job is abandoned in whatever phase it was and graded again from scratch on isolated host processes, which serve only that job, and `retried` records why. Losing a host again while grading only that submission makes it an `infrastructure_error` for review. Waiting for a free slot is not a lost host: it is bounded only by the job deadline, and running out of job time while waiting is reported like any job timeout during grading, and as an `infrastructure_error` before compilation. A disposed VM that doesn't report its exit within 10 s frees its slot anyway, and its host process is retired.
 
 Tests within a job run one after another, because the grader is sequential. Different jobs run in parallel up to the pool's capacity.
 
@@ -241,6 +241,7 @@ interface JobResult {
   submission: string;
   status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
   error?: string; // for grader_error and infrastructure_error
+  retried?: string; // why the job was graded again in isolation (a host process was lost)
   compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
   log?: string; // grader VM output, for assignment authors
   tests: {
@@ -465,6 +466,5 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
 - Compiling grader scripts once per assignment instead of evaluating them for every job.
-- Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill), failing the jobs they served with `infrastructure_error`; not reproduced with `--debug` yet.
-- Telling a student-caused VM crash apart from a host-process crash caused by someone else, so that the latter becomes a retryable `infrastructure_error`.
+- Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again in isolation (see `retried`), but the cause is unknown.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI.

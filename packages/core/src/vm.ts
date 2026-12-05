@@ -15,8 +15,12 @@ export interface VmOptions {
   payloadBytes: number;
 }
 
-/** Why a VM stopped. `disposed` is the normal end of a VM's life. */
-export type VmExitReason = "disposed" | "crashed" | "output_limit" | "timeout";
+/**
+ * Why a VM stopped. `disposed` is the normal end of a VM's life. `host_lost`
+ * means the process running it died or was killed, which may have nothing to
+ * do with this VM: other VMs share the process.
+ */
+export type VmExitReason = "disposed" | "crashed" | "output_limit" | "timeout" | "host_lost";
 
 export type VmOutputChunk = [stream: "stdout" | "stderr", text: string];
 
@@ -31,7 +35,7 @@ export interface VmExit {
 
 /** Failures of a VM operation. Measured and enforced by the host. */
 export interface VmFailure {
-  kind: "crashed" | "output_limit" | "protocol_error" | "timeout";
+  kind: "crashed" | "output_limit" | "protocol_error" | "timeout" | "host_lost";
   detail?: string | undefined;
 }
 
@@ -99,6 +103,22 @@ export interface RuntimeAdapter {
 
 /** Source of fresh VMs; may run them locally or in other processes. */
 export interface VmProvider {
-  lease(runtime: string, options: VmOptions): Promise<Vm>;
+  /**
+   * Boots or hands out a VM. Rejects with {@link HostLostError} if the
+   * process that would run it is lost (or, for providers that bound it, takes
+   * too long to hand out the VM), and with `signal`'s reason once it is
+   * aborted (a VM that arrives later is disposed).
+   */
+  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm>;
+  /**
+   * A provider whose VMs share no process with any other job's, for grading a
+   * job again after its host process was lost. Close it after the job.
+   */
+  isolated?(): VmProvider;
   close(): Promise<void>;
+}
+
+/** The process that runs (or would run) a VM was lost. */
+export class HostLostError extends Error {
+  override name = "HostLostError";
 }

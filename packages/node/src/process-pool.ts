@@ -1,15 +1,12 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
-
-import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
+/**
+ * A pool of sandbox host processes, per role, handing out their VMs: slots,
+ * waiting for capacity, recycling, the lease timeout, and isolated host
+ * processes for retried jobs.
+ */
 import {
-  type Channel,
+  abortable,
+  HostLostError,
   maxMessageBytes,
-  RemoteVmProvider,
-  RpcClosedError,
-  RpcPeer,
   type Vm,
   type VmOptions,
   type VmProvider,
@@ -17,7 +14,16 @@ import {
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/protocol";
 
-import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
+import {
+  type ConfineMode,
+  type Confinement,
+  Confiner,
+  fromEnvironment,
+  parseConfineMode,
+  parseSandboxUser,
+  type SandboxUser,
+} from "./confinement.ts";
+import { type HostCapacity, HostProcess, installationRoot } from "./host.ts";
 
 export interface ProcessPoolOptions {
   /** Host processes for student VMs (untrusted code). Default 1. */
@@ -62,70 +68,20 @@ export interface ProcessPoolOptions {
    * process keeping to the default limits may send (see `maxMessageBytes`).
    */
   maxMessageBytes?: number;
+  /**
+   * How long a host process may take to start and hand out a VM before it
+   * counts as lost (`HostLostError`) and gets no more leases. Waiting for a
+   * free slot doesn't count. Default 60 s; a VM boots in well under a second.
+   */
+  leaseTimeoutMs?: number;
   /** Receives notable events, such as a host process being OOM-killed. */
   log?: (message: string) => void;
 }
 
-export type ConfineMode = "auto" | "cgroup" | "none";
-export interface UserId {
-  uid: number;
-  gid: number;
-}
-export type SandboxUsers = Record<VmRole, UserId>;
-export type SandboxUser = "auto" | "required" | "none" | SandboxUsers;
-
-/** Parses a `--confine` value or `DP_WASM_CONFINE`. */
-export function parseConfineMode(value: string): ConfineMode | undefined {
-  return value === "auto" || value === "cgroup" || value === "none" ? value : undefined;
-}
-
-/**
- * Parses a `--sandbox-user` value or `DP_WASM_SANDBOX_USER`: `auto`,
- * `required`, `none`, or the students' and the graders' users as
- * `<uid>[:<gid>],<uid>[:<gid>]`, which must differ.
- */
-export function parseSandboxUser(value: string): SandboxUser | undefined {
-  if (value === "auto" || value === "required" || value === "none") return value;
-  const [student, grader, ...rest] = value.split(",").map(parseUserId);
-  if (student === undefined || grader === undefined || rest.length > 0) return undefined;
-  if (student.uid === grader.uid) return undefined;
-  return { student, grader };
-}
-
-function parseUserId(value: string): UserId | undefined {
-  const match = /^(\d+)(?::(\d+))?$/.exec(value.trim());
-  if (match === null) return undefined;
-  const uid = Number(match[1]);
-  return { uid, gid: match[2] === undefined ? uid : Number(match[2]) };
-}
-
-function fromEnvironment<T>(name: string, parse: (value: string) => T | undefined): T | undefined {
-  const value = process.env[name];
-  if (value === undefined || value === "") return undefined;
-  const parsed = parse(value);
-  if (parsed === undefined) throw new Error(`invalid ${name}: ${value}`);
-  return parsed;
-}
-
-/** How host processes are confined, as determined by {@link ProcessPool.confinement}. */
-export interface Confinement {
-  /** The delegated cgroup, or why there is none. */
-  cgroup: { root: string } | { unavailable: string };
-  /** The users host processes run as, per role, if switched. */
-  users: SandboxUsers | null;
-}
-
-const HEARTBEAT_MS = 5_000;
 const LEASE_ATTEMPTS = 2;
+/** How long a disposed VM may take to report its exit before its slot is reclaimed. */
+const DISPOSE_GRACE_MS = 10_000;
 const MiB = 1024 * 1024;
-const BASE_MEMORY = 128 * MiB;
-/** Default users: `nobody` for students, the id below it for graders. */
-const DEFAULT_USERS: SandboxUsers = {
-  student: { uid: 65534, gid: 65534 },
-  grader: { uid: 65533, gid: 65533 },
-};
-const CAP_SETGID = 6n;
-const CAP_SETUID = 7n;
 
 /**
  * Runs VMs in long-lived child processes under Node's permission model:
@@ -135,10 +91,11 @@ const CAP_SETUID = 7n;
  */
 export class ProcessPool implements VmProvider {
   readonly #options: Required<Omit<ProcessPoolOptions, "user">>;
-  readonly #users: SandboxUsers | null;
-  readonly #delegation: Promise<CgroupDelegation | { unavailable: string }>;
+  readonly #confiner: Confiner;
   readonly #groups: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
   readonly #waiting: Record<VmRole, (() => void)[]> = { student: [], grader: [] };
+  /** Host processes of {@link isolated} providers. */
+  readonly #isolated = new Set<HostProcess>();
   #closed = false;
 
   constructor(options: ProcessPoolOptions = {}) {
@@ -154,62 +111,151 @@ export class ProcessPool implements VmProvider {
       vmMemoryBytes: options.vmMemoryBytes ?? { student: 256 * MiB, grader: 512 * MiB },
       vmOverheadBytes: options.vmOverheadBytes ?? 320 * MiB,
       maxMessageBytes: options.maxMessageBytes ?? maxMessageBytes(DEFAULT_LIMITS),
+      leaseTimeoutMs: options.leaseTimeoutMs ?? 60_000,
       log: options.log ?? (() => undefined),
     };
-    this.#users = resolveUsers(
-      options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
-    );
-    this.#delegation =
-      this.#options.confine === "none"
-        ? Promise.resolve({ unavailable: "disabled" })
-        : CgroupDelegation.acquire().then((result) =>
-            result.ok ? result.delegation : { unavailable: result.reason },
-          );
+    this.#confiner = new Confiner({
+      ...this.#options,
+      user: options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
+    });
   }
 
   /**
    * How host processes will be confined. Rejects if `confine: "cgroup"` was
    * requested but no delegated cgroup is available.
    */
-  async confinement(): Promise<Confinement> {
-    const delegation = await this.#delegation;
-    if (!(delegation instanceof CgroupDelegation)) {
-      if (this.#options.confine === "cgroup") {
-        throw new Error(`cgroup confinement is not available: ${delegation.unavailable}`);
-      }
-      return { cgroup: delegation, users: this.#users };
-    }
-    return { cgroup: { root: delegation.root }, users: this.#users };
+  confinement(): Promise<Confinement> {
+    return this.#confiner.confinement();
   }
 
-  async lease(runtime: string, options: VmOptions): Promise<Vm> {
+  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
     // A host process may die between being picked and answering; try another.
     for (let attempt = 1; ; attempt++) {
-      const host = await this.#acquire(options.role);
+      // Waiting for a free slot is bounded by `signal` only: a full pool is
+      // not a lost host.
+      const host = await this.#acquire(options.role, signal);
       try {
-        await host.ready;
-        const vm = await host.provider.lease(runtime, options);
-        void vm.exited.then(() => {
-          this.#release(host);
-        });
-        return vm;
+        const vm = await this.#leaseFrom(host, runtime, options, signal);
+        return this.#trackSlot(host, vm);
       } catch (error) {
         this.#release(host);
-        if (!(error instanceof RpcClosedError) || attempt >= LEASE_ATTEMPTS) throw error;
+        if (!(error instanceof HostLostError) || signal?.aborted || attempt >= LEASE_ATTEMPTS) {
+          throw error;
+        }
       }
     }
+  }
+
+  /**
+   * Host processes of its own for one job: one per role, with one slot and
+   * no warm VMs, shared with no other job. Close it after the job.
+   */
+  isolated(): VmProvider {
+    const hosts = new Map<VmRole, HostProcess>();
+    let closed = false;
+    return {
+      lease: async (runtime, options, signal) => {
+        if (closed || this.#closed) throw new Error("process pool is closed");
+        let host = hosts.get(options.role);
+        if (host?.alive !== true) {
+          host = this.#spawn(options.role, { slots: 1, warm: 0 });
+          this.#isolated.add(host);
+          hosts.set(options.role, host);
+        }
+        return this.#leaseFrom(host, runtime, options, signal);
+      },
+      close: () => {
+        closed = true;
+        for (const host of hosts.values()) host.kill();
+        return Promise.resolve();
+      },
+    };
+  }
+
+  /**
+   * Leases a VM from `host`, which must start and hand it out within the
+   * lease timeout. A host process that doesn't is reported as lost and gets
+   * no more leases: the main thread may still answer heartbeats while a VM
+   * boot hangs in its worker threads.
+   */
+  async #leaseFrom(
+    host: HostProcess,
+    runtime: string,
+    options: VmOptions,
+    signal: AbortSignal | undefined,
+  ): Promise<Vm> {
+    const { leaseTimeoutMs } = this.#options;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => {
+      timeout.abort(
+        new HostLostError(`no VM became available within ${String(leaseTimeoutMs)} ms`),
+      );
+    }, leaseTimeoutMs);
+    const bounded =
+      signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
+    try {
+      await abortable(host.ready, bounded);
+      return await host.provider.lease(runtime, options, bounded);
+    } catch (error) {
+      if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
+        this.#options.log(
+          `retired a ${host.role} host process: no VM within ${String(leaseTimeoutMs)} ms`,
+        );
+        host.retiring = true;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Frees the VM's slot once it has exited. A disposed VM that doesn't report
+   * its exit in time (its teardown hangs in the host process) frees its slot
+   * anyway, and its host process is retired: killed once its other VMs are
+   * done, which also ends the stuck one.
+   */
+  #trackSlot(host: HostProcess, vm: Vm): Vm {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.#release(host);
+    };
+    void vm.exited.then(release);
+    const dispose = () => {
+      vm.dispose();
+      if (released) return;
+      setTimeout(() => {
+        if (released) return;
+        this.#options.log(`retired a ${host.role} host process: a VM did not stop`);
+        host.retiring = true;
+        release();
+      }, DISPOSE_GRACE_MS).unref();
+    };
+    return {
+      runtime: vm.runtime,
+      exited: vm.exited,
+      compile: (...args) => vm.compile(...args),
+      load: (...args) => vm.load(...args),
+      call: (...args) => vm.call(...args),
+      runGrader: (...args) => vm.runGrader(...args),
+      dispose,
+    };
   }
 
   /** Stops all host processes. */
   close(): Promise<void> {
     this.#closed = true;
-    for (const host of [...this.#groups.student, ...this.#groups.grader]) host.kill();
+    for (const host of [...this.#groups.student, ...this.#groups.grader, ...this.#isolated]) {
+      host.kill();
+    }
     for (const waiters of Object.values(this.#waiting))
       for (const wake of waiters.splice(0)) wake();
     return Promise.resolve();
   }
 
-  async #acquire(role: VmRole): Promise<HostProcess> {
+  async #acquire(role: VmRole, signal?: AbortSignal): Promise<HostProcess> {
     const { slotsPerProcess } = this.#options;
     const limit =
       role === "student" ? this.#options.studentProcesses : this.#options.graderProcesses;
@@ -224,11 +270,33 @@ export class ProcessPool implements VmProvider {
         return free;
       }
       if (group.filter((h) => h.alive && !h.retiring).length < limit) {
-        group.push(this.#spawn(role));
+        group.push(this.#spawn(role, { slots: slotsPerProcess, warm: this.#options.warm }));
         continue;
       }
-      await new Promise<void>((resolve) => this.#waiting[role].push(resolve));
+      await this.#wait(role, signal);
     }
+  }
+
+  /** Waits until a host process of `role` may have a free slot. */
+  #wait(role: VmRole, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const waiters = this.#waiting[role];
+      const onAbort = () => {
+        const index = waiters.indexOf(wake);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(signal?.reason as Error);
+      };
+      const wake = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      waiters.push(wake);
+    });
   }
 
   #release(host: HostProcess): void {
@@ -237,8 +305,8 @@ export class ProcessPool implements VmProvider {
     this.#waiting[host.role].shift()?.();
   }
 
-  #spawn(role: VmRole): HostProcess {
-    const host = new HostProcess(role);
+  #spawn(role: VmRole, capacity: HostCapacity): HostProcess {
+    const host = new HostProcess(role, capacity);
     host.ready = this.#start(host).catch((error: unknown) => {
       host.kill();
       this.#remove(host);
@@ -251,217 +319,18 @@ export class ProcessPool implements VmProvider {
     const group = this.#groups[host.role];
     const index = group.indexOf(host);
     if (index >= 0) group.splice(index, 1);
+    this.#isolated.delete(host);
     // Waiters may now spawn a replacement.
     for (const wake of this.#waiting[host.role].splice(0)) wake();
   }
 
   async #start(host: HostProcess): Promise<void> {
-    const cgroup = await this.#cgroup(host.role);
-    const entry = fileURLForSibling("host-process");
-    const args = [
-      "--permission",
-      // VMs run in worker threads; the permission model applies there too.
-      "--allow-worker",
-      ...this.#options.readPaths.map((path) => `--allow-fs-read=${join(path, "*")}`),
-      "--disallow-code-generation-from-strings",
-      // Only to make itself the preferred OOM victim (see host-process.ts).
-      "--allow-fs-write=/proc/self/oom_score_adj",
-      "--no-warnings",
-      ...conditionFlags(),
-      entry,
-      JSON.stringify({ warm: this.#options.warm }),
-    ];
-    const child = spawn(process.execPath, args, {
-      // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
-      stdio: ["pipe", "ignore", this.#options.inheritStderr ? "inherit" : "ignore", "pipe"],
-      env: {},
-      ...(this.#users?.[host.role] ?? {}),
-    });
-    const input = child.stdio[CHANNEL_FD];
-    if (!(input instanceof Readable) || child.stdin === null) {
-      throw new Error("no channel to the host process");
-    }
-    host.attach(
-      child,
-      streamChannel(input, child.stdin, {
-        maxMessageBytes: this.#options.maxMessageBytes,
-        onInvalid: (reason) => {
-          this.#options.log(`killed a ${host.role} host process: ${reason}`);
-          host.kill();
-        },
-      }),
-    );
-    child.once("exit", () => {
+    const cgroup = await this.#confiner.cgroup(host.role, host.capacity);
+    const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
+    const user = this.#confiner.users?.[host.role];
+    await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
       this.#remove(host);
-      if (cgroup !== null) void this.#cleanUp(cgroup);
+      if (cgroup !== null) void this.#confiner.release(cgroup);
     });
-    // The process only gets work once it is confined: leases wait for `ready`.
-    if (child.pid !== undefined) {
-      if (cgroup !== null) await cgroup.add(child.pid);
-    }
-  }
-
-  async #cgroup(role: VmRole): Promise<SandboxCgroup | null> {
-    const delegation = await this.#delegation;
-    if (!(delegation instanceof CgroupDelegation)) {
-      if (this.#options.confine === "cgroup") {
-        throw new Error(`cgroup confinement is not available: ${delegation.unavailable}`);
-      }
-      return null;
-    }
-    return delegation.create(this.#limits(role));
-  }
-
-  /**
-   * A disposed VM frees its memory only once its threads have terminated,
-   * while its slot is already reused; so each slot may briefly hold two full
-   * VMs (one shutting down), next to the warm ones.
-   */
-  #limits(role: VmRole): CgroupLimits {
-    const { slotsPerProcess: slots, warm, vmOverheadBytes } = this.#options;
-    const vms = 2 * slots + warm;
-    return {
-      memoryBytes: vms * (this.#options.vmMemoryBytes[role] + vmOverheadBytes) + BASE_MEMORY,
-      // Threads count as well: about a dozen per VM.
-      pids: 64 + 16 * vms,
-      // Graders keep running smoothly when students saturate the CPUs.
-      cpuWeight: role === "grader" ? 200 : 100,
-    };
-  }
-
-  async #cleanUp(cgroup: SandboxCgroup): Promise<void> {
-    if (await cgroup.oomKilled()) {
-      this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
-    }
-    await cgroup.remove();
-  }
-}
-
-function resolveUsers(user: SandboxUser): SandboxUsers | null {
-  switch (user) {
-    case "none":
-      return null;
-    case "auto":
-      return canSwitchUser() ? DEFAULT_USERS : null;
-    case "required":
-      if (!canSwitchUser()) {
-        throw new Error(
-          "switching the sandbox user requires running as root with CAP_SETUID and CAP_SETGID",
-        );
-      }
-      return DEFAULT_USERS;
-    default:
-      return user;
-  }
-}
-
-/**
- * Whether this process may start processes as another user: it must be root
- * with `CAP_SETUID` and `CAP_SETGID`, which a container may have dropped.
- */
-function canSwitchUser(): boolean {
-  if (process.getuid?.() !== 0) return false;
-  if (process.platform !== "linux") return true;
-  const status = readFileSync("/proc/self/status", "utf8");
-  const effective = /^CapEff:\s*([0-9a-f]+)$/m.exec(status)?.[1];
-  if (effective === undefined) return true;
-  const capabilities = BigInt(`0x${effective}`);
-  return [CAP_SETGID, CAP_SETUID].every((bit) => ((capabilities >> bit) & 1n) === 1n);
-}
-
-class HostProcess {
-  readonly role: VmRole;
-  /** Resolves once the process is started and confined. */
-  ready: Promise<void> = Promise.resolve();
-  #provider: RemoteVmProvider | undefined;
-  #child: ChildProcess | undefined;
-  #channel: Channel | undefined;
-  #heartbeat: ReturnType<typeof setInterval> | undefined;
-  active = 0;
-  leases = 0;
-  retiring = false;
-  alive = true;
-
-  constructor(role: VmRole) {
-    this.role = role;
-  }
-
-  get provider(): RemoteVmProvider {
-    if (this.#provider === undefined) throw new Error("host process is not started");
-    return this.#provider;
-  }
-
-  attach(child: ChildProcess, channel: Channel): void {
-    this.#child = child;
-    this.#channel = channel;
-    // Failed signals are reported as errors; without a listener they would throw.
-    child.on("error", () => undefined);
-    const peer = new RpcPeer(channel);
-    this.#provider = new RemoteVmProvider(peer);
-    child.once("exit", () => {
-      this.alive = false;
-      clearInterval(this.#heartbeat);
-      channel.close();
-    });
-    // The main thread of a host process never runs VM code, so it should
-    // always answer; if it doesn't, the process is killed.
-    this.#heartbeat = setInterval(() => {
-      const timer = setTimeout(() => {
-        this.kill();
-      }, HEARTBEAT_MS);
-      peer.request("ping", null).then(
-        () => {
-          clearTimeout(timer);
-        },
-        () => {
-          clearTimeout(timer);
-        },
-      );
-    }, HEARTBEAT_MS);
-    this.#heartbeat.unref();
-  }
-
-  /**
-   * Stops the process: SIGKILL, and closing the channel, on which a
-   * host process exits by itself. The latter matters for a coordinator that
-   * may not signal processes of other users (no `CAP_KILL`, e.g. in a
-   * container with all capabilities dropped); a hung host process can only
-   * be stopped by the signal.
-   */
-  kill(): void {
-    this.alive = false;
-    this.#child?.kill("SIGKILL");
-    this.#channel?.close();
-  }
-}
-
-/** Path of a module next to this one, as source (`.ts`) or built (`.js`). */
-function fileURLForSibling(name: string): string {
-  const extension = import.meta.filename.endsWith(".ts") ? ".ts" : ".js";
-  return join(import.meta.dirname, `${name}${extension}`);
-}
-
-/** `--conditions` flags of this process, so children resolve packages the same way. */
-function conditionFlags(): string[] {
-  const flags: string[] = [];
-  const argv = process.execArgv;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg.startsWith("--conditions=")) flags.push(arg);
-    else if ((arg === "--conditions" || arg === "-C") && argv[i + 1] !== undefined) {
-      flags.push(`--conditions=${argv[++i] ?? ""}`);
-    }
-  }
-  return flags;
-}
-
-/** The nearest ancestor directory of this module that contains `node_modules`. */
-function installationRoot(): string {
-  let dir = import.meta.dirname;
-  for (;;) {
-    if (existsSync(join(dir, "node_modules"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return import.meta.dirname;
-    dir = parent;
   }
 }

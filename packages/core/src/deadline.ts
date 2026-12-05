@@ -50,6 +50,40 @@ export function within<T>(work: Promise<T>, ...deadlines: Deadline[]): Promise<T
   return Promise.race([work, ...deadlines.map((d) => d.promise)]);
 }
 
+/**
+ * Waits for `work` unless `signal` aborts first, in which case it rejects
+ * with the signal's reason and passes `work`'s eventual value to `discard`.
+ */
+export function abortable<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  discard: (value: T) => void = () => undefined,
+): Promise<T> {
+  if (signal === undefined) return work;
+  if (signal.aborted) {
+    work.then(discard, () => undefined);
+    return Promise.reject(signal.reason as Error);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      work.then(discard, () => undefined);
+      reject(signal.reason as Error);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) discard(value);
+        else resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 /** A cumulative time budget for sequential operations at the runtime boundary. */
 export class ExecutionBudget {
   readonly #limitMs: number;

@@ -1,0 +1,208 @@
+/**
+ * Using a {@link VmProvider} served on the other end of an {@link RpcPeer}.
+ */
+import { dispatchGraderRequest, type GraderHost, GraderRequest } from "@dp-wasm/protocol";
+import type * as z from "zod";
+
+import { abortable } from "../deadline.ts";
+import { RpcClosedError, type RpcPeer } from "../rpc.ts";
+import {
+  type CompileOutcome,
+  type GraderCode,
+  type GraderRun,
+  HostLostError,
+  type Outcome,
+  type Vm,
+  type VmCallOutcome,
+  type VmExit,
+  type VmOptions,
+  type VmProvider,
+} from "../vm.ts";
+import {
+  CallOutcome,
+  CompileOutcomeSchema,
+  ExitedEvent,
+  GraderRequestParams,
+  GraderRunOutcome,
+  LeaseResult,
+  LoadOutcome,
+} from "./wire.ts";
+
+const HOST_EXITED = "the host process exited";
+
+/** A {@link VmProvider} whose VMs live on the other end of `peer`. */
+export class RemoteVmProvider implements VmProvider {
+  readonly #peer: RpcPeer;
+  readonly #vms = new Map<number, RemoteVm>();
+  #lost: string | undefined;
+
+  constructor(peer: RpcPeer) {
+    this.#peer = peer;
+    peer.onEvent("exited", (params) => {
+      const event = ExitedEvent.safeParse(params);
+      if (event.success) this.#vms.get(event.data.vmId)?.markExited(event.data.exit);
+    });
+    peer.handle("graderRequest", async (params) => {
+      const { vmId, request } = GraderRequestParams.parse(params);
+      const host = this.#vms.get(vmId)?.graderHost;
+      if (host === undefined) throw new Error("no grader is running in this VM");
+      return dispatchGraderRequest(host, GraderRequest.parse(request));
+    });
+    peer.onClose(() => {
+      const detail = this.lostReason;
+      for (const vm of [...this.#vms.values()]) vm.markExited({ reason: "host_lost", detail });
+      this.#vms.clear();
+    });
+  }
+
+  /** Why the other end is gone, as reported to its VMs. */
+  get lostReason(): string {
+    return this.#lost ?? HOST_EXITED;
+  }
+
+  /** Records why the other end is about to be closed; its VMs report this. */
+  lose(reason: string): void {
+    this.#lost ??= reason;
+  }
+
+  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+    const leased = this.#peer
+      .request("lease", { runtime, options })
+      .then((result) => LeaseResult.parse(result).vmId);
+    let vmId: number;
+    try {
+      vmId = await abortable(leased, signal, (lateId) => {
+        this.#peer.request("dispose", { vmId: lateId }).catch(() => undefined);
+      });
+    } catch (error) {
+      throw error instanceof RpcClosedError ? new HostLostError(this.lostReason) : error;
+    }
+    const vm = new RemoteVm(this.#peer, vmId, runtime, () => this.#vms.delete(vmId), this);
+    this.#vms.set(vmId, vm);
+    return vm;
+  }
+
+  close(): Promise<void> {
+    this.#peer.close();
+    return Promise.resolve();
+  }
+}
+
+class RemoteVm implements Vm {
+  readonly runtime: string;
+  readonly exited: Promise<VmExit>;
+  graderHost: GraderHost | undefined;
+  readonly #peer: RpcPeer;
+  readonly #vmId: number;
+  readonly #forget: () => void;
+  readonly #provider: RemoteVmProvider;
+  #resolveExited!: (exit: VmExit) => void;
+  #exit: VmExit | undefined;
+  #disposing = false;
+
+  constructor(
+    peer: RpcPeer,
+    vmId: number,
+    runtime: string,
+    forget: () => void,
+    provider: RemoteVmProvider,
+  ) {
+    this.#peer = peer;
+    this.#vmId = vmId;
+    this.runtime = runtime;
+    this.#forget = forget;
+    this.#provider = provider;
+    this.exited = new Promise((resolve) => {
+      this.#resolveExited = resolve;
+    });
+  }
+
+  /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */
+  #currentExit(): VmExit | undefined {
+    return this.#exit ?? (this.#disposing ? { reason: "disposed" } : undefined);
+  }
+
+  markExited(exit: VmExit): void {
+    if (this.#exit !== undefined) return;
+    this.#exit = exit;
+    this.#forget();
+    this.#resolveExited(exit);
+  }
+
+  compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
+    return this.#request(CompileOutcomeSchema, "compile", { source, fileName, timeoutMs });
+  }
+
+  load(
+    artifact: Uint8Array,
+    timeoutMs: number,
+    executionBudgetMs: number,
+  ): Promise<Outcome<undefined>> {
+    return this.#request(LoadOutcome, "load", { artifact, timeoutMs, executionBudgetMs });
+  }
+
+  call(payload: Uint8Array): Promise<VmCallOutcome> {
+    return this.#request(CallOutcome, "call", { payload });
+  }
+
+  async runGrader(
+    code: GraderCode,
+    host: GraderHost,
+    timeoutMs: number,
+  ): Promise<Outcome<GraderRun>> {
+    this.graderHost = host;
+    try {
+      return await this.#request(GraderRunOutcome, "runGrader", { code, timeoutMs });
+    } finally {
+      this.graderHost = undefined;
+    }
+  }
+
+  dispose(): void {
+    if (this.#currentExit() !== undefined) return;
+    this.#disposing = true;
+    const finish = () => {
+      this.markExited({ reason: "disposed" });
+    };
+    // The host sends the exit event (including output) before acknowledging disposal.
+    void this.#peer.request("dispose", { vmId: this.#vmId }).then(finish, finish);
+  }
+
+  async #request<T>(
+    schema: z.ZodType<T>,
+    method: string,
+    params: object,
+  ): Promise<T | VmOperationFailure> {
+    const stopped = this.#currentExit();
+    if (stopped !== undefined) return exitFailure(stopped);
+    try {
+      const result = await this.#peer.request(method, { vmId: this.#vmId, ...params });
+      const parsed = schema.safeParse(result);
+      if (parsed.success) return parsed.data;
+      return { ok: false, failure: { kind: "protocol_error", detail: `invalid ${method} reply` } };
+    } catch (error) {
+      const exit = this.#currentExit();
+      if (exit !== undefined) return exitFailure(exit);
+      if (error instanceof RpcClosedError) {
+        return { ok: false, failure: { kind: "host_lost", detail: this.#provider.lostReason } };
+      }
+      return { ok: false, failure: { kind: "crashed", detail: String(error) } };
+    }
+  }
+}
+
+type VmOperationFailure = Extract<Outcome<never>, { ok: false }>;
+
+function exitFailure(exit: VmExit): VmOperationFailure {
+  return {
+    ok: false,
+    failure: {
+      kind: exit.reason === "disposed" ? "crashed" : exit.reason,
+      ...detail(exit.detail ?? (exit.reason === "disposed" ? "disposed" : undefined)),
+    },
+  };
+}
+
+function detail(value: string | undefined): { detail?: string } {
+  return value === undefined ? {} : { detail: value };
+}
