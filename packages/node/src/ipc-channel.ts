@@ -14,7 +14,10 @@ export function childProcessChannel(child: ChildProcess): Channel {
       child.once("exit", handler);
       child.once("disconnect", handler);
     },
-    close: () => child.kill("SIGKILL"),
+    close: () => {
+      child.kill("SIGKILL");
+      if (child.connected) child.disconnect();
+    },
   };
 }
 

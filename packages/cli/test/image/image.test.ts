@@ -47,6 +47,19 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.match(run.stderr, /cgroup confinement is not available/);
   });
 
+  void it("grades without cgroups and without privileges when allowed", async () => {
+    const unprivileged = ["--cap-drop", "ALL", "--cap-add", "SETUID", "--cap-add", "SETGID"];
+    const run = await grade(
+      [...unprivileged, "-e", "DP_WASM_CONFINE=auto"],
+      "fib/submissions/good.exs",
+    );
+    assert.equal(run.code, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /dp-wasm-init/);
+    assert.match(run.stderr, /^sandbox: no cgroup confinement \(.*\), as uid 65534:65534$/m);
+    const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
+    assert.equal(result?.score, 15);
+  });
+
   void it("grades confined, as nobody", async () => {
     const run = await grade(CONFINED, "fib/submissions");
     assert.equal(run.code, 0, run.stderr);

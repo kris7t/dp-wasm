@@ -1,6 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
@@ -233,6 +232,8 @@ export class ProcessPool implements VmProvider {
       "--allow-worker",
       ...this.#options.readPaths.map((path) => `--allow-fs-read=${join(path, "*")}`),
       "--disallow-code-generation-from-strings",
+      // Only to make itself the preferred OOM victim (see host-process.ts).
+      "--allow-fs-write=/proc/self/oom_score_adj",
       "--no-warnings",
       ...conditionFlags(),
       entry,
@@ -252,7 +253,6 @@ export class ProcessPool implements VmProvider {
     // The process only gets work once it is confined: leases wait for `ready`.
     if (child.pid !== undefined) {
       if (cgroup !== null) await cgroup.add(child.pid);
-      await preferAsOomVictim(child.pid);
     }
   }
 
@@ -290,16 +290,6 @@ export class ProcessPool implements VmProvider {
     }
     await cgroup.remove();
   }
-}
-
-/**
- * Makes the kernel's OOM killer pick sandbox host processes before the
- * coordinator when memory runs out outside their own cgroup, e.g. at a
- * container's memory limit. Raising `oom_score_adj` needs no privileges.
- */
-async function preferAsOomVictim(pid: number): Promise<void> {
-  if (process.platform !== "linux") return;
-  await writeFile(`/proc/${String(pid)}/oom_score_adj`, "1000").catch(() => undefined);
 }
 
 function resolveUser(user: SandboxUser): { uid: number; gid: number } | null {
@@ -340,6 +330,8 @@ class HostProcess {
 
   attach(child: ChildProcess): void {
     this.#child = child;
+    // Failed signals are reported as errors; without a listener they would throw.
+    child.on("error", () => undefined);
     const peer = new RpcPeer(childProcessChannel(child));
     this.#provider = new RemoteVmProvider(peer);
     child.once("exit", () => {
@@ -364,9 +356,19 @@ class HostProcess {
     this.#heartbeat.unref();
   }
 
+  /**
+   * Stops the process: SIGKILL, and closing the IPC channel, on which a
+   * host process exits by itself. The latter matters for a coordinator that
+   * may not signal processes of other users (no `CAP_KILL`, e.g. in a
+   * container with all capabilities dropped); a hung host process can only
+   * be stopped by the signal.
+   */
   kill(): void {
     this.alive = false;
-    this.#child?.kill("SIGKILL");
+    const child = this.#child;
+    if (child === undefined) return;
+    child.kill("SIGKILL");
+    if (child.connected) child.disconnect();
   }
 }
 

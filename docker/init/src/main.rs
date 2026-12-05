@@ -12,9 +12,12 @@
 //! program (see [`apparmor::restore_default_profile`]); if that isn't
 //! possible, this refuses to run rather than leave the container unconfined.
 //!
-//! If the runtime already mounted the cgroup namespace read-write (e.g. a
-//! Kubernetes pod configured for it), none of this is needed, the runtime's
-//! AppArmor setting is left alone, and only the capability is dropped.
+//! None of this happens if the runtime already mounted the cgroup namespace
+//! read-write (e.g. a Kubernetes pod configured for it), if `DP_WASM_CONFINE`
+//! is `none`, or if the container lacks `CAP_SYS_ADMIN` (then it runs without
+//! privileges, and the grader decides whether it can do without cgroups). The
+//! runtime's AppArmor setting is then left alone, and only `CAP_SYS_ADMIN` is
+//! dropped, if the container has it at all.
 
 mod apparmor;
 mod capabilities;
@@ -24,6 +27,31 @@ use std::env;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
+/// The grader's setting for cgroup confinement (see `--confine`).
+const CONFINE_VARIABLE: &str = "DP_WASM_CONFINE";
+
+/// Whether the grader wants cgroups, from the same variable it reads. (A
+/// `--confine` flag overrides it there; this only decides whether to prepare.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confine {
+    /// `none`: don't touch the cgroup mount.
+    None,
+    /// `auto` or unset: prepare cgroups if this container has the privileges.
+    Auto,
+    /// `cgroup` (or anything else; the grader rejects invalid values).
+    Required,
+}
+
+impl Confine {
+    fn from_environment() -> Self {
+        match env::var(CONFINE_VARIABLE).as_deref() {
+            Ok("none") => Self::None,
+            Ok("auto" | "") | Err(_) => Self::Auto,
+            Ok(_) => Self::Required,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(program) = args.next() else {
@@ -31,21 +59,31 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
-    if !cgroup::writable() {
-        if let Err(error) = cgroup::remount_writable() {
+    let confine = Confine::from_environment();
+    if confine != Confine::None && !cgroup::writable() {
+        if capabilities::holds_sys_admin() {
+            if let Err(error) = cgroup::remount_writable() {
+                eprintln!(
+                    "dp-wasm-init: {} stays read-only ({error}); the remount needs \
+                     --security-opt apparmor=unconfined where AppArmor is enabled",
+                    cgroup::MOUNT_POINT
+                );
+            }
+            // The container was presumably started unconfined only for the remount.
+            if apparmor::unconfined()
+                && let Err(message) = apparmor::restore_default_profile()
+            {
+                eprintln!("dp-wasm-init: refusing to run unconfined: {message}");
+                return ExitCode::FAILURE;
+            }
+        } else if confine == Confine::Required {
+            // The grader will refuse to run; say how to fix it.
             eprintln!(
-                "dp-wasm-init: {} stays read-only ({error}); cgroup confinement needs \
-                 --cap-add SYS_ADMIN, and --security-opt apparmor=unconfined where AppArmor \
-                 is enabled",
+                "dp-wasm-init: {} is read-only; cgroup confinement needs --cap-add SYS_ADMIN, \
+                 and --security-opt apparmor=unconfined where AppArmor is enabled \
+                 (or -e {CONFINE_VARIABLE}=auto to grade without cgroups)",
                 cgroup::MOUNT_POINT
             );
-        }
-        // The container was presumably started unconfined only for the remount.
-        if apparmor::unconfined()
-            && let Err(message) = apparmor::restore_default_profile()
-        {
-            eprintln!("dp-wasm-init: refusing to run unconfined: {message}");
-            return ExitCode::FAILURE;
         }
     }
 

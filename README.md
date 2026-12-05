@@ -52,10 +52,22 @@ The image requires cgroup confinement and runs sandbox processes as `nobody`.
 namespace writable; it drops the capability before starting the grader.
 `--security-opt apparmor=unconfined` is needed where AppArmor denies the mount
 (e.g. Ubuntu); the entrypoint switches back to the runtime's default profile
-(`docker-default`, or Podman's `containers-default-*`) before starting the grader. Without them, grading fails with an explanation; add
-`-e DP_WASM_CONFINE=auto` to grade without cgroups instead. Set the container's
-own limits as usual (`--memory`, `--pids-limit`, `--network none`). See
-"Container image" in the architecture for the details.
+(`docker-default`, or Podman's `containers-default-*`) before starting the
+grader. Without them, grading fails with an explanation.
+
+To grade without cgroups instead, set `-e DP_WASM_CONFINE=auto`; then the
+container needs no extra privileges at all, and can even drop most of the
+default ones:
+
+```sh
+docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+  -e DP_WASM_CONFINE=auto -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions
+```
+
+(`SETUID`/`SETGID` let the grader run sandbox processes as `nobody`; `KILL`
+lets it stop a hung one.) Set the container's own limits as usual
+(`--memory`, `--pids-limit`, `--network none`). See "Container image" in the
+architecture for the details.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) lints and tests
 everything, builds the image, smoke-tests it (confined grading of the example
