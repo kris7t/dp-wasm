@@ -106,24 +106,51 @@ export async function runningUids(proc = "/proc"): Promise<Set<number>> {
 }
 
 /**
- * Why `proc` may not show every process, if it may not: what is mounted
- * there last (on top) must be a proc filesystem without `hidepid`, which
- * hides processes of other users.
+ * Why `proc` may not show every process, if it may not: the mount on top
+ * there must be a proc filesystem without `hidepid`, which hides processes
+ * of other users. Mounts stacked at the same point form a chain, each the
+ * parent of the next (by mount id, not by the order of the lines); anything
+ * else is ambiguous, hence refused.
  */
 function incompleteProc(mountinfo: string, proc: string): string | null {
-  let options: string | undefined;
+  const mounts: { id: string; parent: string; type: string; options: string }[] = [];
   for (const line of mountinfo.split("\n")) {
-    // Mount point is the fifth field; after " - " come the type, source and options.
+    // Mount id, parent id, device, root and mount point come first; after
+    // " - " come the type, source and options.
     const [fields, rest] = line.split(" - ");
-    if (fields?.split(" ")[4] !== proc || rest === undefined) continue;
-    const [type, , superOptions] = rest.split(" ");
-    options = type === "proc" ? (superOptions ?? "") : undefined;
+    const [id, parent, , , point] = fields?.split(" ") ?? [];
+    if (point !== proc || id === undefined || parent === undefined || rest === undefined) continue;
+    const [type = "", , options = ""] = rest.split(" ");
+    mounts.push({ id, parent, type, options });
   }
-  if (options === undefined) return `${proc} is not a proc filesystem`;
-  const hidepid = /(?:^|,)(hidepid=[^,]+)/.exec(options)?.[1];
+  if (mounts.length === 0) return `nothing is mounted at ${proc}`;
+  const tops = mounts.filter((mount) => !mounts.some((other) => other.parent === mount.id));
+  const top = tops[0];
+  if (top === undefined || tops.length > 1 || !isChain(mounts, top)) {
+    return `the mounts at ${proc} are ambiguous`;
+  }
+  if (top.type !== "proc") return `${proc} is not a proc filesystem`;
+  const hidepid = /(?:^|,)(hidepid=[^,]+)/.exec(top.options)?.[1];
   return hidepid === undefined || hidepid === "hidepid=0" || hidepid === "hidepid=off"
     ? null
     : `${proc} is mounted with ${hidepid}`;
+}
+
+interface MountIds {
+  id: string;
+  parent: string;
+}
+
+/** Whether following parents down from `top` passes through every one of `mounts`. */
+function isChain(mounts: MountIds[], top: MountIds): boolean {
+  const passed = new Set([top.id]);
+  for (let mount = top; ;) {
+    const below = mounts.find((other) => other.id === mount.parent);
+    if (below === undefined || passed.has(below.id)) break;
+    passed.add(below.id);
+    mount = below;
+  }
+  return passed.size === mounts.length;
 }
 
 function code(error: unknown): string | undefined {

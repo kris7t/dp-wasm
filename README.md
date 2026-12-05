@@ -57,7 +57,8 @@ is possible; a range such as `1900000000-1900099999` picks other uids, and
 `<uid>[:<gid>],<uid>[:<gid>]` fixed ones for students and graders). A uid
 is never handed out while a process has it, but graders running side by side
 on one host, outside containers, need disjoint ranges: both could pick the
-same free uid at once. Both settings can also come from
+same free uid at once. Host processes never run as root: a grader running as
+root that can't give them users of their own refuses to start. Both settings can also come from
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
 

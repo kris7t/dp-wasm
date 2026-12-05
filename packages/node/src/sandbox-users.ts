@@ -65,17 +65,34 @@ const CAP_SETGID = 6n;
 const CAP_SETUID = 7n;
 
 /**
- * The users host processes run as, for a setting; throws if it is `required`
- * but switching users isn't possible.
+ * The users host processes run as, for a setting (`null`: this process's).
+ * Throws if it is `required` but switching users isn't possible, and if host
+ * processes would run as root, whatever the setting: an escape from the
+ * sandbox would then have the machine (or the container).
  */
-export function resolveUsers(user: SandboxUser): UserAssignment | null {
+export function resolveUsers(
+  user: SandboxUser,
+  asRoot: boolean = process.getuid?.() === 0,
+): UserAssignment | null {
+  const users = chooseUsers(user, asRoot);
+  if (users === null && asRoot) {
+    throw new Error(
+      "host processes don't run as root: give them users of their own (on Linux, " +
+        "with CAP_SETUID and CAP_SETGID; elsewhere, fixed ones as " +
+        "<uid>[:<gid>],<uid>[:<gid>]), or run as another user",
+    );
+  }
+  return users;
+}
+
+function chooseUsers(user: SandboxUser, asRoot: boolean): UserAssignment | null {
   switch (user) {
     case "none":
       return null;
     case "auto":
-      return canSwitchUser() ? { kind: "range", range: DEFAULT_UID_RANGE } : null;
+      return canSwitchUser(asRoot) ? { kind: "range", range: DEFAULT_UID_RANGE } : null;
     case "required":
-      if (!canSwitchUser()) {
+      if (!canSwitchUser(asRoot)) {
         throw new Error(
           "switching the sandbox user requires running on Linux as root with CAP_SETUID and CAP_SETGID",
         );
@@ -92,8 +109,8 @@ export function resolveUsers(user: SandboxUser): UserAssignment | null {
  * dropped, and on Linux, where it can tell which uids are free (see
  * `runningUids`).
  */
-function canSwitchUser(): boolean {
-  if (process.platform !== "linux" || process.getuid?.() !== 0) return false;
+function canSwitchUser(asRoot: boolean): boolean {
+  if (process.platform !== "linux" || !asRoot) return false;
   const status = readFileSync("/proc/self/status", "utf8");
   const effective = /^CapEff:\s*([0-9a-f]+)$/m.exec(status)?.[1];
   if (effective === undefined) return true;

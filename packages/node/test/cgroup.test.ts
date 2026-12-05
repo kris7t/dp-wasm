@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { parseConfineMode, parseSandboxUser } from "@dp-wasm/node";
+import { parseConfineMode, parseSandboxUser, type SandboxUser } from "@dp-wasm/node";
 
 import { CgroupDelegation, type CgroupPaths } from "../src/cgroup.ts";
+import { resolveUsers } from "../src/sandbox-users.ts";
 import { runningUids, UidAllocator } from "../src/uid-allocator.ts";
 
 /** A fake /proc and cgroup filesystem: this process, its parent, and its cgroup. */
@@ -166,6 +167,19 @@ void describe("confinement settings", () => {
     assert.equal(parseSandboxUser("0,1002"), undefined);
   });
 
+  void it("never lets host processes run as root", () => {
+    // Told it runs as root, a process that isn't can't switch users either.
+    const users: SandboxUser[] = process.getuid?.() === 0 ? ["none"] : ["none", "auto"];
+    for (const user of users) {
+      assert.throws(() => resolveUsers(user, true), /host processes don't run as root/);
+      assert.equal(resolveUsers(user, false), null);
+    }
+    assert.deepEqual(resolveUsers({ first: 5, last: 6 }, true), {
+      kind: "range",
+      range: { first: 5, last: 6 },
+    });
+  });
+
   void it("parses a range of uids", () => {
     assert.deepEqual(parseSandboxUser("2000000000-2000000009"), {
       first: 2_000_000_000,
@@ -258,14 +272,25 @@ void describe("runningUids", { skip: process.platform !== "linux" && "Linux only
   void it("fails unless a proc filesystem is mounted there", async () => {
     const proc = await fakeProc();
     try {
-      await writeFile(join(proc, "self/mountinfo"), "1 0 0:1 / / rw - ext4 /dev/sda1 rw\n");
+      const mountinfo = (...lines: string[]) =>
+        writeFile(join(proc, "self/mountinfo"), lines.map((line) => `${line}\n`).join(""));
+      const procfs = (id: number, parent: number) =>
+        `${String(id)} ${String(parent)} 0:27 / ${proc} rw - proc proc rw`;
+      const tmpfs = (id: number, parent: number) =>
+        `${String(id)} ${String(parent)} 0:28 / ${proc} rw - tmpfs tmpfs rw`;
+      // Something else mounted on top of it, by mount ids, whatever the order of the lines.
+      await mountinfo(tmpfs(57, 56), procfs(56, 48));
       await assert.rejects(runningUids(proc), /is not a proc filesystem/);
-      // Something else mounted on top of it.
-      await writeFile(
-        join(proc, "self/mountinfo"),
-        `56 48 0:27 / ${proc} rw - proc proc rw\n57 56 0:28 / ${proc} rw - tmpfs tmpfs rw\n`,
-      );
-      await assert.rejects(runningUids(proc), /is not a proc filesystem/);
+      await mountinfo(procfs(57, 56), tmpfs(56, 48));
+      assert.deepEqual([...(await runningUids(proc))], []);
+      // Two mounts, neither on top of the other.
+      await mountinfo(procfs(56, 48), procfs(57, 49));
+      await assert.rejects(runningUids(proc), /mounts at .* are ambiguous/);
+      // A stack beside a further mount.
+      await mountinfo(procfs(56, 48), procfs(57, 56), tmpfs(58, 49));
+      await assert.rejects(runningUids(proc), /mounts at .* are ambiguous/);
+      await mountinfo("1 0 0:1 / / rw - ext4 /dev/sda1 rw");
+      await assert.rejects(runningUids(proc), /nothing is mounted at/);
       await rm(join(proc, "self/mountinfo"));
       await assert.rejects(runningUids(proc), /can't tell which sandbox uids are free: ENOENT/);
     } finally {
