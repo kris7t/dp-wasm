@@ -62,7 +62,7 @@ export type BeginTestReply = z.infer<typeof BeginTestReply>;
  * protocol by the grader, such as an unknown test id.
  */
 export const CallReply = z.union([
-  z.strictObject({ outcome: z.literal("ok"), payload: Bytes, output: z.string() }),
+  z.strictObject({ outcome: z.literal("ok"), payload: Bytes }),
   z.strictObject({ outcome: z.enum(["timeout", "crashed", "output_limit", "protocol_error"]) }),
   z.strictObject({ outcome: z.literal("invalid"), error: z.string() }),
 ]);

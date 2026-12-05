@@ -13,6 +13,12 @@ export const JobStatus = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatus>;
 
+const studentOutput = {
+  /** Untrusted text written by the student VM, bounded by the output limit. */
+  stdout: z.string().optional(),
+  stderr: z.string().optional(),
+};
+
 export const TestResult = z.object({
   /** Name of the grader (e.g. `public`, `hidden`) that ran the test. */
   grader: z.string(),
@@ -25,11 +31,7 @@ export const TestResult = z.object({
   feedback: z.string().optional(),
   /** Written by the host, e.g. why a test timed out or crashed. */
   detail: z.string().optional(),
-  /**
-   * Output of the student VM that was not captured by a call, e.g. from
-   * crash reports or background processes (truncated).
-   */
-  output: z.string().optional(),
+  ...studentOutput,
   calls: z.int(),
   durationMs: z.number(),
 });
@@ -39,6 +41,7 @@ export const CompileResult = z.object({
   ok: z.boolean(),
   /** Untrusted text produced in the student VM. */
   diagnostics: z.array(z.string()),
+  ...studentOutput,
 });
 export type CompileResult = z.infer<typeof CompileResult>;
 

@@ -118,9 +118,7 @@ function beginTestReply(reply: BeginTestReply): Reply {
 }
 
 function callReply(reply: CallReply): Reply {
-  return reply.outcome === "ok"
-    ? { outcome: "ok", payload: toBase64(reply.payload), output: reply.output }
-    : reply;
+  return reply.outcome === "ok" ? { outcome: "ok", payload: toBase64(reply.payload) } : reply;
 }
 
 function endTestReply(reply: EndTestReply): Reply {

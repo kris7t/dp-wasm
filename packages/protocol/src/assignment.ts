@@ -40,7 +40,7 @@ export interface Limits {
   memoryBytes: number;
   /** Maximum Wasm memory of a grader VM. */
   graderMemoryBytes: number;
-  /** Output a VM may produce outside of calls, and per call. */
+  /** Combined stdout and stderr a student VM may write during compilation or one test. */
   outputBytes: number;
   /** Size of a call payload or a compiled artifact. */
   payloadBytes: number;

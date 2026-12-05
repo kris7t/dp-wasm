@@ -8,7 +8,15 @@
  */
 import type { GraderHost } from "@dp-wasm/protocol";
 
-import type { GraderCode, Outcome, RuntimeAdapter, Vm, VmExit, VmOptions } from "@dp-wasm/core";
+import type {
+  GraderCode,
+  Outcome,
+  RuntimeAdapter,
+  Vm,
+  VmExit,
+  VmOptions,
+  VmOutputChunk,
+} from "@dp-wasm/core";
 
 export type GraderScript = (host: GraderHost, info: Uint8Array | null) => Promise<void>;
 
@@ -38,7 +46,7 @@ export class FakeVm implements Vm {
   loaded: string | undefined;
   #exit: ((exit: VmExit) => void) | undefined;
   #exitValue: VmExit | undefined;
-  #output = "";
+  readonly #output: VmOutputChunk[] = [];
   readonly #runtime: FakeRuntime;
 
   constructor(runtime: FakeRuntime, options: VmOptions) {
@@ -56,7 +64,7 @@ export class FakeVm implements Vm {
   #stop(exit: VmExit): void {
     if (this.#exitValue !== undefined) return;
     this.#exitValue = exit;
-    this.#exit?.(exit);
+    this.#exit?.({ ...exit, output: this.#output });
   }
 
   #dead<T>(): Outcome<T> | undefined {
@@ -73,6 +81,7 @@ export class FakeVm implements Vm {
       >
   > {
     if (source.includes("SYNTAX ERROR")) {
+      this.#output.push(["stderr", "compiler stderr\n"]);
       return Promise.resolve({
         ok: true,
         value: { ok: false, diagnostics: ["line 1: syntax error"] },
@@ -90,8 +99,8 @@ export class FakeVm implements Vm {
     return Promise.resolve({ ok: true, value: undefined });
   }
 
-  call(payload: Uint8Array): Promise<Outcome<{ payload: Uint8Array; output: string }>> {
-    const dead = this.#dead<{ payload: Uint8Array; output: string }>();
+  call(payload: Uint8Array): Promise<Outcome<Uint8Array>> {
+    const dead = this.#dead<Uint8Array>();
     if (dead !== undefined) return Promise.resolve(dead);
     const command = str(payload);
     if (command === "hang") {
@@ -102,13 +111,13 @@ export class FakeVm implements Vm {
       });
     }
     if (command === "crash") {
-      this.#output += "crash report\n";
+      this.#output.push(["stderr", "crash report\n"]);
       this.#stop({ reason: "crashed", detail: "halt" });
       return Promise.resolve({ ok: false, failure: { kind: "crashed", detail: "halt" } });
     }
-    if (command.startsWith("print:")) this.#output += command.slice(6);
+    if (command.startsWith("print:")) this.#output.push(["stdout", command.slice(6)]);
     const reply = command.startsWith("echo:") ? command.slice(5) : `loaded=${this.loaded ?? ""}`;
-    return Promise.resolve({ ok: true, value: { payload: bytes(reply), output: "call output" } });
+    return Promise.resolve({ ok: true, value: bytes(reply) });
   }
 
   async runGrader(
@@ -125,12 +134,6 @@ export class FakeVm implements Vm {
     } catch (error) {
       return { ok: true, value: { ok: false, error: String(error) } };
     }
-  }
-
-  takeOutput(): Promise<string> {
-    const output = this.#output;
-    this.#output = "";
-    return Promise.resolve(output);
   }
 
   dispose(): void {

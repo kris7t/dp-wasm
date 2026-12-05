@@ -16,7 +16,6 @@ import * as z from "zod";
 
 import { RpcClosedError, type RpcPeer } from "./rpc.ts";
 import type {
-  CallValue,
   CompileOutcome,
   GraderCode,
   GraderRun,
@@ -54,6 +53,7 @@ const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 const VmExitSchema = z.strictObject({
   reason: z.enum(["disposed", "crashed", "output_limit"]),
   detail: z.string().max(10_000).optional(),
+  output: z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()])).optional(),
 });
 const ExitedEvent = VmParams.extend({ exit: VmExitSchema });
 
@@ -75,7 +75,7 @@ const CompileOutcomeSchema = outcome(
   ]),
 );
 const LoadOutcome = outcome(z.undefined());
-const CallOutcome = outcome(z.strictObject({ payload: Bytes, output: z.string() }));
+const CallOutcome = outcome(Bytes);
 const GraderRunOutcome = outcome(
   z.union([
     z.strictObject({ ok: z.literal(true) }),
@@ -102,7 +102,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     vms.set(vmId, leased);
     void leased.exited.then((exit) => {
       vms.delete(vmId);
-      peer.emit("exited", { vmId, exit: { reason: exit.reason, ...detail(exit.detail) } });
+      peer.emit("exited", { vmId, exit });
     });
     return { vmId };
   });
@@ -123,9 +123,10 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     const host = graderHostProxy(peer, p.vmId);
     return vm(p.vmId).runGrader(p.code, p.info, host, p.timeoutMs);
   });
-  peer.handle("takeOutput", (params) => vm(VmParams.parse(params).vmId).takeOutput());
-  peer.handle("dispose", (params) => {
-    vms.get(VmParams.parse(params).vmId)?.dispose();
+  peer.handle("dispose", async (params) => {
+    const leased = vms.get(VmParams.parse(params).vmId);
+    leased?.dispose();
+    await leased?.exited;
     return null;
   });
   peer.handle("ping", () => "pong");
@@ -158,7 +159,7 @@ export class RemoteVmProvider implements VmProvider {
     this.#peer = peer;
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
-      if (event.success) this.#vms.get(event.data.vmId)?.markExited(exitOf(event.data.exit));
+      if (event.success) this.#vms.get(event.data.vmId)?.markExited(event.data.exit);
     });
     peer.handle("graderRequest", async (params) => {
       const { vmId, request } = GraderRequestParams.parse(params);
@@ -196,6 +197,7 @@ class RemoteVm implements Vm {
   readonly #forget: () => void;
   #resolveExited!: (exit: VmExit) => void;
   #exit: VmExit | undefined;
+  #disposing = false;
 
   constructor(peer: RpcPeer, vmId: number, runtime: string, forget: () => void) {
     this.#peer = peer;
@@ -209,7 +211,7 @@ class RemoteVm implements Vm {
 
   /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */
   #currentExit(): VmExit | undefined {
-    return this.#exit;
+    return this.#exit ?? (this.#disposing ? { reason: "disposed" } : undefined);
   }
 
   markExited(exit: VmExit): void {
@@ -227,7 +229,7 @@ class RemoteVm implements Vm {
     return this.#request(LoadOutcome, "load", { artifact, timeoutMs });
   }
 
-  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<CallValue>> {
+  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>> {
     return this.#request(CallOutcome, "call", { payload, timeoutMs });
   }
 
@@ -245,19 +247,14 @@ class RemoteVm implements Vm {
     }
   }
 
-  async takeOutput(): Promise<string> {
-    if (this.#exit !== undefined) return "";
-    try {
-      return z.string().parse(await this.#peer.request("takeOutput", { vmId: this.#vmId }));
-    } catch {
-      return "";
-    }
-  }
-
   dispose(): void {
-    if (this.#exit !== undefined) return;
-    this.#peer.request("dispose", { vmId: this.#vmId }).catch(() => undefined);
-    this.markExited({ reason: "disposed" });
+    if (this.#currentExit() !== undefined) return;
+    this.#disposing = true;
+    const finish = () => {
+      this.markExited({ reason: "disposed" });
+    };
+    // The host sends the exit event (including output) before acknowledging disposal.
+    void this.#peer.request("dispose", { vmId: this.#vmId }).then(finish, finish);
   }
 
   async #request<T>(
@@ -265,7 +262,8 @@ class RemoteVm implements Vm {
     method: string,
     params: object,
   ): Promise<Outcome<T>> {
-    if (this.#exit !== undefined) return exitFailure(this.#exit);
+    const stopped = this.#currentExit();
+    if (stopped !== undefined) return exitFailure(stopped);
     try {
       const result = await this.#peer.request(method, { vmId: this.#vmId, ...params });
       const parsed = schema.safeParse(result);
@@ -291,10 +289,6 @@ function exitFailure(exit: VmExit): {
       ...detail(exit.detail ?? (exit.reason === "disposed" ? "disposed" : undefined)),
     },
   };
-}
-
-function exitOf(exit: z.infer<typeof VmExitSchema>): VmExit {
-  return { reason: exit.reason, ...detail(exit.detail) };
 }
 
 function detail(value: string | undefined): { detail?: string } {

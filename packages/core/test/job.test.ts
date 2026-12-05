@@ -160,7 +160,7 @@ void describe("runJob", () => {
     const [test] = result.tests;
     assert.equal(test?.status, "crashed");
     assert.equal(test.score, 0);
-    assert.equal(test.output, "crash report\n");
+    assert.equal(test.stderr, "crash report\n");
   });
 
   void it("skips graders when compilation fails", async () => {
@@ -174,6 +174,7 @@ void describe("runJob", () => {
     const result = await runJob(provider, spec("SYNTAX ERROR", ["g"]));
     assert.equal(result.status, "compile_error");
     assert.deepEqual(result.compile.diagnostics, ["line 1: syntax error"]);
+    assert.equal(result.compile.stderr, "compiler stderr\n");
     assert.equal(ran, false);
   });
 
@@ -249,6 +250,7 @@ void describe("RemoteVmProvider", () => {
         assert.equal(await call(host, a, "echo:over the wire"), "over the wire");
         await end(host, a, 1);
         const b = await begin(host, "slow");
+        await call(host, b, "print:before timeout");
         assert.equal(await call(host, b, "hang"), "timeout");
         await end(host, b, 1);
       },
@@ -266,6 +268,7 @@ void describe("RemoteVmProvider", () => {
         ["slow", "timeout"],
       ],
     );
+    assert.equal(result.tests[1]?.stdout, "before timeout");
     await remote.close();
     port1.close();
   });

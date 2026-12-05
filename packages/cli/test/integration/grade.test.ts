@@ -32,7 +32,12 @@ void describe(
       await Promise.all(
         names.map(async (name) => {
           const source = await readFile(join(example, "submissions", `${name}.exs`), "utf8");
-          results.set(name, await runJob(pool, jobSpec(assignment, name, source)));
+          const spec = jobSpec(assignment, name, source);
+          if (name === "evil") {
+            // Give the VM's memory and output limits time to trigger on busy runners.
+            spec.limits = { ...spec.limits, testTimeoutMs: 5_000 };
+          }
+          results.set(name, await runJob(pool, spec));
         }),
       );
     });
@@ -50,6 +55,7 @@ void describe(
       assert.equal(result?.status, "graded");
       assert.equal(result.score, result.maxScore);
       assert.equal(result.maxScore, 15);
+      assert.equal(test("good", "greet returns :ok").stdout, "Hello, Ada!\n");
     });
 
     void it("reports compile errors without running graders", () => {
@@ -76,13 +82,75 @@ void describe(
       assert.match(test("evil", "fib(20)").detail ?? "", /eheap_alloc/);
       // Asking the host to run JavaScript is refused.
       assert.match(test("evil", "apply_twice").feedback ?? "", /JavaScript interop is disabled/);
-      assert.equal(test("evil", "greet prints a greeting").status, "timeout");
+      const flood = test("evil", "greet returns :ok");
+      assert.equal(flood.status, "crashed");
+      assert.equal(flood.detail, "Output limit exceeded.");
+      assert.equal(Buffer.byteLength(flood.stdout ?? ""), assignment.manifest.limits.outputBytes);
     });
 
     void it("enforces deadlines even when the student-side stub is replaced", () => {
       const result = results.get("forge");
       assert.equal(result?.score, 0);
       assert.equal(test("forge", "fib(10)").status, "timeout");
+    });
+
+    void it("records separate streams for compilation and for each test", async () => {
+      const spec = jobSpec(
+        assignment,
+        "streams",
+        `
+        IO.write("compile out")
+        IO.write(:stderr, "compile err")
+
+        defmodule Solution do
+          def print do
+            IO.write("test out")
+            Task.await(Task.async(fn -> IO.write(:stderr, "test err") end))
+          end
+
+          def overflow do
+            IO.write(String.duplicate("x", 30))
+            IO.write(:stderr, "éé")
+          end
+        end
+        `,
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        limits: { ...spec.limits, outputBytes: 32 },
+        graders: [
+          {
+            name: "streams",
+            fileName: "streams.exs",
+            include: [],
+            source: `
+            Sandbox.test("printing", fn t ->
+              {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
+              {:ok, :ok} = Sandbox.call(t, Solution, :print, [])
+            end)
+
+            Sandbox.test("overflow", fn t ->
+              {:error, :output_limit} = Sandbox.call(t, Solution, :overflow, [])
+            end)
+
+            Sandbox.test("quiet", fn _ -> :pass end)
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      assert.equal(result.compile.stdout, "compile out");
+      assert.equal(result.compile.stderr, "compile err");
+      const [printing, overflow, quiet] = result.tests;
+      assert.equal(printing?.status, "passed");
+      assert.equal(printing.stdout, "test outtest out");
+      assert.equal(printing.stderr, "test errtest err");
+      assert.equal(overflow?.status, "crashed");
+      assert.equal(overflow.detail, "Output limit exceeded.");
+      assert.equal(overflow.stdout, "x".repeat(30));
+      assert.equal(overflow.stderr, "é");
+      assert.equal(quiet?.stdout, undefined);
+      assert.equal(quiet?.stderr, undefined);
     });
   },
 );

@@ -28,6 +28,11 @@ submissions in parallel (default 2), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
+The JSON includes the student VM's `stdout` and `stderr` under `compile` and
+on each test result that produced output. Each VM has a combined output limit
+of 64 KiB by default. If it exceeds the limit, the host stops it and keeps
+the output collected up to that point.
+
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 `systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.

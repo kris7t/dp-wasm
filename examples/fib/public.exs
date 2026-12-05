@@ -23,6 +23,6 @@ end)
 
 FibChecks.fib_test(10)
 
-Sandbox.test("greet prints a greeting", fn t ->
-  assert {:ok, :ok, "Hello, Ada!\n"} = Sandbox.call(t, Solution, :greet, ["Ada"])
+Sandbox.test("greet returns :ok", fn t ->
+  assert {:ok, :ok} = Sandbox.call(t, Solution, :greet, ["Ada"])
 end)

@@ -6,16 +6,20 @@ export interface VmOptions {
   role: VmRole;
   /** Maximum Wasm linear memory. */
   memoryBytes: number;
-  /** Output the VM may write outside of calls before it is killed. */
+  /** Combined stdout and stderr the VM may write before it is killed. */
   outputBytes: number;
 }
 
 /** Why a VM stopped. `disposed` is the normal end of a VM's life. */
 export type VmExitReason = "disposed" | "crashed" | "output_limit";
 
+export type VmOutputChunk = [stream: "stdout" | "stderr", text: string];
+
 export interface VmExit {
   reason: VmExitReason;
   detail?: string | undefined;
+  /** A bounded prefix of the VM's output, in the order the runtime delivered it. */
+  output?: VmOutputChunk[] | undefined;
 }
 
 /** Failures of a VM operation. Timeouts are enforced by the caller, not the VM. */
@@ -36,12 +40,6 @@ export type CompileOutcome =
       diagnostics: string[];
     }
   | { ok: false; diagnostics: string[] };
-
-export interface CallValue {
-  payload: Uint8Array;
-  /** Output captured during the call (untrusted, like the payload). */
-  output: string;
-}
 
 export type GraderRun = { ok: true } | { ok: false; error: string };
 
@@ -71,7 +69,7 @@ export interface Vm {
 
   compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>>;
   load(artifact: Uint8Array, timeoutMs: number): Promise<Outcome<undefined>>;
-  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<CallValue>>;
+  call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>>;
   /**
    * Compiles the grader's included files, then evaluates its script. Requests
    * the script sends are passed to `host`; requests from VMs not running a
@@ -83,8 +81,6 @@ export interface Vm {
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>>;
-  /** Returns and clears the output written outside of calls (truncated). */
-  takeOutput(): Promise<string>;
   /** Kills the VM immediately. Idempotent. */
   dispose(): void;
 }

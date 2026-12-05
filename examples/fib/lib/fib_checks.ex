@@ -13,7 +13,7 @@ defmodule FibChecks do
     expected = fib(n)
 
     Sandbox.test("fib(#{n})", opts, fn t ->
-      assert {:ok, ^expected, _} = Sandbox.call(t, Solution, :fib, [n])
+      assert {:ok, ^expected} = Sandbox.call(t, Solution, :fib, [n])
     end)
   end
 end

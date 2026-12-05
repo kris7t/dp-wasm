@@ -1,13 +1,14 @@
-import type {
-  CallValue,
-  CompileOutcome,
-  GraderCode,
-  GraderRun,
-  Outcome,
-  RuntimeAdapter,
-  Vm,
-  VmExit,
-  VmOptions,
+import {
+  type CompileOutcome,
+  fitOutput,
+  type GraderCode,
+  type GraderRun,
+  type Outcome,
+  type RuntimeAdapter,
+  type Vm,
+  type VmExit,
+  type VmOptions,
+  type VmOutputChunk,
 } from "@dp-wasm/core";
 import type { GraderHost } from "@dp-wasm/protocol";
 import * as z from "zod";
@@ -70,7 +71,7 @@ const LoadReply = z.union([
   z.object({ ok: z.literal(true) }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
-const CallReply = z.object({ payload: z.string(), output: z.string() });
+const CallReply = z.object({ payload: z.string() });
 const GradeReply = z.union([
   z.object({ ok: z.literal(true) }),
   z.object({ ok: z.literal(false), error: z.string() }),
@@ -81,24 +82,23 @@ class PopcornVm implements Vm {
   readonly exited: Promise<VmExit>;
   readonly booted: Promise<void>;
   readonly #popcorn: PopcornInstance;
-  readonly #outputLimit: number;
-  #output: string[] = [];
-  #outputBytes = 0;
+  readonly #output: VmOutputChunk[] = [];
+  #outputRemaining: number;
   #exit: VmExit | undefined;
   #resolveExited!: (exit: VmExit) => void;
 
   constructor(Popcorn: PopcornClass, options: VmOptions) {
-    this.#outputLimit = options.outputBytes;
+    this.#outputRemaining = options.outputBytes;
     this.exited = new Promise((resolve) => {
       this.#resolveExited = resolve;
     });
     const memory = maxMemory(options.memoryBytes);
     this.#popcorn = new Popcorn({
       onStdout: (chunk) => {
-        this.#write(chunk);
+        this.#write("stdout", chunk);
       },
       onStderr: (chunk) => {
-        this.#write(chunk);
+        this.#write("stderr", chunk);
       },
       onError: (event) => {
         const data = typeof event.data === "string" ? event.data : JSON.stringify(event.data);
@@ -145,12 +145,12 @@ class PopcornVm implements Vm {
     return { ok: true, value: undefined };
   }
 
-  async call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<CallValue>> {
+  async call(payload: Uint8Array, timeoutMs: number): Promise<Outcome<Uint8Array>> {
     const reply = await this.#call(CallReply, ["call", toBase64(payload)], timeoutMs);
     if (!reply.ok) return reply;
     const bytes = fromBase64(reply.value.payload);
     if (bytes === null) return protocolError("invalid base64");
-    return { ok: true, value: { payload: bytes, output: reply.value.output } };
+    return { ok: true, value: bytes };
   }
 
   async runGrader(
@@ -181,12 +181,6 @@ class PopcornVm implements Vm {
     }
   }
 
-  takeOutput(): Promise<string> {
-    const output = this.#output.join("");
-    this.#output = [];
-    return Promise.resolve(output);
-  }
-
   dispose(): void {
     this.#stop({ reason: "disposed" });
   }
@@ -214,14 +208,12 @@ class PopcornVm implements Vm {
     return this.#exit;
   }
 
-  #write(chunk: string): void {
+  #write(stream: VmOutputChunk[0], chunk: string): void {
     if (this.#exit !== undefined) return;
-    this.#outputBytes += chunk.length;
-    if (this.#outputBytes > this.#outputLimit) {
-      this.#stop({ reason: "output_limit" });
-      return;
-    }
-    this.#output.push(chunk);
+    const retained = fitOutput(chunk, this.#outputRemaining);
+    this.#outputRemaining -= retained.bytes;
+    if (retained.text !== "") this.#output.push([stream, retained.text]);
+    if (retained.text.length < chunk.length) this.#stop({ reason: "output_limit" });
   }
 
   #stop(exit: VmExit, deinit = true): void {
@@ -234,7 +226,7 @@ class PopcornVm implements Vm {
         // Already stopped.
       }
     }
-    this.#resolveExited(exit);
+    this.#resolveExited(this.#output.length === 0 ? exit : { ...exit, output: this.#output });
   }
 }
 

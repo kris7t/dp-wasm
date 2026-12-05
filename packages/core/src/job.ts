@@ -16,7 +16,8 @@ import {
 } from "@dp-wasm/protocol";
 
 import { Deadline, EXPIRED, truncate, within } from "./deadline.ts";
-import type { GraderCode, Vm, VmExit, VmFailure, VmProvider } from "./vm.ts";
+import { fitOutput } from "./output.ts";
+import type { GraderCode, Vm, VmExit, VmFailure, VmOutputChunk, VmProvider } from "./vm.ts";
 
 export interface GraderSource extends GraderCode {
   name: string;
@@ -39,6 +40,7 @@ export interface JobSpec {
 const MAX_DIAGNOSTICS = 50;
 const MAX_TEXT = 10_000;
 const MAX_LOG = 64 * 1024;
+const EXIT_WAIT_MS = 1_000;
 
 /** Grades one submission. Never throws; failures are reported in the result. */
 export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobResult> {
@@ -46,6 +48,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
   const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
   const tests: TestResult[] = [];
   const log: string[] = [];
+  let compileResult: CompileResult = { ok: false, diagnostics: [] };
   const finish = (status: JobStatus, compile: CompileResult, error?: string): JobResult => ({
     submission: spec.submission,
     status,
@@ -70,6 +73,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
     }
 
     const compiled = await compile(provider, spec, jobDeadline);
+    compileResult = compiled.result;
     if (!compiled.ok) return finish("compile_error", compiled.result);
 
     for (const grader of spec.graders) {
@@ -83,7 +87,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
     }
     return finish("graded", compiled.result);
   } catch (error) {
-    return finish("infrastructure_error", { ok: false, diagnostics: [] }, String(error));
+    return finish("infrastructure_error", compileResult, String(error));
   } finally {
     jobDeadline.cancel();
   }
@@ -99,49 +103,80 @@ async function compile(
   jobDeadline: Deadline,
 ): Promise<Compiled> {
   const { limits } = spec;
-  const failed = (message: string): Compiled => ({
-    ok: false,
-    result: { ok: false, diagnostics: [message] },
-  });
-
   const vm = await provider.lease(spec.runtime, {
     role: "student",
     memoryBytes: limits.memoryBytes,
     outputBytes: limits.outputBytes,
   });
   const deadline = new Deadline(Math.min(limits.compileTimeoutMs, jobDeadline.remaining()));
+  let outcome;
+  let exit;
   try {
-    const outcome = await within(
+    outcome = await within(
       vm.compile(spec.source, spec.fileName, deadline.remaining()),
       deadline,
       jobDeadline,
     );
-    if (outcome === EXPIRED) {
-      return failed(`Compilation timed out after ${String(limits.compileTimeoutMs)} ms.`);
-    }
-    if (!outcome.ok) return failed(`Compilation failed: ${describeFailure(outcome.failure)}.`);
-
-    const compiled = outcome.value;
-    const diagnostics = compiled.diagnostics
-      .slice(0, MAX_DIAGNOSTICS)
-      .map((d) => truncate(d, MAX_TEXT));
-    if (!compiled.ok) return { ok: false, result: { ok: false, diagnostics } };
-    if (
-      compiled.artifact.byteLength > limits.payloadBytes ||
-      compiled.info.byteLength > limits.payloadBytes
-    ) {
-      return failed(`The compiled submission exceeds ${String(limits.payloadBytes)} bytes.`);
-    }
-    return {
-      ok: true,
-      result: { ok: true, diagnostics },
-      artifact: compiled.artifact,
-      info: compiled.info,
-    };
   } finally {
     deadline.cancel();
-    vm.dispose();
+    exit = await stopVm(vm);
   }
+
+  const output = studentOutput(exit?.output, limits.outputBytes);
+  const failed = (diagnostics: string[]): Compiled => ({
+    ok: false,
+    result: { ok: false, diagnostics, ...output },
+  });
+  if (outcome === EXPIRED) {
+    return failed([`Compilation timed out after ${String(limits.compileTimeoutMs)} ms.`]);
+  }
+  if (!outcome.ok) return failed([`Compilation failed: ${describeFailure(outcome.failure)}.`]);
+  if (exit?.reason === "output_limit")
+    return failed(["Compilation failed: output limit exceeded."]);
+
+  const compiled = outcome.value;
+  const diagnostics = compiled.diagnostics
+    .slice(0, MAX_DIAGNOSTICS)
+    .map((d) => truncate(d, MAX_TEXT));
+  if (!compiled.ok) return failed(diagnostics);
+  if (
+    compiled.artifact.byteLength > limits.payloadBytes ||
+    compiled.info.byteLength > limits.payloadBytes
+  ) {
+    return failed([`The compiled submission exceeds ${String(limits.payloadBytes)} bytes.`]);
+  }
+  return {
+    ok: true,
+    result: { ok: true, diagnostics, ...output },
+    artifact: compiled.artifact,
+    info: compiled.info,
+  };
+}
+
+async function stopVm(vm: Vm): Promise<VmExit | undefined> {
+  vm.dispose();
+  const deadline = new Deadline(EXIT_WAIT_MS);
+  try {
+    const exit = await within(vm.exited, deadline);
+    return exit === EXPIRED ? undefined : exit;
+  } finally {
+    deadline.cancel();
+  }
+}
+
+function studentOutput(chunks: VmOutputChunk[] = [], limit: number) {
+  const streams = { stdout: [] as string[], stderr: [] as string[] };
+  let remaining = limit;
+  for (const [stream, text] of chunks) {
+    const retained = fitOutput(text, remaining);
+    if (retained.text !== "") streams[stream].push(retained.text);
+    remaining -= retained.bytes;
+    if (remaining === 0 || retained.text.length < text.length) break;
+  }
+  return {
+    ...(streams.stdout.length === 0 ? {} : { stdout: streams.stdout.join("") }),
+    ...(streams.stderr.length === 0 ? {} : { stderr: streams.stderr.join("") }),
+  };
 }
 
 type GradeOutcome = { kind: "ok" } | { kind: "error" | "infrastructure"; error: string };
@@ -180,10 +215,11 @@ async function grade(
       ),
       jobDeadline,
     );
+    const exited = stopVm(vm);
     await session.close(
       outcome === EXPIRED ? "Grading timed out." : "The grader did not end the test.",
     );
-    log.push(await vm.takeOutput().catch(() => ""));
+    log.push((await exited)?.output?.map(([, text]) => text).join("") ?? "");
 
     if (session.infrastructureError !== undefined) {
       return { kind: "infrastructure", error: session.infrastructureError };
@@ -278,7 +314,7 @@ class TestSession implements GraderHost {
     }
     test.vm = vm;
     void vm.exited.then((exit) => {
-      this.#onExit(test, exit);
+      if (this.#open === test) this.#onExit(test, exit);
     });
 
     const loadDeadline = new Deadline(
@@ -353,7 +389,7 @@ class TestSession implements GraderHost {
           );
       }
     }
-    if (result.value.payload.byteLength > this.#spec.limits.payloadBytes) {
+    if (result.value.byteLength > this.#spec.limits.payloadBytes) {
       return this.#fail(
         test,
         "error",
@@ -361,11 +397,7 @@ class TestSession implements GraderHost {
         "The reply exceeds the payload limit.",
       );
     }
-    return {
-      outcome: "ok",
-      payload: result.value.payload,
-      output: truncate(result.value.output, this.#spec.limits.outputBytes),
-    };
+    return { outcome: "ok", payload: result.value };
   }
 
   async endTest(request: EndTestRequest): Promise<EndTestReply> {
@@ -386,8 +418,8 @@ class TestSession implements GraderHost {
   async #record(test: OpenTest, score: number, feedback: string | undefined): Promise<void> {
     this.#open = null;
     test.deadline?.cancel();
-    const output = test.vm === null ? "" : await test.vm.takeOutput().catch(() => "");
-    test.vm?.dispose();
+    const exit = test.vm === null ? undefined : await stopVm(test.vm);
+    if (exit !== undefined) this.#onExit(test, exit);
 
     const failure = test.failure;
     const clamped = failure === null ? clampScore(score, test.maxScore) : 0;
@@ -400,7 +432,7 @@ class TestSession implements GraderHost {
       maxScore: test.maxScore,
       ...(feedback === undefined ? {} : { feedback: truncate(feedback, MAX_TEXT) }),
       ...(failure === null ? {} : { detail: failure.detail }),
-      ...(output === "" ? {} : { output: truncate(output, this.#spec.limits.outputBytes) }),
+      ...studentOutput(exit?.output, this.#spec.limits.outputBytes),
       calls: test.calls,
       durationMs: Math.round(performance.now() - test.started),
     });
@@ -416,7 +448,7 @@ class TestSession implements GraderHost {
   }
 
   #onExit(test: OpenTest, exit: VmExit): void {
-    if (this.#open !== test || exit.reason === "disposed") return;
+    if (exit.reason === "disposed") return;
     if (exit.reason === "output_limit") {
       this.#fail(test, "crashed", { outcome: "output_limit" }, "Output limit exceeded.");
     } else {

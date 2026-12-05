@@ -3,11 +3,11 @@ export { runJob } from "./job.ts";
 export type { GraderSource, JobSpec } from "./job.ts";
 export { LocalVmProvider } from "./local-provider.ts";
 export type { LocalVmProviderOptions } from "./local-provider.ts";
+export { fitOutput } from "./output.ts";
 export { RemoteVmProvider, serveVmProvider } from "./remote.ts";
 export { messagePortChannel, RpcClosedError, RpcPeer } from "./rpc.ts";
 export type { Channel } from "./rpc.ts";
 export type {
-  CallValue,
   CompileOutcome,
   GraderCode,
   GraderRun,
@@ -19,6 +19,7 @@ export type {
   VmExitReason,
   VmFailure,
   VmOptions,
+  VmOutputChunk,
   VmProvider,
   VmRole,
 } from "./vm.ts";

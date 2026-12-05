@@ -1,21 +1,19 @@
 defmodule DpPopcorn.Session do
   @moduledoc """
   The process in which all calls of a test run, one at a time. Values kept
-  between calls (handles) stay on its heap and are never copied. Its group
-  leader is a `DpPopcorn.Output` server; each reply carries the output written
-  since the previous one, including output of processes the submission started.
+  between calls (handles) stay on its heap and are never copied.
 
   Exit signals are not trapped: if a linked process of the submission
   crashes, the session dies with it, as the caller would in a normal program.
   """
 
-  alias DpPopcorn.{Cursor, Output, Transfer}
+  alias DpPopcorn.{Cursor, Transfer}
 
   @spec start() :: pid()
-  def start, do: spawn(&init/0)
+  def start, do: spawn(fn -> loop(Transfer.new_table()) end)
 
-  @doc "Runs a request in the session; returns `{encoded_result, output}`."
-  @spec request(pid(), tuple()) :: {{:ok | :error, term()}, String.t()}
+  @doc "Runs a request in the session and returns the encoded result."
+  @spec request(pid(), tuple()) :: {:ok | :error, term()}
   def request(session, request) do
     ref = Process.monitor(session)
     send(session, {:dp_request, self(), ref, request})
@@ -26,22 +24,16 @@ defmodule DpPopcorn.Session do
         reply
 
       {:DOWN, ^ref, :process, _pid, reason} ->
-        {{:error, Transfer.encode({:exit, inspect(reason)})}, ""}
+        {:error, Transfer.encode({:exit, inspect(reason)})}
     end
   end
 
-  defp init do
-    output = Output.start()
-    Process.group_leader(self(), output)
-    loop(output, Transfer.new_table())
-  end
-
-  defp loop(io, table) do
+  defp loop(table) do
     receive do
       {:dp_request, from, ref, request} ->
         {result, table} = run(request, table)
-        send(from, {:dp_reply, ref, {result, Output.flush(io)}})
-        loop(io, table)
+        send(from, {:dp_reply, ref, result})
+        loop(table)
     end
   end
 

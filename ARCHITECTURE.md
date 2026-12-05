@@ -79,15 +79,14 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 The protocol is language-agnostic. Each runtime has a small grader library that implements it: an Elixir `Sandbox` module and a Prolog `sandbox` module.
 
-| Request                                  | Reply                                                                                                       |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `beginTest {name, maxScore, timeoutMs?}` | `{testId}` \| error                                                                                         |
-| `call {testId, payload}`                 | `ok {payload, output}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
-| `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                               |
+| Request                                  | Reply                                                                                               |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `beginTest {name, maxScore, timeoutMs?}` | `{testId}` \| error                                                                                 |
+| `call {testId, payload}`                 | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
+| `endTest {testId, score, feedback?}`     | `ok` \| error                                                                                       |
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
-- **Call `output` is captured by the stub**: what the test's session printed since the previous call, including output of processes the submission started (in Elixir, through a capped I/O server as their group leader). It is as untrusted as the payload, and the host truncates it.
-- **Everything else the VM writes is captured by the host** and reported as the test's `output`, e.g. crash reports or output from processes started outside a call. If it exceeds the output limit, the host kills the VM (`output_limit`).
+- **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputBytes`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
 - **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
 - **Per-call timeouts** can't be enforced without killing the VM, because the stub is untrusted. A per-call timeout therefore ends the test the same way the test deadline does.
 - **The host accepts grader requests only from grader-role VMs.** The grader library may be present in the student bundle; any protocol messages coming from student VMs are ignored.
@@ -230,7 +229,7 @@ interface JobResult {
   submission: string;
   status: "graded" | "compile_error" | "grader_error" | "infrastructure_error";
   error?: string; // for grader_error and infrastructure_error
-  compile: { ok: boolean; diagnostics: string[] };
+  compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
   log?: string; // grader VM output, for assignment authors
   tests: {
     grader: string; // e.g. "public" or "hidden"
@@ -240,7 +239,8 @@ interface JobResult {
     maxScore: number;
     feedback?: string; // from the grader
     detail?: string; // from the host, e.g. why the test timed out or crashed
-    output?: string; // VM output outside calls
+    stdout?: string;
+    stderr?: string;
     calls: number;
     durationMs: number;
   }[];
@@ -312,30 +312,29 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 import ExUnit.Assertions
 
 Sandbox.test("fib(10) == 55", fn t ->
-  assert {:ok, 55, _output} = Sandbox.call(t, Solution, :fib, [10])
+  assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
 end)
 
 # Options: max_score (default 1), timeout (ms; can only lower the assignment's).
 Sandbox.test("stack keeps its state", [max_score: 2, timeout: 500], fn t ->
-  {:ok, s, _} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
-  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
-  {:ok, s, _} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
+  {:ok, s} = Sandbox.call(t, Solution, :new_stack, [], return: :handle)
+  {:ok, s} = Sandbox.call(t, Solution, :push, [s, 1], return: :handle)
+  {:ok, s} = Sandbox.call(t, Solution, :push, [s, 2], return: :handle)
   # A {result, state} pair: inspect the result, keep the state.
-  assert {:ok, {2, _s}, _} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
+  assert {:ok, {2, _s}} = Sandbox.call(t, Solution, :pop, [s], return: {:value, :handle})
 end)
 
 Sandbox.test("naturals is a lazy stream", fn t ->
-  {:ok, cursor, _} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
-  assert {:ok, [0, 1, 2], _} = Sandbox.next(t, cursor, 3)
-  assert {:ok, [0, 1], _} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 2})
+  {:ok, cursor} = Sandbox.call(t, Solution, :naturals, [], results: :lazy)
+  assert {:ok, [0, 1, 2]} = Sandbox.next(t, cursor, 3)
+  assert {:ok, [0, 1]} = Sandbox.call(t, Solution, :naturals, [], results: {:all, 2})
 end)
 ```
 
-- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value, output}` or `{:error, reason, output}`.
+- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`.
   - Options: `return:` (a shape, default `:value`) and `results:` (`:one`, `{:all, limit}` or `:lazy`).
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
 - **`Sandbox.next(test, cursor, count, opts)`** pulls up to `count` results from a lazy cursor (fewer once it is exhausted). **`Sandbox.fetch(test, handle, shape)`** transfers a kept value.
-- **`output`** is what the session printed since the previous call, including output of processes the submission started.
 - **Scoring:** the test function scores zero if it returns `:fail`, `false` or `{:fail, feedback}`, or raises (the message becomes the feedback). It returns `{:score, n}` or `{:score, n, feedback}` for partial credit. Any other result, such as the value of a successful `assert`, is the full score.
 - **Checking the contract:** `Sandbox.compile_info/0` and `Sandbox.exported?/3` describe what the submission defines.
 

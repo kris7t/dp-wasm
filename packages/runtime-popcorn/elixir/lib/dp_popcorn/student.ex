@@ -11,7 +11,7 @@ defmodule DpPopcorn.Student do
   alias DpPopcorn.{Isolate, Session, Transfer}
 
   def compile(source, file) do
-    {result, _output} =
+    result =
       Isolate.run(fn ->
         Code.with_diagnostics(fn ->
           try do
@@ -45,7 +45,7 @@ defmodule DpPopcorn.Student do
 
   @doc "Loads the compiled modules; returns the test's session."
   def load(artifact) do
-    {result, _output} =
+    result =
       Isolate.run(fn ->
         for {mod, bin} <- decode(artifact) do
           {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", bin)
@@ -60,16 +60,14 @@ defmodule DpPopcorn.Student do
 
   @doc "Runs a call, next or fetch request in the session."
   def call(session, payload) do
-    {result, output} =
-      cond do
-        is_nil(session) or not Process.alive?(session) ->
-          {{:error, Transfer.encode(:session_lost)}, ""}
-
-        true ->
-          Session.request(session, decode(payload))
+    result =
+      if is_nil(session) or not Process.alive?(session) do
+        {:error, Transfer.encode(:session_lost)}
+      else
+        Session.request(session, decode(payload))
       end
 
-    %{payload: encode(result), output: output}
+    %{payload: encode(result)}
   end
 
   defp describe(mod) do

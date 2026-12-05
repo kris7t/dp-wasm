@@ -5,7 +5,7 @@ defmodule Sandbox do
   `call/5`, `next/4` and `fetch/3`.
 
       Sandbox.test "fib(10)", fn t ->
-        assert {:ok, 55, _output} = Sandbox.call(t, Solution, :fib, [10])
+        assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
       end
 
   All calls of a test run in one session in the test's student VM. A call's
@@ -33,7 +33,7 @@ defmodule Sandbox do
           | :output_limit
           | :protocol_error
 
-  @type result :: {:ok, term(), output :: String.t()} | {:error, reason(), output :: String.t()}
+  @type result :: {:ok, term()} | {:error, reason()}
 
   @doc """
   Runs one test case in a fresh student VM.
@@ -101,9 +101,8 @@ defmodule Sandbox do
       elements of an enumerable result, each shaped by `:return`; or `:lazy`
       for a handle to a cursor over an enumerable result (see `next/4`).
 
-  `output` is what the session printed since the previous call. After
-  `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` the student VM
-  is gone, and every later call in the same test fails the same way.
+  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` the student
+  VM is gone, and every later call in the same test fails the same way.
   """
   @spec call(Test.t(), module(), atom(), list(), keyword()) :: result()
   def call(%Test{} = test, mod, fun, args, opts \\ [])
@@ -146,36 +145,32 @@ defmodule Sandbox do
     payload = request |> :erlang.term_to_binary() |> Base.encode64()
 
     case host_request(%{type: "call", test_id: id, payload: payload}) do
-      %{"outcome" => "ok", "payload" => payload, "output" => output} ->
-        decode_result(payload, output, id)
+      %{"outcome" => "ok", "payload" => payload} ->
+        decode_result(payload, id)
 
       %{"outcome" => "timeout"} ->
-        {:error, :timeout, ""}
+        {:error, :timeout}
 
       %{"outcome" => "crashed"} ->
-        {:error, :crashed, ""}
+        {:error, :crashed}
 
       %{"outcome" => "output_limit"} ->
-        {:error, :output_limit, ""}
+        {:error, :output_limit}
 
       %{"outcome" => "protocol_error"} ->
-        {:error, :protocol_error, ""}
+        {:error, :protocol_error}
 
       %{"error" => error} ->
         raise ArgumentError, "call failed: #{error}"
     end
   end
 
-  defp decode_result(payload, output, test) do
+  defp decode_result(payload, test) do
     with {:ok, etf} <- Base.decode64(payload),
-         {:ok, result} <- Term.decode(etf, test) do
-      case result do
-        {:ok, value} -> {:ok, value, output}
-        {:error, reason} -> {:error, reason, output}
-        _ -> {:error, :protocol_error, output}
-      end
+         {:ok, {status, _} = result} when status in [:ok, :error] <- Term.decode(etf, test) do
+      result
     else
-      :error -> {:error, :protocol_error, output}
+      _ -> {:error, :protocol_error}
     end
   end
 
