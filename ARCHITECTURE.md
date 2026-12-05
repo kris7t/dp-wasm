@@ -160,7 +160,8 @@ The pool confines each sandbox host process in its own cgroup v2, written direct
 When the coordinator runs on Linux as root with `CAP_SETUID` and `CAP_SETGID` (e.g. in the container image), **each host process runs as an unprivileged user of its own**. A submission that escapes the sandbox then can't signal or trace the coordinator, the graders or other jobs' processes, nor write the cgroup files to lift its limits.
 
 - **Where uids come from:** a dedicated range, 2000000000–2000999999 by default (`--sandbox-user <first>-<last>` picks another). The ids needn't exist in `/etc/passwd`; the default is a high, unusual block because outside a container these ids are the host's. Fixed users per role (`<uid>[:<gid>],<uid>[:<gid>]`) are possible too, also off Linux. The installation must be readable by these users.
-- **Never root:** host processes never run as root, whatever the setting. A coordinator running as root that can't give them users of their own (no `CAP_SETUID`, or off Linux without fixed users) refuses to start.
+- **Never root:** host processes never run as root, whatever the setting. A coordinator running as root (by its real or its effective uid) that can't give them users of their own (no `CAP_SETUID`, or off Linux without fixed users) refuses to start. As a backstop, a host process that finds itself running as root refuses to serve VMs.
+- **Checked settings:** the settings are validated the same way whether they come from a flag, the environment or an embedding service's options: ids from 1 to 2³¹ − 1, ranges in order, and different users for students and graders.
 - **When a uid is free:** it is handed out only if
   - no pool of this coordinator has it (one record, shared by all pools, since their ranges may overlap), and
   - no process in `/proc` has it. This catches processes the coordinator doesn't know about, e.g. ones a crashed coordinator left behind.

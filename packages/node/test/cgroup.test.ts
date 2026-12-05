@@ -174,6 +174,17 @@ void describe("confinement settings", () => {
       assert.throws(() => resolveUsers(user, true), /host processes don't run as root/);
       assert.equal(resolveUsers(user, false), null);
     }
+    // An embedding service's options are checked like a flag.
+    for (const setting of [
+      { student: { uid: 0, gid: 0 }, grader: { uid: 1002, gid: 1002 } },
+      { student: { uid: 1001, gid: 1001 }, grader: { uid: 1001, gid: 5 } },
+      { first: 0, last: 5 },
+      { first: 6, last: 5 },
+      { first: 1.5, last: 5 },
+      "root",
+    ]) {
+      assert.throws(() => resolveUsers(setting as SandboxUser, true), /invalid sandbox user/);
+    }
     assert.deepEqual(resolveUsers({ first: 5, last: 6 }, true), {
       kind: "range",
       range: { first: 5, last: 6 },

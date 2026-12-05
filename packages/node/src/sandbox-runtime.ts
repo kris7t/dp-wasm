@@ -1,5 +1,6 @@
 /**
- * What a sandbox host process requires of the Node runtime it runs on.
+ * What a sandbox host process requires of the Node runtime it runs on, and
+ * of the user it runs as.
  */
 
 /**
@@ -15,16 +16,26 @@ export interface Permission {
   has(scope: string): boolean;
 }
 
+/** The ids of the user a process runs as (`undefined` where there are none, on Windows). */
+export interface ProcessIds {
+  uid: number | undefined;
+  euid: number | undefined;
+}
+
 /**
  * Why a host process must not run on this runtime, or `null` if it may: Node
  * must be recent enough to deny network access under its permission model,
- * and the process must have been started with that model and without
- * `--allow-net`.
+ * the process must have been started with that model and without
+ * `--allow-net`, and not as root, neither its real nor its effective user
+ * (the coordinator never starts one so, but a mistake elsewhere must not
+ * give VMs root).
  */
 export function sandboxRuntimeProblem(
   version: string,
   permission: Permission | undefined,
+  ids: ProcessIds,
 ): string | null {
+  if (ids.uid === 0 || ids.euid === 0) return "it runs as root";
   const major = Number(version.split(".")[0]);
   if (!Number.isInteger(major) || major < MIN_NODE_MAJOR) {
     return `Node ${version} can't deny network access; host processes need Node ${String(MIN_NODE_MAJOR)} or later`;

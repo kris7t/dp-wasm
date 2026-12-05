@@ -6,6 +6,7 @@
 import { isMainThread } from "node:worker_threads";
 
 import type { VmRole } from "@dp-wasm/core";
+import * as z from "zod";
 
 import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
 import type { HostCapacity, HostSandbox } from "./host.ts";
@@ -17,11 +18,13 @@ import {
 } from "./sandbox-users.ts";
 import { UidAllocator } from "./uid-allocator.ts";
 
-export type ConfineMode = "auto" | "cgroup" | "none";
+export const ConfineMode = z.enum(["auto", "cgroup", "none"]);
+export type ConfineMode = z.infer<typeof ConfineMode>;
 
 /** Parses a `--confine` value or `DP_WASM_CONFINE`. */
 export function parseConfineMode(value: string): ConfineMode | undefined {
-  return value === "auto" || value === "cgroup" || value === "none" ? value : undefined;
+  const parsed = ConfineMode.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function fromEnvironment<T>(
@@ -65,10 +68,15 @@ export class Confiner implements HostSandbox {
   readonly #uids: UidAllocator | null;
 
   /**
-   * Throws if `user` is `required` but switching users isn't possible, or if
-   * it needs a range of uids outside the main thread.
+   * Throws if a setting is invalid, if `user` is `required` but switching
+   * users isn't possible, or if it needs a range of uids outside the main
+   * thread.
    */
   constructor(options: ConfinerOptions) {
+    // Checked like a flag, wherever it comes from: a typo must not weaken it.
+    if (!ConfineMode.safeParse(options.confine).success) {
+      throw new Error(`invalid confinement: ${JSON.stringify(options.confine)}`);
+    }
     this.#options = options;
     this.users = resolveUsers(options.user);
     // The uids handed out and the cgroup delegation are kept per process,

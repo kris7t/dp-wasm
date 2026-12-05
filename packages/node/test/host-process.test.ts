@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
-import { sandboxRuntimeProblem } from "../src/sandbox-runtime.ts";
+import { type Permission, sandboxRuntimeProblem } from "../src/sandbox-runtime.ts";
 
+const user = { uid: 1000, euid: 1000 };
 const entry = join(import.meta.dirname, "../src/host-process.ts");
 
 /** Starts a host process with `flags` and returns how it exited. */
@@ -40,16 +41,34 @@ void describe("host process", () => {
   });
 
   void it("requires a Node that denies network access, whatever the permission check says", () => {
+    const check = (version: string, permission: Permission | undefined) =>
+      sandboxRuntimeProblem(version, permission, user);
     const denies = { has: () => false };
-    assert.match(sandboxRuntimeProblem("24.12.0", denies) ?? "", /Node 24\.12\.0 can't deny/);
-    assert.match(sandboxRuntimeProblem("25.0.0", denies) ?? "", /need Node 26 or later/);
-    assert.equal(sandboxRuntimeProblem("26.13.1", denies), null);
-    assert.match(sandboxRuntimeProblem("26.13.1", undefined) ?? "", /not enabled/);
+    assert.match(check("24.12.0", denies) ?? "", /Node 24\.12\.0 can't deny/);
+    assert.match(check("25.0.0", denies) ?? "", /need Node 26 or later/);
+    assert.equal(check("26.13.1", denies), null);
+    assert.match(check("26.13.1", undefined) ?? "", /not enabled/);
     const throws = {
       has: () => {
         throw new Error("unknown scope");
       },
     };
-    assert.match(sandboxRuntimeProblem("26.13.1", throws) ?? "", /unknown scope/);
+    assert.match(check("26.13.1", throws) ?? "", /unknown scope/);
+  });
+
+  void it("refuses to run as root, by its real or its effective user", () => {
+    const denies = { has: () => false };
+    assert.equal(sandboxRuntimeProblem("26.13.1", denies, user), null);
+    for (const ids of [
+      { uid: 0, euid: 0 },
+      { uid: 1000, euid: 0 },
+      { uid: 0, euid: 1000 },
+    ]) {
+      assert.equal(sandboxRuntimeProblem("26.13.1", denies, ids), "it runs as root");
+    }
+    assert.equal(
+      sandboxRuntimeProblem("26.13.1", denies, { uid: undefined, euid: undefined }),
+      null,
+    );
   });
 });

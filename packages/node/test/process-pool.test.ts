@@ -55,4 +55,15 @@ void describe("ProcessPool", () => {
     assert.match(report[0] ?? "", /can only be handed out on the main thread/);
     assert.match(report[1] ?? "", /not on the main thread/);
   });
+
+  void it("checks its confinement settings, wherever they come from", () => {
+    assert.throws(
+      () => new ProcessPool({ confine: "cgroups" as "cgroup", user: "none" }),
+      /invalid confinement: "cgroups"/,
+    );
+    assert.throws(
+      () => new ProcessPool({ confine: "none", user: { first: 0, last: 5 } }),
+      /invalid sandbox user/,
+    );
+  });
 });

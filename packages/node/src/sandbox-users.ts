@@ -4,19 +4,37 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { VmRole } from "@dp-wasm/core";
+import * as z from "zod";
 
-export interface UserId {
-  uid: number;
-  gid: number;
-}
-export type SandboxUsers = Record<VmRole, UserId>;
+// Node's spawn takes ids up to 2^31 - 1. Root (0) is never a sandbox user.
+const MAX_ID = 2_147_483_647;
+const Id = z.int().min(1).max(MAX_ID);
+
+export const UserId = z.strictObject({ uid: Id, gid: Id });
+export type UserId = z.infer<typeof UserId>;
+
+/** Fixed users for students and graders, which must differ. */
+export const SandboxUsers = z
+  .strictObject({ student: UserId, grader: UserId })
+  .refine((users) => users.student.uid !== users.grader.uid, {
+    error: "the students' and the graders' users must differ",
+  });
+export type SandboxUsers = z.infer<typeof SandboxUsers>;
+
 /** Uids to give host processes, each its own (with the same gid). */
-export interface UidRange {
-  first: number;
-  last: number;
-}
-export type SandboxUser = "auto" | "required" | "none" | SandboxUsers | UidRange;
+export const UidRange = z
+  .strictObject({ first: Id, last: Id })
+  .refine((range) => range.first <= range.last, {
+    error: "a range must not end before it starts",
+  });
+export type UidRange = z.infer<typeof UidRange>;
+
+/**
+ * The `user` setting of a pool, checked wherever it comes from: a flag, the
+ * environment, or an embedding service's options.
+ */
+export const SandboxUser = z.union([z.enum(["auto", "required", "none"]), UidRange, SandboxUsers]);
+export type SandboxUser = z.infer<typeof SandboxUser>;
 
 /** The users host processes run as: fixed ones per role, or one of its own for each. */
 export type UserAssignment =
@@ -31,9 +49,6 @@ export const DEFAULT_UID_RANGE: Readonly<UidRange> = Object.freeze({
   first: 2_000_000_000,
   last: 2_000_999_999,
 });
-// Node's spawn takes ids up to 2^31 - 1.
-const MAX_ID = 2_147_483_647;
-
 /**
  * Parses a `--sandbox-user` value or `DP_WASM_SANDBOX_USER`: `auto`,
  * `required`, `none`, a range of uids as `<first>-<last>`, or the students'
@@ -41,24 +56,20 @@ const MAX_ID = 2_147_483_647;
  * Root (0) is never a sandbox user.
  */
 export function parseSandboxUser(value: string): SandboxUser | undefined {
-  if (value === "auto" || value === "required" || value === "none") return value;
-  const range = /^(\d+)-(\d+)$/.exec(value.trim());
-  if (range !== null) {
-    const [first, last] = [Number(range[1]), Number(range[2])];
-    return first >= 1 && first <= last && last <= MAX_ID ? { first, last } : undefined;
-  }
-  const [student, grader, ...rest] = value.split(",").map(parseUserId);
-  if (student === undefined || grader === undefined || rest.length > 0) return undefined;
-  if (student.uid === grader.uid) return undefined;
-  return { student, grader };
+  const parsed = SandboxUser.safeParse(fromString(value));
+  return parsed.success ? parsed.data : undefined;
 }
 
-function parseUserId(value: string): UserId | undefined {
-  const match = /^(\d+)(?::(\d+))?$/.exec(value.trim());
-  if (match === null) return undefined;
-  const uid = Number(match[1]);
-  const gid = match[2] === undefined ? uid : Number(match[2]);
-  return uid >= 1 && uid <= MAX_ID && gid >= 1 && gid <= MAX_ID ? { uid, gid } : undefined;
+/** The setting a string spells, to be checked by {@link SandboxUser}. */
+function fromString(value: string): unknown {
+  const range = /^(\d+)-(\d+)$/.exec(value.trim());
+  if (range !== null) return { first: Number(range[1]), last: Number(range[2]) };
+  const ids = value.split(",").map((id) => /^(\d+)(?::(\d+))?$/.exec(id.trim()));
+  if (ids.length !== 2) return value;
+  const [student, grader] = ids.map((match) =>
+    match === null ? null : { uid: Number(match[1]), gid: Number(match[2] ?? match[1]) },
+  );
+  return { student, grader };
 }
 
 const CAP_SETGID = 6n;
@@ -66,15 +77,21 @@ const CAP_SETUID = 7n;
 
 /**
  * The users host processes run as, for a setting (`null`: this process's).
- * Throws if it is `required` but switching users isn't possible, and if host
- * processes would run as root, whatever the setting: an escape from the
- * sandbox would then have the machine (or the container).
+ * Throws if the setting is invalid, if it is `required` but switching users
+ * isn't possible, and if host processes would run as root, whatever the
+ * setting: an escape from the sandbox would then have the machine (or the
+ * container). This process counts as root if its real or its effective uid
+ * is 0.
  */
 export function resolveUsers(
-  user: SandboxUser,
-  asRoot: boolean = process.getuid?.() === 0,
+  setting: SandboxUser,
+  asRoot: boolean = process.getuid?.() === 0 || process.geteuid?.() === 0,
 ): UserAssignment | null {
-  const users = chooseUsers(user, asRoot);
+  const parsed = SandboxUser.safeParse(setting);
+  if (!parsed.success) {
+    throw new Error(`invalid sandbox user: ${z.prettifyError(parsed.error)}`);
+  }
+  const users = chooseUsers(parsed.data, asRoot);
   if (users === null && asRoot) {
     throw new Error(
       "host processes don't run as root: give them users of their own (on Linux, " +

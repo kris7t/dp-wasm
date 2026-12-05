@@ -31,9 +31,12 @@ const HostConfig = z.strictObject({
 export type HostConfig = z.infer<typeof HostConfig>;
 
 // Refuse to serve VMs on a runtime, or with flags, that would let them reach
-// the network.
+// the network, or as root.
 // (`process.permission` is only present under --permission, whatever the types say.)
-const problem = sandboxRuntimeProblem(process.versions.node, process.permission);
+const problem = sandboxRuntimeProblem(process.versions.node, process.permission, {
+  uid: process.getuid?.(),
+  euid: process.geteuid?.(),
+});
 if (problem !== null) {
   console.error(`[host] refusing to run: ${problem}`);
   process.exit(1);
