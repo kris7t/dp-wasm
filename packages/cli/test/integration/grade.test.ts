@@ -192,6 +192,142 @@ void describe(
       assert.match(fib.feedback ?? "", /Solution\.fib\/1 is undefined or private/);
     });
 
+    void it("transfers only data structures the grader accepts", async () => {
+      const spec = jobSpec(
+        assignment,
+        "structs",
+        `
+        defmodule Point do
+          defstruct [:x, :y]
+        end
+
+        defmodule Solution do
+          defmodule State do
+            defstruct [:x]
+          end
+
+          def set, do: MapSet.new([1, 2])
+          def size(set), do: MapSet.size(set)
+          def date, do: ~D[2026-12-05]
+          def range, do: 1..3//1
+          def point, do: %Point{x: 1, y: 2}
+          def bad_point, do: %{__struct__: Point, x: 1}
+          def exception, do: ArgumentError.exception("no")
+          def state, do: %State{x: 1}
+        end
+        `,
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "structs",
+            fileName: "structs.exs",
+            include: [{ fileName: "point.ex", source: "defmodule Point, do: defstruct [:x, :y]" }],
+            source: `
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "structs" do
+              t ->
+                assert {:ok, set} = Sandbox.call(t, Solution, :set, [])
+                assert set == MapSet.new([1, 2])
+                assert {:ok, 2} == Sandbox.call(t, Solution, :size, [set])
+                assert {:ok, ~D[2026-12-05]} == Sandbox.call(t, Solution, :date, [])
+                assert {:ok, 1..3//1} == Sandbox.call(t, Solution, :range, [])
+                assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(t, Solution, :point, [])
+
+                assert {:error, {:unsupported_struct, "Point"}} =
+                         Sandbox.call(t, Solution, :bad_point, [])
+
+                assert {:error, {:unsupported_struct, "ArgumentError"}} =
+                         Sandbox.call(t, Solution, :exception, [])
+
+                assert {:ok, %{__struct__: %Sandbox.UnknownAtom{}} = state} =
+                         Sandbox.call(t, Solution, :state, [])
+
+                refute is_struct(state)
+                assert inspect(state.__struct__) == "#Sandbox.UnknownAtom<Solution.State>"
+            end
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      const [structs] = result.tests;
+      assert.equal(structs?.status, "passed", structs?.feedback);
+    });
+
+    void it("rejects replies outside the transfer encoding", async () => {
+      // A replaced student-side stub answers each call with a crafted reply.
+      const spec = jobSpec(
+        assignment,
+        "forged",
+        `
+        defmodule DpPopcorn.Student do
+          def call(_session, payload) do
+            {:call, _mod, fun, _args, _shape} =
+              payload |> Base.decode64!() |> :erlang.binary_to_term()
+
+            %{payload: Base.encode64(reply(fun))}
+          end
+
+          defp reply(:compressed),
+            do: :erlang.term_to_binary({:ok, String.duplicate("a", 10_000)}, [:compressed])
+
+          defp reply(:raw_struct),
+            do: :erlang.term_to_binary({:ok, %{__struct__: MapSet, map: %{}}})
+
+          defp reply(:fun_in_struct) do
+            a = &{:"$a", Atom.to_string(&1)}
+            stream = %{a.(:__struct__) => a.(Stream), a.(:enum) => [1], a.(:funs) => [&Function.identity/1]}
+            :erlang.term_to_binary({:ok, stream})
+          end
+
+          defp reply(:handle_struct) do
+            a = &{:"$a", Atom.to_string(&1)}
+            handle = %{a.(:__struct__) => a.(Sandbox.Handle), a.(:test) => "1", a.(:id) => 1}
+            :erlang.term_to_binary({:ok, handle})
+          end
+
+          defp reply(:stream_then_forged),
+            do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
+
+          defp reply(:fine), do: :erlang.term_to_binary({:ok, [{:"$a", "ok"}, {:"$h", 1}]})
+        end
+        `,
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "forged",
+            fileName: "forged.exs",
+            include: [],
+            source: `
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "forged" do
+              t ->
+                for fun <- [:compressed, :raw_struct, :fun_in_struct, :stream_then_forged] do
+                  assert {fun, {:error, :protocol_error}} == {fun, Sandbox.call(t, Solution, fun, [])}
+                end
+
+                assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
+                         Sandbox.call(t, Solution, :handle_struct, [])
+
+                assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(t, Solution, :fine, [])
+            end
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      const [forged] = result.tests;
+      assert.equal(forged?.status, "passed", forged?.feedback);
+    });
+
     void it("enumerates shaped Elixir streams on demand in the student session", async () => {
       const spec = jobSpec(
         assignment,

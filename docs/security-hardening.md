@@ -15,45 +15,52 @@ given in brackets.
   test names (which may include inputs), feedback, grader logs and student
   output. A student-facing result (e.g. for LTI) is out of scope for now.
 
-## 2. Data-only decoding of student replies [1]
+## 2. Data-only decoding of student replies [1] — done
 
-`Sandbox.Term.decode` currently calls `Map.new/2` on the untrusted term. For a
-map with a `__struct__` key, that dispatches to the struct module's
-`Enumerable` implementation before the fields are checked. `[:safe]` still
-admits local funs of modules the grader also has loaded, so a forged
-`%Stream{}` could run code in the grader VM. Compressed ETF also makes the
-wire-size limit a poor bound on decoded size.
+`Sandbox.Term.decode` called `Map.new/2` on the untrusted term. For a map with
+a `__struct__` key, that dispatches to the struct module's `Enumerable`
+implementation before the fields are checked. `[:safe]` still admits local
+funs of modules the grader also has loaded, so a forged `%Stream{}` could run
+code in the grader VM. Compressed ETF also made the wire-size limit (enforced
+by the coordinator on every reply) a poor bound on decoded size.
 
-- **Before `binary_to_term`:** reject compressed ETF (`<<131, 80, …>>`) and
-  binaries over `payloadBytes`. Uncompressed ETF decodes to memory roughly
-  linear in its size.
-- **Validation pass:** walk the term with primitive operations only
-  (`:maps.to_list`, `tuple_to_list`; no `Map.new` or `Enum`). Genuine replies
-  wrap every atom, so reject:
-  - raw atoms anywhere except as the tag of a `:"$a"`, `:"$h"` or `:"$s"`
-    marker;
-  - pids, references, ports and funs;
-  - malformed markers.
-
-  Build nothing during this pass.
-
-- **Build pass:** restore atoms, then maps with `:maps.from_list`. Create
-  handles and remote streams only after the whole term has validated. Today
-  `remote_stream` can register a stream before a later part of the term throws
-  `:forged`.
-- **Struct policy:** a restored map with a `__struct__` key becomes a struct
-  only if the module is loaded in the grader VM, exports `__struct__/0`, and
-  the key set matches its definition exactly. A student-only module arrives as
-  an `UnknownAtom`, so its map stays a plain map with no protocol dispatch. A
-  known module with the wrong keys is a protocol error.
-- **Remaining risk:** data-only structs with hostile field values (e.g. a huge
+- **Before `binary_to_term`:** compressed ETF (`<<131, 80, …>>`) is rejected.
+  Uncompressed ETF decodes to memory roughly linear in its size.
+- **Validation pass:** the `{:ok | :error, value}` envelope is checked, then
+  the value is walked with primitive operations only (`:maps.to_list`,
+  `element/2`). Genuine replies wrap every atom, so it rejects raw atoms
+  outside the `:"$a"`, `:"$h"` and `:"$s"` markers, pids, references, ports,
+  funs and malformed markers. Nothing is built during this pass.
+- **Build pass:** restores atoms, handles and streams, and maps with
+  `:maps.from_list`, only after the whole value has validated. (Remote streams
+  turned out to be lazy, so they never registered anything early.)
+- **Struct policy:** a restored map whose `__struct__` is a known module
+  becomes a struct only for an allowlist, and only with exactly the struct's
+  keys: `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime`, `DateTime` (the
+  calendar ones only with `Calendar.ISO`, since their functions call the
+  calendar module named in the field), plus the structs of the assignment's
+  included files. An allowlist rather than "any loaded struct", because some
+  standard structs hold data that native code trusts (e.g. a `%Regex{}`'s
+  compiled pattern). Other known structs, including the grader library's own
+  (`Sandbox.Handle`, `Sandbox.UnknownAtom`), fail the call with
+  `{:unsupported_struct, name}`; maps whose struct module the grader doesn't
+  know stay plain maps.
+- **Found along the way:**
+  - `Sandbox.UnknownAtom`'s `Inspect` implementation called `String.to_atom/1`
+    on the student-supplied name, so inspecting replies could fill the grader
+    VM's atom table. It now formats the name without creating the atom.
+  - The student side couldn't transfer structs at all: `Transfer.value/2` and
+    `resolve/2` enumerated a `MapSet` as a collection. Both now traverse maps
+    with `:maps.to_list`.
+- **Remaining risk:** allowed structs with hostile field values (e.g. a huge
   `Range`) can still make the grader do expensive work. That is bounded by the
-  grader VM's memory and deadline. Check that such a grader failure scores
-  against that submission, not as an infrastructure error.
-- **Tests:** forged replies (compressed, raw `__struct__` key, fun inside a
-  struct, stream marker followed by forged data) and well-formed
-  `MapSet`/`Date` replies. Use a mix test or the integration suite with
-  `examples/fib/submissions/forge.exs`.
+  grader's per-test deadline (`grader_timeout`, scoring zero) and the grader
+  VM's memory limit (a crash makes the job a `grader_error` for review), and
+  stays within that submission's job.
+- **Tests:** integration tests for forged replies (compressed, raw
+  `__struct__` key, fun inside a struct, stream marker followed by a raw
+  atom, a forged `Sandbox.Handle` struct) and for transferring allowed,
+  unsupported and unknown structs.
 
 ## 3. Enforce size limits before the coordinator allocates [2]
 

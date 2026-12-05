@@ -17,7 +17,11 @@ defmodule Sandbox do
   references, ports and funs always stay in the student VM as handles.
 
   Transferred values are untrusted data. Atoms the grader VM doesn't know
-  arrive as `Sandbox.UnknownAtom`s.
+  arrive as `Sandbox.UnknownAtom`s, and maps with a struct name the grader
+  doesn't know as plain maps. Of the structs the grader knows, a transferred
+  value can contain `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime`,
+  `DateTime` and the structs defined in the assignment's included files;
+  other structs fail the call with `{:unsupported_struct, name}`.
   """
 
   alias Sandbox.{Handle, Shape, Term, Test}
@@ -28,6 +32,7 @@ defmodule Sandbox do
           | {:exit, String.t()}
           | {:shape_mismatch, preview :: String.t()}
           | {:invalid_handle, pos_integer()}
+          | {:unsupported_struct, module :: String.t()}
           | :session_lost
           | :timeout
           | :crashed
@@ -204,9 +209,10 @@ defmodule Sandbox do
 
   defp decode_result(payload, test) do
     with {:ok, etf} <- Base.decode64(payload),
-         {:ok, {status, _} = result} when status in [:ok, :error] <- Term.decode(etf, test) do
+         {:ok, result} <- Term.decode(etf, test) do
       result
     else
+      {:error, {:unsupported_struct, _}} = error -> error
       _ -> {:error, :protocol_error}
     end
   end

@@ -100,7 +100,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
   - `prolog-text` for swipl: `write_canonical/1` output, read back with `read_term/3`;
   - later `json`, with a mapping defined per runtime, for JS/TS graders.
 - **The runtime determines the codec.** The student-side stub and the grader library ship with the runtime's adapter and use its native codec, so assignments don't name one. Once graders can run in a different runtime from the submission (JS/TS graders), a grader's runtime will select the codec: native for the submission's runtime, `json` otherwise.
-- **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`; raw pids, ports, references and funs (which would refer to the grader's own VM) can only come from a forged stub and are rejected. For Prolog it means size limits and no cyclic terms.
+- **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`, without compression. The grader checks the whole term with primitive operations before it restores anything: raw atoms, pids, ports, references and funs can only come from a forged stub and are rejected. Restoring never dispatches on student data, and a struct is restored only for an allowed module with exactly its keys (see [Transferring values](#student-side-contract)), so a reply can't make the grader run a protocol implementation of the student's choosing. For Prolog it means size limits and no cyclic terms.
 
 ## Security model
 
@@ -311,6 +311,7 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 - Names the grader may not know (Elixir atoms, Prolog atoms in a VM with atom limits) are sent as text. The grader library turns them back into names only if they already exist on its side; otherwise they arrive as an "unknown name" value (`%Sandbox.UnknownAtom{}`). That is enough, because a grader can only expect names it mentions itself.
 - Values that only mean something inside the student VM, such as processes, references, ports and closures, automatically become handles.
+- Structs carry behaviour in the grader VM (their protocol implementations), so the grader restores only data structures: in Elixir, `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime` and `DateTime` (with the ISO calendar), plus the structs defined in the assignment's included files, and only with exactly their keys. Other structs of modules the grader knows fail the call with `{:unsupported_struct, name}`; maps whose struct name the grader doesn't know arrive as plain maps.
 - In Prolog, unbound variables arrive as fresh variables, with sharing preserved as in `copy_term/2`. A `handle` keeps the original term in the session, including attributes such as CLP(FD) constraints.
 
 ## Grader libraries

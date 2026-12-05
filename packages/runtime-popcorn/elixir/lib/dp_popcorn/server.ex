@@ -48,8 +48,10 @@ defmodule DpPopcorn.Server do
   defp grade(source, file, include) do
     {pid, ref} =
       spawn_monitor(fn ->
-        for [include_file, include_source] <- include,
-            do: Code.compile_string(include_source, include_file)
+        for [include_file, include_source] <- include do
+          modules = Code.compile_string(include_source, include_file)
+          Sandbox.Term.allow_structs(for {mod, _} <- modules, do: mod)
+        end
 
         Code.eval_string(source, [], file: file)
       end)

@@ -58,8 +58,10 @@ defmodule DpPopcorn.Transfer do
   def resolve(t, table) when is_tuple(t),
     do: t |> Tuple.to_list() |> Enum.map(&resolve(&1, table)) |> List.to_tuple()
 
+  # Maps are traversed as maps, also when they are structs.
   def resolve(t, table) when is_map(t),
-    do: Map.new(t, fn {k, v} -> {resolve(k, table), resolve(v, table)} end)
+    do:
+      :maps.from_list(for {k, v} <- :maps.to_list(t), do: {resolve(k, table), resolve(v, table)})
 
   def resolve(t, _table), do: t
 
@@ -133,7 +135,7 @@ defmodule DpPopcorn.Transfer do
 
   def value(m, table) when is_map(m) do
     {pairs, table} =
-      Enum.map_reduce(m, table, fn {k, v}, table ->
+      Enum.map_reduce(:maps.to_list(m), table, fn {k, v}, table ->
         {k, table} = value(k, table)
         {v, table} = value(v, table)
         {{k, v}, table}
