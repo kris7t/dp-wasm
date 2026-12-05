@@ -15,7 +15,28 @@ export interface UserId {
   gid: number;
 }
 export type SandboxUsers = Record<VmRole, UserId>;
-export type SandboxUser = "auto" | "required" | "none" | SandboxUsers;
+/** Uids to give host processes, each its own (with the same gid). */
+export interface UidRange {
+  first: number;
+  last: number;
+}
+export type SandboxUser = "auto" | "required" | "none" | SandboxUsers | UidRange;
+
+/** The users host processes run as: fixed ones per role, or one of its own for each. */
+export type UserAssignment =
+  { kind: "role"; users: SandboxUsers } | { kind: "range"; range: UidRange };
+
+/**
+ * The default range for `auto` and `required`: a high, unusual block, away
+ * from the ids of system and regular users and the usual subordinate id
+ * ranges (from 100000), since outside a container these ids are the host's.
+ */
+export const DEFAULT_UID_RANGE: Readonly<UidRange> = Object.freeze({
+  first: 2_000_000_000,
+  last: 2_000_999_999,
+});
+// Node's spawn takes ids up to 2^31 - 1.
+const MAX_ID = 2_147_483_647;
 
 /** Parses a `--confine` value or `DP_WASM_CONFINE`. */
 export function parseConfineMode(value: string): ConfineMode | undefined {
@@ -24,11 +45,17 @@ export function parseConfineMode(value: string): ConfineMode | undefined {
 
 /**
  * Parses a `--sandbox-user` value or `DP_WASM_SANDBOX_USER`: `auto`,
- * `required`, `none`, or the students' and the graders' users as
- * `<uid>[:<gid>],<uid>[:<gid>]`, which must differ.
+ * `required`, `none`, a range of uids as `<first>-<last>`, or the students'
+ * and the graders' users as `<uid>[:<gid>],<uid>[:<gid>]`, which must differ.
+ * Root (0) is never a sandbox user.
  */
 export function parseSandboxUser(value: string): SandboxUser | undefined {
   if (value === "auto" || value === "required" || value === "none") return value;
+  const range = /^(\d+)-(\d+)$/.exec(value.trim());
+  if (range !== null) {
+    const [first, last] = [Number(range[1]), Number(range[2])];
+    return first >= 1 && first <= last && last <= MAX_ID ? { first, last } : undefined;
+  }
   const [student, grader, ...rest] = value.split(",").map(parseUserId);
   if (student === undefined || grader === undefined || rest.length > 0) return undefined;
   if (student.uid === grader.uid) return undefined;
@@ -39,7 +66,41 @@ function parseUserId(value: string): UserId | undefined {
   const match = /^(\d+)(?::(\d+))?$/.exec(value.trim());
   if (match === null) return undefined;
   const uid = Number(match[1]);
-  return { uid, gid: match[2] === undefined ? uid : Number(match[2]) };
+  const gid = match[2] === undefined ? uid : Number(match[2]);
+  return uid >= 1 && uid <= MAX_ID && gid >= 1 && gid <= MAX_ID ? { uid, gid } : undefined;
+}
+
+/**
+ * Hands out uids from a range, in order, wrapping around, never one still in
+ * use: a uid is released only once nothing of its last process can remain.
+ */
+export class UidAllocator {
+  readonly #range: UidRange;
+  readonly #inUse = new Set<number>();
+  #next: number;
+
+  constructor(range: UidRange) {
+    this.#range = range;
+    this.#next = range.first;
+  }
+
+  acquire(): number {
+    const { first, last } = this.#range;
+    const size = last - first + 1;
+    for (let i = 0; i < size; i++) {
+      const uid = first + ((this.#next - first + i) % size);
+      if (!this.#inUse.has(uid)) {
+        this.#inUse.add(uid);
+        this.#next = uid === last ? first : uid + 1;
+        return uid;
+      }
+    }
+    throw new Error(`every sandbox uid from ${String(first)} to ${String(last)} is in use`);
+  }
+
+  release(uid: number): void {
+    this.#inUse.delete(uid);
+  }
 }
 
 export function fromEnvironment<T>(
@@ -57,17 +118,12 @@ export function fromEnvironment<T>(
 export interface Confinement {
   /** The delegated cgroup, or why there is none. */
   cgroup: { root: string } | { unavailable: string };
-  /** The users host processes run as, per role, if switched. */
-  users: SandboxUsers | null;
+  /** The users host processes run as, if switched. */
+  users: UserAssignment | null;
 }
 
 const MiB = 1024 * 1024;
 const BASE_MEMORY = 128 * MiB;
-/** Default users: `nobody` for students, the id below it for graders. */
-const DEFAULT_USERS: SandboxUsers = {
-  student: { uid: 65534, gid: 65534 },
-  grader: { uid: 65533, gid: 65533 },
-};
 const CAP_SETGID = 6n;
 const CAP_SETUID = 7n;
 
@@ -83,15 +139,17 @@ export interface ConfinerOptions {
 
 /** Decides and applies the confinement of host processes. */
 export class Confiner {
-  /** The users host processes run as, per role, if switched. */
-  readonly users: SandboxUsers | null;
+  /** The users host processes run as, if switched. */
+  readonly users: UserAssignment | null;
   readonly #options: ConfinerOptions;
   readonly #delegation: Promise<CgroupDelegation | { unavailable: string }>;
+  readonly #uids: UidAllocator | null;
 
   /** Throws if `user` is `required` but switching users isn't possible. */
   constructor(options: ConfinerOptions) {
     this.#options = options;
     this.users = resolveUsers(options.user);
+    this.#uids = this.users?.kind === "range" ? new UidAllocator(this.users.range) : null;
     this.#delegation =
       options.confine === "none"
         ? Promise.resolve({ unavailable: "disabled" })
@@ -120,12 +178,33 @@ export class Confiner {
     return delegation.create(limits(role, capacity, this.#options));
   }
 
-  /** Removes the cgroup of a host process that exited, reporting an OOM kill. */
-  async release(cgroup: SandboxCgroup): Promise<void> {
-    if (await cgroup.oomKilled()) {
-      this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
+  /**
+   * The user a new host process of `role` runs as, if switched: with a range,
+   * one of its own, until {@link release}d.
+   */
+  user(role: VmRole): UserId | undefined {
+    if (this.users?.kind === "role") return this.users.users[role];
+    if (this.#uids === null) return undefined;
+    const uid = this.#uids.acquire();
+    return { uid, gid: uid };
+  }
+
+  /**
+   * Cleans up after a host process that exited: kills anything left in its
+   * cgroup (e.g. something an escaped submission forked), reports an OOM
+   * kill, and removes the cgroup. Its uid may then be used again; if the
+   * cgroup can't be removed, something of it may remain, so the uid isn't.
+   */
+  async release(cgroup: SandboxCgroup | null, user: UserId | undefined): Promise<void> {
+    let empty = true;
+    if (cgroup !== null) {
+      await cgroup.kill();
+      if (await cgroup.oomKilled()) {
+        this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
+      }
+      empty = await cgroup.remove();
     }
-    await cgroup.remove();
+    if (user !== undefined && empty) this.#uids?.release(user.uid);
   }
 
   #requireCgroups(unavailable: string): void {
@@ -155,21 +234,21 @@ function limits(
   };
 }
 
-function resolveUsers(user: SandboxUser): SandboxUsers | null {
+function resolveUsers(user: SandboxUser): UserAssignment | null {
   switch (user) {
     case "none":
       return null;
     case "auto":
-      return canSwitchUser() ? DEFAULT_USERS : null;
+      return canSwitchUser() ? { kind: "range", range: DEFAULT_UID_RANGE } : null;
     case "required":
       if (!canSwitchUser()) {
         throw new Error(
           "switching the sandbox user requires running as root with CAP_SETUID and CAP_SETGID",
         );
       }
-      return DEFAULT_USERS;
+      return { kind: "range", range: DEFAULT_UID_RANGE };
     default:
-      return user;
+      return "first" in user ? { kind: "range", range: user } : { kind: "role", users: user };
   }
 }
 

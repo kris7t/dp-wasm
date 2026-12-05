@@ -51,9 +51,10 @@ size strings such as `"100 kB"` and `"64 KiB"`, or integer bytes.
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run
 `systemd-run --user --scope -p Delegate=yes npm run grade -- …` to get one.
-When running as root, they run as unprivileged users, `nobody` (65534) for
-students and 65533 for graders (`--sandbox-user`; `required`
-fails unless that is possible). Both settings can also come from
+When running as root, each runs as an unprivileged user of its own, with a
+uid from 2000000000-2000999999 (`--sandbox-user`; `required` fails unless that
+is possible; a range such as `1900000000-1900099999` picks other uids, and
+`<uid>[:<gid>],<uid>[:<gid>]` fixed ones for students and graders). Both settings can also come from
 `DP_WASM_CONFINE` and `DP_WASM_SANDBOX_USER`, e.g. to make them mandatory in a
 container image. The first line on stderr reports the confinement in effect.
 
@@ -75,8 +76,8 @@ docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
   -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
 ```
 
-The image requires cgroup confinement and runs sandbox processes as
-unprivileged users (65534 for students, 65533 for graders).
+The image requires cgroup confinement and runs each sandbox process as an
+unprivileged user of its own.
 `--cap-add SYS_ADMIN` lets its entrypoint make the container's cgroup
 namespace writable; before starting the grader, it drops that and every other
 capability except `SETUID`, `SETGID` and `KILL`.

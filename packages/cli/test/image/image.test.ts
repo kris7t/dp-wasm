@@ -17,7 +17,7 @@ import * as z from "zod";
 const image = process.env["DP_WASM_IMAGE"];
 const example = join(import.meta.dirname, "../../../../examples/fib");
 const CONFINED = ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"];
-const USERS = ", students as 65534:65534, graders as 65533:65533";
+const USERS = ", each sandbox process as a user of its own \\(uids 2000000000-2000999999\\)";
 
 interface Run {
   code: number;

@@ -9,6 +9,7 @@ import {
   type CgroupPaths,
   parseConfineMode,
   parseSandboxUser,
+  UidAllocator,
 } from "@dp-wasm/node";
 
 /** A fake /proc and cgroup filesystem: this process, its parent, and its cgroup. */
@@ -114,5 +115,32 @@ void describe("confinement settings", () => {
     assert.equal(parseSandboxUser("1001"), undefined);
     assert.equal(parseSandboxUser("1001,1001:5"), undefined);
     assert.equal(parseSandboxUser("bob,alice"), undefined);
+    assert.equal(parseSandboxUser("0,1002"), undefined);
+  });
+
+  void it("parses a range of uids", () => {
+    assert.deepEqual(parseSandboxUser("2000000000-2000000009"), {
+      first: 2_000_000_000,
+      last: 2_000_000_009,
+    });
+    assert.deepEqual(parseSandboxUser("5-5"), { first: 5, last: 5 });
+    assert.equal(parseSandboxUser("10-5"), undefined);
+    assert.equal(parseSandboxUser("0-5"), undefined);
+    assert.equal(parseSandboxUser("1-2147483648"), undefined);
+  });
+});
+
+void describe("UidAllocator", () => {
+  void it("hands out uids in order, never one in use, wrapping around", () => {
+    const uids = new UidAllocator({ first: 10, last: 12 });
+    assert.deepEqual([uids.acquire(), uids.acquire(), uids.acquire()], [10, 11, 12]);
+    assert.throws(() => uids.acquire(), /every sandbox uid from 10 to 12 is in use/);
+    uids.release(11);
+    assert.equal(uids.acquire(), 11);
+    uids.release(10);
+    uids.release(12);
+    // Wrapping around continues after the last one handed out.
+    assert.equal(uids.acquire(), 12);
+    assert.equal(uids.acquire(), 10);
   });
 });

@@ -31,10 +31,12 @@ Options:
                           delegated cgroup v2 subtree is available), cgroup
                           (required), none. Default: $DP_WASM_CONFINE, or auto
       --sandbox-user <u>  Users for sandbox processes: auto (when running as
-                          root: nobody for students, 65533 for graders),
-                          required (the same; fail unless possible), none, or
-                          <uid>[:<gid>],<uid>[:<gid>] for students and graders.
-                          Default: $DP_WASM_SANDBOX_USER, or auto
+                          root: a user of its own for each process, from uids
+                          2000000000-2000999999), required (the same; fail
+                          unless possible), none, <first>-<last> (a range of
+                          uids, each process its own), or
+                          <uid>[:<gid>],<uid>[:<gid>] (fixed, for students and
+                          graders). Default: $DP_WASM_SANDBOX_USER, or auto
       --debug             Show sandbox host processes' stderr
   -h, --help              Show this help
 `;
@@ -84,7 +86,8 @@ async function main(): Promise<number> {
   const user = sandboxUser === undefined ? undefined : parseSandboxUser(sandboxUser);
   if (sandboxUser !== undefined && user === undefined) {
     process.stderr.write(
-      "dp-grade: --sandbox-user must be auto, required, none or two different <uid>[:<gid>]\n",
+      "dp-grade: --sandbox-user must be auto, required, none, <first>-<last>, " +
+        "or two different <uid>[:<gid>]\n",
     );
     return 2;
   }
@@ -152,8 +155,13 @@ function describe(confinement: Confinement): string {
       : `no cgroup confinement (${confinement.cgroup.unavailable})`;
   const { users } = confinement;
   const id = ({ uid, gid }: { uid: number; gid: number }) => `${String(uid)}:${String(gid)}`;
-  const user =
-    users === null ? "" : `, students as ${id(users.student)}, graders as ${id(users.grader)}`;
+  let user = "";
+  if (users?.kind === "role") {
+    user = `, students as ${id(users.users.student)}, graders as ${id(users.users.grader)}`;
+  } else if (users?.kind === "range") {
+    const { first, last } = users.range;
+    user = `, each sandbox process as a user of its own (uids ${String(first)}-${String(last)})`;
+  }
   return `sandbox: ${cgroup}${user}`;
 }
 

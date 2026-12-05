@@ -3,7 +3,7 @@
 # Grades submissions:
 #   docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
 #     -v "$PWD:/work" dp-wasm <assignment-dir> <submissions>... [dp-grade options]
-# Sandbox host processes must be confined in cgroups and run as nobody. The
+# Sandbox host processes must be confined in cgroups and run as users of their own. The
 # entrypoint uses CAP_SYS_ADMIN only to make the container's cgroup namespace
 # writable, and drops it before starting the grader; see README.md.
 

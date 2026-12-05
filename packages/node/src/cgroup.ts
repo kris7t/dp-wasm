@@ -147,17 +147,29 @@ export class SandboxCgroup {
     return match !== null && Number(match[1]) > 0;
   }
 
-  /** Removes the (empty) cgroup; retries briefly while the kernel releases it. */
-  async remove(): Promise<void> {
+  /**
+   * Kills every process left in this cgroup (`cgroup.kill`, Linux 5.14+;
+   * without it, nothing happens).
+   */
+  async kill(): Promise<void> {
+    await writeFile(join(this.path, "cgroup.kill"), "1").catch(() => undefined);
+  }
+
+  /**
+   * Removes the (empty) cgroup; retries briefly while the kernel releases it.
+   * Resolves whether it is gone.
+   */
+  async remove(): Promise<boolean> {
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         await rmdir(this.path);
-        return;
+        return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
+    return false;
   }
 }
 

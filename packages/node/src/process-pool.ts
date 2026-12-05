@@ -62,12 +62,14 @@ export interface ProcessPoolOptions {
   /** Memory a VM needs besides its Wasm memory (V8, threads, runtime files). Default 320 MiB. */
   vmOverheadBytes?: number;
   /**
-   * Users the host processes run as, one per role, so that a student
-   * escaping the sandbox can't signal or trace grader processes: `auto`
-   * switches to `nobody` (65534) for students and 65533 for graders when
-   * running as root with `CAP_SETUID` and `CAP_SETGID`, and keeps the current
-   * user otherwise; `required` is like `auto` but fails unless it can switch.
-   * Defaults to the `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
+   * Users the host processes run as, so that a submission escaping the
+   * sandbox can't signal or trace other submissions' or graders' processes:
+   * `auto` gives each host process a user of its own (uid and gid from
+   * `DEFAULT_UID_RANGE`) when running as root with `CAP_SETUID` and
+   * `CAP_SETGID`, and keeps the current user otherwise; `required` is like
+   * `auto` but fails unless it can switch. A range gives each process its own
+   * uid from it; fixed users give one per role. Defaults to the
+   * `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
    */
   user?: SandboxUser;
   /**
@@ -282,14 +284,14 @@ export class ProcessPool implements VmProvider {
     const cgroup = await this.#confiner.cgroup(host.role, host.capacity);
     if (!host.alive) {
       // Killed while its cgroup was set up, e.g. its job ended.
-      if (cgroup !== null) void this.#confiner.release(cgroup);
+      void this.#confiner.release(cgroup, undefined);
       throw new Error("the host process was stopped before it started");
     }
     const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
-    const user = this.#confiner.users?.[host.role];
+    const user = this.#confiner.user(host.role);
     await host.start({ readPaths, inheritStderr, user, maxMessageBytes, log }, cgroup, () => {
       this.#remove(host);
-      if (cgroup !== null) void this.#confiner.release(cgroup);
+      void this.#confiner.release(cgroup, user);
     });
   }
 

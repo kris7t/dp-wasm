@@ -1,7 +1,18 @@
 export { jobSpec, loadAssignment } from "./assignment.ts";
 export type { Assignment, LoadAssignmentOptions } from "./assignment.ts";
-export { parseConfineMode, parseSandboxUser } from "./confinement.ts";
-export type { ConfineMode, Confinement, SandboxUser } from "./confinement.ts";
+export {
+  DEFAULT_UID_RANGE,
+  parseConfineMode,
+  parseSandboxUser,
+  UidAllocator,
+} from "./confinement.ts";
+export type {
+  ConfineMode,
+  Confinement,
+  SandboxUser,
+  UidRange,
+  UserAssignment,
+} from "./confinement.ts";
 export { ProcessPool } from "./process-pool.ts";
 export type { ProcessPoolOptions } from "./process-pool.ts";
 export { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
