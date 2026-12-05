@@ -40,8 +40,9 @@ and `gradingWallMs` covers the grading phase after compilation. The manifest's
 override such as `grader_timeout: "30s"` to `Sandbox.test`.
 
 Manifest timeouts accept duration strings such as `"500ms"` and `"2m"`, or
-integer milliseconds. Memory accepts sizes such as `"256 MiB"` and `"1 GB"`,
-or integer bytes.
+integer milliseconds. The submission cap (`submission.maxSize`), memory,
+output (`limits.outputSize`), and payload (`limits.payloadSize`) accept
+size strings such as `"100 kB"` and `"64 KiB"`, or integer bytes.
 
 Sandbox host processes are confined in cgroups when a delegated cgroup v2
 subtree is available (`--confine auto|cgroup|none`); on systemd hosts, run

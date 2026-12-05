@@ -5,7 +5,7 @@ export {
   Limits,
   ManifestError,
   parseAssignmentManifest,
-  parseMemorySize,
+  parseByteSize,
   Visibility,
 } from "./assignment.ts";
 export { Timeout } from "./duration.ts";

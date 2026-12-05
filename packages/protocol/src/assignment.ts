@@ -6,21 +6,19 @@ import { Timeout } from "./duration.ts";
 const MiB = 1024 * 1024;
 
 /** Parses SI and IEC sizes and plain byte counts. */
-export function parseMemorySize(value: string | number): number {
+export function parseByteSize(value: string | number): number {
   try {
     const size = bytes.parse(typeof value === "string" ? value.trim() : value);
     if (size !== null && Number.isSafeInteger(size) && size > 0) return size;
   } catch {
-    // Report parser errors as invalid memory sizes too.
+    // Report parser errors as invalid byte sizes too.
   }
-  throw new ManifestError(`invalid memory size: ${String(value)}`);
+  throw new ManifestError(`invalid byte size: ${String(value)}`);
 }
 
-const positiveInt = z.int().positive();
-
-const memorySize = z.union([z.string(), z.number()]).transform((value, ctx) => {
+const byteSize = z.union([z.string(), z.number()]).transform((value, ctx) => {
   try {
-    return parseMemorySize(value);
+    return parseByteSize(value);
   } catch (error) {
     ctx.addIssue({ code: "custom", message: (error as Error).message });
     return z.NEVER;
@@ -69,10 +67,10 @@ export const Limits = z
     testTimeout: Timeout.default(DEFAULT_LIMITS.testTimeoutMs),
     graderTimeout: Timeout.default(DEFAULT_LIMITS.graderTimeoutMs),
     jobTimeout: Timeout.default(DEFAULT_LIMITS.jobTimeoutMs),
-    memory: memorySize.optional(),
-    graderMemory: memorySize.optional(),
-    outputBytes: positiveInt.default(DEFAULT_LIMITS.outputBytes),
-    payloadBytes: positiveInt.default(DEFAULT_LIMITS.payloadBytes),
+    memory: byteSize.optional(),
+    graderMemory: byteSize.optional(),
+    outputSize: byteSize.default(DEFAULT_LIMITS.outputBytes),
+    payloadSize: byteSize.default(DEFAULT_LIMITS.payloadBytes),
   })
   .transform((limits): Limits => ({
     compileTimeoutMs: limits.compileTimeout,
@@ -82,8 +80,8 @@ export const Limits = z
     jobTimeoutMs: limits.jobTimeout,
     memoryBytes: limits.memory ?? DEFAULT_LIMITS.memoryBytes,
     graderMemoryBytes: limits.graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
-    outputBytes: limits.outputBytes,
-    payloadBytes: limits.payloadBytes,
+    outputBytes: limits.outputSize,
+    payloadBytes: limits.payloadSize,
   }));
 
 export const Visibility = z.enum(["public", "hidden"]);
@@ -107,10 +105,12 @@ export type GraderSpec = z.infer<typeof GraderSpec>;
 export const AssignmentManifest = z.strictObject({
   $schema: z.string().optional(),
   runtime: z.string().min(1),
-  submission: z.strictObject({
-    fileName: z.string().min(1),
-    maxBytes: positiveInt.default(100_000),
-  }),
+  submission: z
+    .strictObject({
+      fileName: z.string().min(1),
+      maxSize: byteSize.default(100_000),
+    })
+    .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
   limits: Limits.default(Limits.parse({})),
   /** Run in order; each gets a fresh grader VM. */
   graders: z

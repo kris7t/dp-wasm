@@ -5,7 +5,7 @@ import {
   DEFAULT_LIMITS,
   ManifestError,
   parseAssignmentManifest,
-  parseMemorySize,
+  parseByteSize,
 } from "@dp-wasm/protocol";
 
 const minimal = {
@@ -14,21 +14,21 @@ const minimal = {
   graders: [{ name: "hidden", file: "hidden.exs", visibility: "hidden" }],
 };
 
-void describe("parseMemorySize", () => {
+void describe("parseByteSize", () => {
   void it("parses units", () => {
-    assert.equal(parseMemorySize(4096), 4096);
-    assert.equal(parseMemorySize("256 MiB"), 256 * 1024 ** 2);
-    assert.equal(parseMemorySize("1.5 GB"), 1_500_000_000);
+    assert.equal(parseByteSize(4096), 4096);
+    assert.equal(parseByteSize("256 MiB"), 256 * 1024 ** 2);
+    assert.equal(parseByteSize("1.5 GB"), 1_500_000_000);
   });
 
   void it("rejects garbage", () => {
-    assert.throws(() => parseMemorySize("lots"), ManifestError);
-    assert.throws(() => parseMemorySize("64 MB extra"), ManifestError);
-    assert.throws(() => parseMemorySize("0 MiB"), ManifestError);
-    assert.throws(() => parseMemorySize("256M"), ManifestError);
-    assert.throws(() => parseMemorySize("1 iB"), ManifestError);
-    assert.throws(() => parseMemorySize("1 EiB"), ManifestError);
-    assert.throws(() => parseMemorySize(-1), ManifestError);
+    assert.throws(() => parseByteSize("lots"), ManifestError);
+    assert.throws(() => parseByteSize("64 MB extra"), ManifestError);
+    assert.throws(() => parseByteSize("0 MiB"), ManifestError);
+    assert.throws(() => parseByteSize("256M"), ManifestError);
+    assert.throws(() => parseByteSize("1 iB"), ManifestError);
+    assert.throws(() => parseByteSize("1 EiB"), ManifestError);
+    assert.throws(() => parseByteSize(-1), ManifestError);
   });
 });
 
@@ -42,6 +42,7 @@ void describe("parseAssignmentManifest", () => {
   void it("parses limits", () => {
     const manifest = parseAssignmentManifest({
       ...minimal,
+      submission: { ...minimal.submission, maxSize: "80 kB" },
       limits: {
         compileTimeout: "1.5s",
         loadTimeout: "0.5 min",
@@ -49,6 +50,9 @@ void describe("parseAssignmentManifest", () => {
         graderTimeout: 5_000,
         jobTimeout: "2 minutes",
         memory: "128 MiB",
+        graderMemory: "384 MiB",
+        outputSize: "32 KiB",
+        payloadSize: "2 MiB",
       },
     });
     assert.equal(manifest.limits.compileTimeoutMs, 1_500);
@@ -57,6 +61,10 @@ void describe("parseAssignmentManifest", () => {
     assert.equal(manifest.limits.graderTimeoutMs, 5_000);
     assert.equal(manifest.limits.jobTimeoutMs, 120_000);
     assert.equal(manifest.limits.memoryBytes, 128 * 1024 * 1024);
+    assert.equal(manifest.limits.graderMemoryBytes, 384 * 1024 * 1024);
+    assert.equal(manifest.submission.maxBytes, 80_000);
+    assert.equal(manifest.limits.outputBytes, 32 * 1024);
+    assert.equal(manifest.limits.payloadBytes, 2 * 1024 * 1024);
   });
 
   void it("reports the offending field", () => {
@@ -87,5 +95,25 @@ void describe("parseAssignmentManifest", () => {
         /testTimeout/,
       );
     }
+  });
+
+  void it("accepts integer byte counts and rejects the old size keys", () => {
+    const manifest = parseAssignmentManifest({
+      ...minimal,
+      submission: { ...minimal.submission, maxSize: 1_024 },
+      limits: { outputSize: 512, payloadSize: 2_048 },
+    });
+    assert.equal(manifest.submission.maxBytes, 1_024);
+    assert.equal(manifest.limits.outputBytes, 512);
+    assert.equal(manifest.limits.payloadBytes, 2_048);
+    assert.throws(
+      () =>
+        parseAssignmentManifest({ ...minimal, submission: { ...minimal.submission, maxBytes: 1 } }),
+      /maxBytes/,
+    );
+    assert.throws(
+      () => parseAssignmentManifest({ ...minimal, limits: { outputBytes: 1, payloadBytes: 1 } }),
+      /outputBytes.*payloadBytes/,
+    );
   });
 });

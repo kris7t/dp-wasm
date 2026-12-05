@@ -88,7 +88,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 | `endTest {testId, score, feedback?}`                       | `ok` \| error                                                                                       |
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
-- **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputBytes`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
+- **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputSize`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
 - **`invalid`** reports grader mistakes, such as a call to a test that is not open or an oversized payload.
 - **The student execution budget** runs only while the adapter waits for the student VM to answer a request. The adapter tracks and enforces it with a monotonic clock outside the VM. In Popcorn this interval includes the worker bridge and serialization inside the VM. Grader work, coordinator round trips, and the adapter's base64 conversion are outside that interval. Each request can use the time left in the test's budget.
 - **The host accepts grader requests only from grader-role VMs.** The grader library may be present in the student bundle; any protocol messages coming from student VMs are ignored.
@@ -189,7 +189,7 @@ examples/fib/
 ```jsonc
 {
   "runtime": "popcorn",
-  "submission": { "fileName": "solution.exs", "maxBytes": 100000 },
+  "submission": { "fileName": "solution.exs", "maxSize": "100 kB" },
   // Every limit is optional; these are the defaults.
   "limits": {
     "compileTimeout": "10s",
@@ -199,8 +199,8 @@ examples/fib/
     "jobTimeout": "2m",
     "memory": "256 MiB",
     "graderMemory": "512 MiB",
-    "outputBytes": 65536,
-    "payloadBytes": 1048576,
+    "outputSize": "64 KiB",
+    "payloadSize": "1 MiB",
   },
   // A job runs a selection of these (by default all, in this order).
   // Visibility only controls confidentiality, not scoring.
@@ -224,7 +224,7 @@ examples/fib/
 
 **Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files; code only hidden graders need belongs in files only they include.
 
-The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name. Manifest timeouts accept `ms` duration strings rounded to whole milliseconds or integer milliseconds. Memory accepts SI sizes such as `"1 GB"`, IEC sizes such as `"256 MiB"`, or integer bytes. [ms](https://github.com/vercel/ms), [bytes-iec](https://github.com/Saevon/bytes.js)
+The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name. Manifest timeouts accept `ms` duration strings rounded to whole milliseconds or integer milliseconds. Size limits accept SI sizes such as `"100 kB"`, IEC sizes such as `"64 KiB"`, or integer bytes. [ms](https://github.com/vercel/ms), [bytes-iec](https://github.com/Saevon/bytes.js)
 
 A job produces this result; the host owns the schema:
 
