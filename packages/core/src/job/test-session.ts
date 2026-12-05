@@ -229,10 +229,11 @@ export class TestSession implements GraderHost {
           return this.#timedOut(test);
         case "output_limit":
           return this.#fail(test, "crashed", { outcome: "output_limit" }, "Output limit exceeded.");
+        // The student VM's doing, like its output: it is untrusted.
         case "protocol_error":
           return this.#fail(
             test,
-            "error",
+            "crashed",
             { outcome: "protocol_error" },
             `The VM sent an invalid reply${failure.detail === undefined ? "" : `: ${failure.detail}`}.`,
           );
@@ -251,7 +252,7 @@ export class TestSession implements GraderHost {
     if (result.value.byteLength > this.#spec.limits.payloadBytes) {
       return this.#fail(
         test,
-        "error",
+        "crashed",
         { outcome: "protocol_error" },
         "The reply exceeds the payload limit.",
       );

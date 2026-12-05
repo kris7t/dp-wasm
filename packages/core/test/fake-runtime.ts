@@ -2,7 +2,7 @@
  * A scriptable runtime for testing the job runner without Wasm.
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
- * - `call`: the payload is a command: `echo:<text>`, `delay:<ms>`, `hang`, `crash`, `print:<text>`.
+ * - `call`: the payload is a command: `echo:<text>`, `big:<bytes>` (a reply of that size), `delay:<ms>`, `hang`, `crash`, `print:<text>`.
  * - `compileGrader`: the grader source names the tests registered in
  *   `graders`, which make its plan; the artifact holds the source and the
  *   included files' names. A source containing "GRADER ERROR", or not
@@ -165,7 +165,11 @@ export class FakeVm implements Vm {
       return Promise.resolve({ ok: false, failure: { kind: "crashed", detail: "halt" } });
     }
     if (command.startsWith("print:")) this.#output.push(["stdout", command.slice(6)]);
-    const reply = command.startsWith("echo:") ? command.slice(5) : `loaded=${this.loaded ?? ""}`;
+    const reply = command.startsWith("echo:")
+      ? command.slice(5)
+      : command.startsWith("big:")
+        ? "a".repeat(Number(command.slice(4)))
+        : `loaded=${this.loaded ?? ""}`;
     return Promise.resolve({ ok: true, value: bytes(reply) });
   }
 

@@ -232,10 +232,11 @@ void describe(
         fileName: "large.exs",
         include: [],
         source: `
+        import ExUnit.Assertions
         require Sandbox
 
         Sandbox.test "big" do
-          t -> {:error, :protocol_error} = Sandbox.call(t, Solution.big())
+          t -> assert {:error, :protocol_error} = Sandbox.call(t, Solution.big())
         end
         `,
       };
@@ -247,7 +248,8 @@ void describe(
       assert.equal(result.compile.diagnostics.length, 50);
       assert.match(result.compile.diagnostics[0] ?? "", /variable "x" is unused/);
       const [big] = result.tests;
-      assert.equal(big?.status, "error");
+      // The submission's answer, so not one for review.
+      assert.equal(big?.status, "crashed");
       assert.equal(big.detail, "The VM sent an invalid reply: the reply exceeds 64000 bytes.");
 
       const tiny = await limited(1_000);

@@ -4,6 +4,10 @@ import * as z from "zod";
  * Outcome of one test case. Decided by the host, not by the grader, except
  * `grader_error`: the grader reported that it failed in the test (e.g. an
  * exception other than a failed assertion), a mistake to fix in the grader.
+ * `timeout` and `crashed` are the student VM's: it ran out of time, or it
+ * crashed or was stopped for exceeding its output limit or for an oversized
+ * or invalid reply (`detail` says which). `error`: the test couldn't run,
+ * which is never the submission's doing (e.g. a host process was lost).
  */
 export const TestStatus = z.enum([
   "passed",

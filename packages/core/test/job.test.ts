@@ -230,6 +230,23 @@ void describe("runJob", () => {
     );
   });
 
+  void it("charges an oversized reply to the submission, like its output", async () => {
+    const { provider } = setup({
+      g: [
+        test("big", 1, async (host) => {
+          const a = await begin(host, "big");
+          assert.equal(await call(host, a, "big:100"), "protocol_error");
+          await end(host, a, 1);
+        }),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"], { payloadBytes: 50 }));
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.score, t.detail]),
+      [["crashed", 0, "The reply exceeds the payload limit."]],
+    );
+  });
+
   void it("skips graders when compilation fails", async () => {
     let ran = false;
     const { provider } = setup({

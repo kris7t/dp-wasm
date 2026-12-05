@@ -293,9 +293,9 @@ interface JobResult {
       | "failed"
       | "timeout"
       | "grader_timeout"
-      | "crashed"
+      | "crashed" // the student VM crashed, or exceeded its output limit or sent an oversized or invalid reply
       | "grader_error" // the grader failed in the test; detail says how and where
-      | "error";
+      | "error"; // the test couldn't run, e.g. a host process was lost
     score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
     maxScore: number;
     feedback?: string; // from the grader
