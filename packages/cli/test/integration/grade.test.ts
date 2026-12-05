@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { runJob } from "@dp-wasm/core";
+import { compileGraders, runJob } from "@dp-wasm/core";
 import { type Assignment, jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/node";
 import type { JobResult, TestResult } from "@dp-wasm/protocol";
 
@@ -28,11 +28,19 @@ void describe(
     before(async () => {
       pool = new ProcessPool({ jobs: 3 });
       assignment = await loadAssignment(example);
+      // Compiled once for these jobs; graders defined in the tests below are
+      // compiled by their jobs instead.
+      const graders = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        assignment.graders,
+        assignment.manifest.limits,
+      );
       const names = ["good", "slow", "broken", "evil", "forge"];
       await Promise.all(
         names.map(async (name) => {
           const source = await readFile(join(example, "submissions", `${name}.exs`), "utf8");
-          const spec = jobSpec(assignment, name, source);
+          const spec = { ...jobSpec(assignment, name, source), graders };
           if (name === "evil") {
             // Give the VM's memory and output limits time to trigger on busy runners.
             spec.limits = { ...spec.limits, testTimeoutMs: 5_000 };
@@ -81,7 +89,7 @@ void describe(
       assert.equal(test("evil", "fib(-1) raises ArgumentError").status, "crashed");
       assert.match(test("evil", "fib(20)").detail ?? "", /eheap_alloc/);
       // Asking the host to run JavaScript is refused.
-      assert.match(test("evil", "apply_twice").feedback ?? "", /JavaScript interop is disabled/);
+      assert.match(test("evil", "square_all").feedback ?? "", /JavaScript interop is disabled/);
       const flood = test("evil", "greet returns :ok");
       assert.equal(flood.status, "crashed");
       assert.equal(flood.detail, "Output limit exceeded.");
@@ -286,6 +294,34 @@ void describe(
         await slow.close();
       }
       assert.match(log.join("\n"), /killed a student host process: no VM within 1 ms/);
+    });
+
+    void it("refuses to pass funs to the student VM", async () => {
+      const spec = jobSpec(assignment, "funs", "defmodule Solution do\n  def id(x), do: x\nend\n");
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "funs",
+            fileName: "funs.exs",
+            include: [],
+            source: `
+            require Sandbox
+
+            Sandbox.test "a fun in the arguments" do
+              t ->
+                secret = 42
+                Sandbox.call(t, Solution, :id, [%{check: fn x -> x == secret end}])
+            end
+            `,
+          },
+        ],
+      });
+      assert.equal(result.status, "graded");
+      const [funs] = result.tests;
+      assert.equal(funs?.status, "failed");
+      assert.equal(funs.calls, 0);
+      assert.match(funs.feedback ?? "", /funs can't be passed to the student VM/);
     });
 
     void it("transfers only data structures the grader accepts", async () => {

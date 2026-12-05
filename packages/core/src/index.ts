@@ -1,5 +1,6 @@
 export { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT, maxMessageBytes } from "./bounds.ts";
 export { abortable, Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
+export { compileGraders } from "./job/compile-graders.ts";
 export { runJob } from "./job/run.ts";
 export type { GraderSource, JobSpec } from "./job/spec.ts";
 export { vmOptions } from "./job/vm-options.ts";
@@ -14,6 +15,7 @@ export { HostLostError } from "./vm.ts";
 export type {
   Artifact,
   CompileOutcome,
+  GraderBuild,
   GraderCode,
   GraderRun,
   Outcome,

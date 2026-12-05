@@ -4,6 +4,7 @@ import {
   ExecutionBudget,
   EXPIRED,
   fitOutput,
+  type GraderBuild,
   type GraderCode,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
@@ -83,6 +84,10 @@ const LoadReply = z.union([
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 const CallReply = z.object({ payload: z.string() });
+const CompileGraderReply = z.union([
+  z.object({ ok: z.literal(true), artifact: z.string() }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
 const GradeReply = z.union([
   z.object({ ok: z.literal(true) }),
   z.object({ ok: z.literal(false), error: z.string() }),
@@ -205,8 +210,27 @@ class PopcornVm implements Vm {
     return { ok: true, value: bytes };
   }
 
+  async compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
+    const request = [
+      "compileGrader",
+      code.source,
+      code.fileName,
+      code.include.map((file) => [file.fileName, file.source]),
+    ];
+    const reply = await this.#call(CompileGraderReply, request, timeoutMs);
+    if (!reply.ok) return reply;
+    if (!reply.value.ok) return { ok: true, value: { ok: false, error: reply.value.error } };
+    if (!base64Fits(reply.value.artifact, this.#payloadBytes)) {
+      const error = `the compiled grader exceeds ${String(this.#payloadBytes)} bytes`;
+      return { ok: true, value: { ok: false, error } };
+    }
+    const artifact = fromBase64(reply.value.artifact);
+    if (artifact === null) return protocolError("invalid base64");
+    return { ok: true, value: { ok: true, artifact } };
+  }
+
   async runGrader(
-    code: GraderCode,
+    artifact: Uint8Array,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
@@ -219,12 +243,7 @@ class PopcornVm implements Vm {
       });
     });
     try {
-      const request = [
-        "grade",
-        code.source,
-        code.fileName,
-        code.include.map((file) => [file.fileName, file.source]),
-      ];
+      const request = ["grade", toBase64(artifact)];
       return await this.#call(GradeReply, request, timeoutMs);
     } finally {
       unsubscribe();

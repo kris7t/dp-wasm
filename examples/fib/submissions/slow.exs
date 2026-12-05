@@ -4,6 +4,6 @@ defmodule Solution do
   def fib(1), do: 1
   def fib(n), do: fib(n - 1) + fib(n - 2)
 
-  def apply_twice(f, x), do: f.(x)
+  def square_all(list), do: Enum.map(list, &(&1 * 2))
   def greet(name), do: IO.write("Hi #{name}")
 end

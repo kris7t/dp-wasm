@@ -3,6 +3,9 @@
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
  * - `call`: the payload is a command: `echo:<text>`, `delay:<ms>`, `hang`, `crash`, `print:<text>`.
+ * - `compileGrader`: the artifact holds the grader source and the included
+ *   files' names; a grader source containing "GRADER ERROR" doesn't compile.
+ *   `graderBuilds` counts these.
  * - `runGrader`: the grader source names a script registered in `graders`;
  *   the included files' names are recorded in `includes`.
  */
@@ -13,6 +16,7 @@ import {
   type Artifact,
   ExecutionBudget,
   EXPIRED,
+  type GraderBuild,
   type GraderCode,
   type Outcome,
   type RuntimeAdapter,
@@ -35,6 +39,7 @@ export class FakeRuntime implements RuntimeAdapter {
   readonly vms: FakeVm[] = [];
   readonly graders = new Map<string, GraderScript>();
   readonly includes: string[][] = [];
+  graderBuilds = 0;
 
   boot(options: VmOptions): Promise<Vm> {
     this.boots++;
@@ -153,12 +158,25 @@ export class FakeVm implements Vm {
     return Promise.resolve({ ok: true, value: bytes(reply) });
   }
 
+  compileGrader(code: GraderCode): Promise<Outcome<GraderBuild>> {
+    this.#runtime.graderBuilds++;
+    if (code.source.includes("GRADER ERROR")) {
+      return Promise.resolve({ ok: true, value: { ok: false, error: "line 1: syntax error" } });
+    }
+    const build = { source: code.source, include: code.include.map((f) => f.fileName) };
+    return Promise.resolve({
+      ok: true,
+      value: { ok: true, artifact: bytes(JSON.stringify(build)) },
+    });
+  }
+
   async runGrader(
-    code: GraderCode,
+    artifact: Uint8Array,
     host: GraderHost,
   ): Promise<Outcome<{ ok: true } | { ok: false; error: string }>> {
-    this.#runtime.includes.push(code.include.map((f) => f.fileName));
-    const script = this.#runtime.graders.get(code.source);
+    const build = JSON.parse(str(artifact)) as { source: string; include: string[] };
+    this.#runtime.includes.push(build.include);
+    const script = this.#runtime.graders.get(build.source);
     if (script === undefined) return { ok: true, value: { ok: false, error: "no such grader" } };
     try {
       await script(host);

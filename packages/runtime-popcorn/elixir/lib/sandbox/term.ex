@@ -129,22 +129,27 @@ defmodule Sandbox.Term do
 
   defp allowed_structs, do: :persistent_term.get(@allowed_structs, [])
 
-  @doc "Checks that the handles in call arguments belong to `test`."
-  @spec check_handles!(term(), String.t()) :: :ok
-  def check_handles!(%Handle{test: test}, test), do: :ok
+  @doc """
+  Checks call arguments: handles must belong to `test`, and there must be no
+  funs. A fun would run grader code in the student VM, and its code and
+  captured variables (e.g. an expected answer) would be the submission's to
+  read.
+  """
+  @spec check_args!(term(), String.t()) :: :ok
+  def check_args!(%Handle{test: test}, test), do: :ok
 
-  def check_handles!(%Handle{} = handle, _test),
+  def check_args!(%Handle{} = handle, _test),
     do: raise(ArgumentError, "#{inspect(handle)} belongs to another test")
 
-  def check_handles!([h | t], test) do
-    check_handles!(h, test)
-    check_handles!(t, test)
+  def check_args!(f, _test) when is_function(f),
+    do: raise(ArgumentError, "funs can't be passed to the student VM; pass data instead")
+
+  def check_args!([h | t], test) do
+    check_args!(h, test)
+    check_args!(t, test)
   end
 
-  def check_handles!(t, test) when is_tuple(t), do: check_handles!(Tuple.to_list(t), test)
-
-  def check_handles!(t, test) when is_map(t),
-    do: check_handles!(Map.to_list(t), test)
-
-  def check_handles!(_t, _test), do: :ok
+  def check_args!(t, test) when is_tuple(t), do: check_args!(Tuple.to_list(t), test)
+  def check_args!(t, test) when is_map(t), do: check_args!(Map.to_list(t), test)
+  def check_args!(_t, _test), do: :ok
 end

@@ -9,6 +9,7 @@ import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
   type Artifact,
   type CompileOutcome,
+  type GraderBuild,
   type GraderCode,
   type GraderRun,
   HostLostError,
@@ -24,6 +25,7 @@ import {
   CallOutcome,
   CompileOutcomeSchema,
   ExitedEvent,
+  GraderBuildOutcome,
   GraderRequestParams,
   GraderRunOutcome,
   LeaseResult,
@@ -168,14 +170,18 @@ class RemoteVm implements Vm {
     return this.#request(CallOutcome, "call", { payload });
   }
 
+  compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
+    return this.#request(GraderBuildOutcome, "compileGrader", { code, timeoutMs });
+  }
+
   async runGrader(
-    code: GraderCode,
+    artifact: Uint8Array,
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
     this.graderHost = host;
     try {
-      return await this.#request(GraderRunOutcome, "runGrader", { code, timeoutMs });
+      return await this.#request(GraderRunOutcome, "runGrader", { artifact, timeoutMs });
     } finally {
       this.graderHost = undefined;
     }

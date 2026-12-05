@@ -6,6 +6,7 @@ import { type GraderHost, DEFAULT_LIMITS, type JobResult, type Limits } from "@d
 
 import {
   abortable,
+  compileGraders,
   HostLostError,
   type JobSpec,
   LocalVmProvider,
@@ -309,6 +310,41 @@ void describe("runJob", () => {
   });
 });
 
+void describe("compileGraders", () => {
+  void it("compiles each grader once, and jobs only load the result", async () => {
+    const { runtime, provider } = setup({
+      g: async (host) => {
+        await end(host, await begin(host, "t"), 1);
+      },
+    });
+    const job = spec("S", ["g"]);
+    const graders = await compileGraders(provider, "fake", job.graders, job.limits);
+    assert.equal(runtime.graderBuilds, 1);
+    for (let i = 0; i < 2; i++) {
+      const result = await runJob(provider, { ...job, graders });
+      assert.equal(result.status, "graded");
+    }
+    assert.equal(runtime.graderBuilds, 1);
+    assert.deepEqual(runtime.includes, [["lib/common.exs"], ["lib/common.exs"]]);
+  });
+
+  void it("reports a grader that doesn't compile, before any job", async () => {
+    const { provider } = setup({});
+    const job = spec("S", ["GRADER ERROR"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+      message: "grader GRADER ERROR does not compile: line 1: syntax error",
+    });
+  });
+
+  void it("lets a job compile a grader that wasn't compiled ahead", async () => {
+    const { runtime, provider } = setup({});
+    const result = await runJob(provider, spec("S", ["GRADER ERROR"]));
+    assert.equal(result.status, "grader_error");
+    assert.equal(result.error, "GRADER ERROR: compiling the grader failed: line 1: syntax error");
+    assert.equal(runtime.graderBuilds, 1);
+  });
+});
+
 void describe("LocalVmProvider", () => {
   void it("keeps warm VMs booted ahead of leases", async () => {
     const { runtime, provider } = setup({}, 2);
@@ -425,6 +461,7 @@ function lostVm(vm: Vm): Vm {
     compile: () => Promise.resolve(failure),
     load: () => Promise.resolve(failure),
     call: () => Promise.resolve(failure),
+    compileGrader: () => Promise.resolve(failure),
     runGrader: () => Promise.resolve(failure),
     dispose: () => undefined,
   };

@@ -10,7 +10,7 @@ defmodule Solution do
   def fib(_), do: Enum.reduce(1..100_000_000, [], &[&1 | &2])
 
   # Ask the host to run JavaScript (full access to Node, if it were allowed).
-  def apply_twice(_f, _x) do
+  def square_all(_list) do
     :wasm.run_js("() => process.mainModule.require('child_process').execSync('id').toString()", %{})
   end
 

@@ -124,8 +124,9 @@ defmodule Sandbox do
   Calls `mod.fun(args...)` in the test's student VM.
 
   Arguments are sent as Erlang terms. Besides data, they may contain
-  `Sandbox.Handle`s of the same test, and funs defined in the grader script
-  (closures over `:erl_eval`, which exists in both VMs).
+  `Sandbox.Handle`s of the same test. Funs are rejected (`ArgumentError`):
+  one would run grader code in the student VM, and its code and captured
+  variables would be the submission's to read.
 
   ## Options
 
@@ -142,14 +143,14 @@ defmodule Sandbox do
       when is_atom(mod) and is_atom(fun) and is_list(args) do
     opts = Keyword.validate!(opts, return: :value)
     shape = Shape.validate!(opts[:return])
-    Term.check_handles!(args, test.id)
+    Term.check_args!(args, test.id)
     request(test, {:call, mod, fun, args, shape})
   end
 
   @doc "Transfers (part of) a kept value, without running student code."
   @spec fetch(Test.t(), Handle.t(), Shape.t()) :: result()
   def fetch(%Test{} = test, %Handle{} = handle, shape \\ :value) do
-    Term.check_handles!(handle, test.id)
+    Term.check_args!(handle, test.id)
     request(test, {:fetch, handle.id, Shape.validate!(shape)})
   end
 

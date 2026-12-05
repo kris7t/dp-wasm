@@ -8,7 +8,7 @@ defmodule DpPopcorn.Student do
   so graders can decode them without creating atoms.
   """
 
-  alias DpPopcorn.{Isolate, Session, Transfer}
+  alias DpPopcorn.{Diagnostics, Isolate, Session, Transfer}
 
   def compile(source, file) do
     result =
@@ -27,11 +27,11 @@ defmodule DpPopcorn.Student do
         %{
           ok: true,
           artifact: encode(for {mod, bin} <- modules, do: {mod, bin}),
-          diagnostics: Enum.map(diagnostics, &format_diagnostic/1)
+          diagnostics: Enum.map(diagnostics, &Diagnostics.format/1)
         }
 
       {:ok, {{:error, message}, diagnostics}} ->
-        errors = for %{severity: :error} = d <- diagnostics, do: format_diagnostic(d)
+        errors = for %{severity: :error} = d <- diagnostics, do: Diagnostics.format(d)
         %{ok: false, diagnostics: if(errors == [], do: [message], else: errors)}
 
       {:error, reason} ->
@@ -64,19 +64,6 @@ defmodule DpPopcorn.Student do
       end
 
     %{payload: encode(result)}
-  end
-
-  defp format_diagnostic(%{severity: severity, message: message} = diagnostic) do
-    location =
-      case diagnostic[:position] do
-        {line, column} -> "#{line}:#{column}"
-        line when is_integer(line) and line > 0 -> "#{line}"
-        _ -> nil
-      end
-
-    file = diagnostic[:file] && Path.basename(diagnostic.file)
-    prefix = [file, location] |> Enum.reject(&is_nil/1) |> Enum.join(":")
-    if prefix == "", do: "#{severity}: #{message}", else: "#{prefix}: #{severity}: #{message}"
   end
 
   defp encode(term), do: term |> :erlang.term_to_binary() |> Base.encode64()

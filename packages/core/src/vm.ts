@@ -70,6 +70,14 @@ export interface GraderCode extends SourceFile {
 }
 
 /**
+ * A compiled grader (e.g. `.beam` binaries of its included files and its
+ * script), or why it doesn't compile. Trusted, unlike a submission's
+ * artifact: it is built from the assignment's code alone, so it may be
+ * loaded into any grader VM.
+ */
+export type GraderBuild = { ok: true; artifact: Uint8Array } | { ok: false; error: string };
+
+/**
  * One running instance of a runtime. VMs are single-use: lease one, use it for
  * one compile, one test case or one grader run, then dispose of it.
  *
@@ -90,12 +98,13 @@ export interface Vm {
   ): Promise<Outcome<undefined>>;
   /** Run one request in the loaded VM. The caller serializes requests per VM. */
   call(payload: Uint8Array): Promise<VmCallOutcome>;
+  /** Compiles a grader: its included files, in order, then its script. */
+  compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>>;
   /**
-   * Compiles the grader's included files, then evaluates its script. Requests
-   * the script sends are passed to `host`; requests from VMs not running a
-   * grader are ignored.
+   * Loads a compiled grader and runs its script. Requests the script sends
+   * are passed to `host`; requests from VMs not running a grader are ignored.
    */
-  runGrader(code: GraderCode, host: GraderHost, timeoutMs: number): Promise<Outcome<GraderRun>>;
+  runGrader(artifact: Uint8Array, host: GraderHost, timeoutMs: number): Promise<Outcome<GraderRun>>;
   /** Kills the VM immediately. Idempotent. */
   dispose(): void;
 }

@@ -61,7 +61,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only; the artifact stays in the job's sandbox host process, and the coordinator only gets a reference to it. If compilation fails, the job ends with `compile_error` and no grader runs.
    - Discard the VM afterwards.
    - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Start the grader.** Lease a grader VM and evaluate the grader script. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
+2. **Start the grader.** Lease a grader VM, load the compiled grader, and run its script. Each grader is compiled once per assignment, before any job (`compileGraders`; a grader not compiled ahead is compiled in its job's grader VM): its included files, then its script as the body of a function. A grader that doesn't compile stops the batch, since that is the assignment's fault. The compiled grader is trusted, being built from the assignment's code alone, so unlike a submission's artifact it can be loaded into any grader process. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in a fresh grader VM; only their tests make up the score.
 3. **Run test cases.** For each test case, the grader:
    - sends `beginTest`, and the host leases a warm student VM and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
@@ -214,7 +214,7 @@ examples/fib/
   // A job runs a selection of these (by default all, in this order).
   // Visibility only controls confidentiality, not scoring.
   "graders": [
-    // `include`: support files compiled in order before the grader script.
+    // `include`: support files compiled in order, before the grader script (once per assignment).
     {
       "name": "public",
       "file": "public.exs",
@@ -354,8 +354,9 @@ Sandbox.test "naturals is a lazy stream" do
 end
 ```
 
+- **A grader is compiled, not evaluated:** its included files, then its script as the body of a function, once per assignment. Modules belong in included files; one defined in a script would be defined anew each time the script runs.
 - **`Sandbox.test`** binds the test handle in the arrow clause. Use `Sandbox.run_test(name, opts, fun)` when the test body is already a callback. Both accept duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
-- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`.
+- **`Sandbox.call(test, mod, fun, args, opts)`** returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
 - **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
@@ -455,7 +456,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - **`binary_to_term(bin, [:safe])` only accepts atoms that already exist in the decoding VM.**
   - Student code is free to create atoms, so the student-side contract sends every atom as text and the grader restores only known ones (unknown ones become `Sandbox.UnknownAtom`).
 - **A pid from the student VM decodes as a local pid in the grader VM**, and a fun would call grader-side code. Such values stay in the student VM as handles instead.
-- **Funs from the grader can be passed to the student,** because `erl_eval` closures are data plus `:erl_eval`, which exists in both VMs.
+- **Funs from the grader must not be passed to the student.** An `erl_eval` closure would even work there (its code travels as data, and `:erl_eval` exists in both VMs), but the submission could read its code and captured variables, e.g. an expected answer. `Sandbox.call` rejects fun arguments.
 - **After any failed or timed-out call, discard the VM straight away.**
   - Otherwise the next request can reach a dying process.
   - Track pending requests per VM, so a dying predecessor can't fail requests that belong to its replacement.
@@ -467,5 +468,4 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
 - Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again (see `retried`), but the cause is unknown.
 - Telling an OOM kill of a job's sandbox host process (the submission's doing, now that the process is its own) apart from other host loss, to report it as exceeding the memory limit instead of retrying.
-- Compiling grader scripts and their included files once per assignment, and loading the result into each job's grader VM, instead of evaluating them for every job.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI. The server needs the network, but its host processes must not get it: run them in a network namespace without interfaces, e.g. in a separate grading container with `--network none` that the server talks to over a socket or a queue, with Node's network permission as the second layer.

@@ -7,6 +7,11 @@ import type { GraderCode } from "../vm.ts";
 
 export interface GraderSource extends GraderCode {
   name: string;
+  /**
+   * The grader, compiled ahead by `compileGraders`. Without it, each job
+   * compiles it in its grader VM first.
+   */
+  artifact?: Uint8Array | undefined;
 }
 
 /** Everything needed to grade one submission. */

@@ -13,9 +13,8 @@ Sandbox.test "fib(-1) raises ArgumentError" do
     end
 end
 
-# Funs defined here can be passed to the student VM.
-Sandbox.test "apply_twice" do
-  t -> assert {:ok, 18} = Sandbox.call(t, Solution, :apply_twice, [fn x -> x * 3 end, 2])
+Sandbox.test "square_all" do
+  t -> assert {:ok, [1, 4, 9]} = Sandbox.call(t, Solution, :square_all, [[1, 2, 3]])
 end
 
 # Interactive: all calls of one test reach the same VM.

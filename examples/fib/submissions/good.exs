@@ -4,7 +4,7 @@ defmodule Solution do
   defp fib(0, a, _), do: a
   defp fib(n, a, b), do: fib(n - 1, b, a + b)
 
-  def apply_twice(f, x), do: f.(f.(x))
+  def square_all(list), do: Enum.map(list, &(&1 * &1))
 
   def greet(name), do: IO.puts("Hello, #{name}!")
 

@@ -13,6 +13,7 @@ import type { RpcPeer } from "../rpc.ts";
 import type { Artifact, Vm, VmProvider } from "../vm.ts";
 import {
   CallParams,
+  CompileGraderParams,
   CompileParams,
   LeaseParams,
   LoadParams,
@@ -67,10 +68,14 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     const p = CallParams.parse(params);
     return vm(p.vmId).call(p.payload);
   });
+  peer.handle("compileGrader", (params) => {
+    const p = CompileGraderParams.parse(params);
+    return vm(p.vmId).compileGrader(p.code, p.timeoutMs);
+  });
   peer.handle("runGrader", (params) => {
     const p = RunGraderParams.parse(params);
     const host = graderHostProxy(peer, p.vmId);
-    return vm(p.vmId).runGrader(p.code, host, p.timeoutMs);
+    return vm(p.vmId).runGrader(p.artifact, host, p.timeoutMs);
   });
   peer.handle("dispose", async (params) => {
     const leased = vms.get(VmParams.parse(params).vmId);

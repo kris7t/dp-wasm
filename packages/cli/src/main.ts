@@ -8,7 +8,7 @@ import { open, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
+import { compileGraders, maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
 import {
   type Confinement,
   jobSpec,
@@ -63,8 +63,11 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  const graders = values.grader?.flatMap((g) => g.split(",")).map((g) => g.trim());
-  const assignment = await loadAssignment(assignmentDir, graders === undefined ? {} : { graders });
+  const selected = values.grader?.flatMap((g) => g.split(",")).map((g) => g.trim());
+  const assignment = await loadAssignment(
+    assignmentDir,
+    selected === undefined ? {} : { graders: selected },
+  );
   const extension = extname(assignment.manifest.submission.fileName);
   const files = await submissionFiles(inputs, extension);
   if (files.length === 0) {
@@ -110,13 +113,22 @@ async function main(): Promise<number> {
   });
   process.stderr.write(`${describe(confinement)}\n`);
 
+  // Once for all submissions; a grader that doesn't compile stops here.
+  const graders = await compileGraders(pool, runtime, assignment.graders, limits).catch(
+    async (error: unknown) => {
+      await pool.close();
+      throw error;
+    },
+  );
+
   const results: JobResult[] = new Array<JobResult>(files.length);
   let next = 0;
   const worker = async () => {
     for (let i = next++; i < files.length; i = next++) {
       const file = files[i] ?? "";
       const source = await readSubmission(file, assignment.manifest.submission.maxBytes);
-      const result = await runJob(pool, jobSpec(assignment, basename(file), source));
+      const spec = { ...jobSpec(assignment, basename(file), source), graders };
+      const result = await runJob(pool, spec);
       results[i] = result;
       process.stderr.write(`${summary(result)}\n`);
     }

@@ -33,10 +33,11 @@ export const LoadParams = VmParams.extend({
 });
 export const CallParams = VmParams.extend({ payload: Bytes });
 export const SourceFileSchema = z.strictObject({ fileName: z.string(), source: z.string() });
-export const RunGraderParams = VmParams.extend({
+export const CompileGraderParams = VmParams.extend({
   code: SourceFileSchema.extend({ include: z.array(SourceFileSchema) }),
   timeoutMs: z.int(),
 });
+export const RunGraderParams = VmParams.extend({ artifact: Bytes, timeoutMs: z.int() });
 export const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 
 export const VmExitSchema = z.strictObject({
@@ -79,6 +80,12 @@ export const CallOutcome = z.union([
 export const GraderRunOutcome = outcome(
   z.union([
     z.strictObject({ ok: z.literal(true) }),
+    z.strictObject({ ok: z.literal(false), error: z.string() }),
+  ]),
+);
+export const GraderBuildOutcome = outcome(
+  z.union([
+    z.strictObject({ ok: z.literal(true), artifact: Bytes }),
     z.strictObject({ ok: z.literal(false), error: z.string() }),
   ]),
 );
