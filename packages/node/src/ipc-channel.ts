@@ -12,10 +12,24 @@ import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "./fra
  */
 export const CHANNEL_FD = 3;
 
+/**
+ * The limits are required, so that each channel decides how far it trusts
+ * the other end: `Infinity` only for a trusted one.
+ */
 export interface StreamChannelOptions {
-  /** Larger incoming messages close the channel unread. Default: no limit. */
-  maxMessageBytes?: number;
-  /** Called before the channel closes because of an oversized or invalid message. */
+  /** Larger incoming messages close the channel unread. */
+  maxMessageBytes: number;
+  /**
+   * Bytes of outgoing messages that may wait behind the oldest one not
+   * written out yet: sending more closes the channel, because the other end
+   * isn't reading (e.g. so that replies to its requests pile up here).
+   * Counted behind the oldest message, so that any one message can be sent.
+   */
+  maxQueuedBytes: number;
+  /**
+   * Called before the channel closes because of an oversized or invalid
+   * message, or because the other end doesn't read.
+   */
   onInvalid?: (reason: string) => void;
 }
 
@@ -26,7 +40,7 @@ export interface StreamChannelOptions {
 export function streamChannel(
   input: Readable,
   output: Writable,
-  options: StreamChannelOptions = {},
+  options: StreamChannelOptions,
 ): Channel {
   let handler: ((message: unknown) => void) | undefined;
   const closeHandlers: (() => void)[] = [];
@@ -43,7 +57,7 @@ export function streamChannel(
     close();
   };
 
-  const read = frameReader(options.maxMessageBytes ?? Infinity, (body) => {
+  const read = frameReader(options.maxMessageBytes, (body) => {
     let message: unknown;
     try {
       message = decodeFrame(body);
@@ -68,10 +82,25 @@ export function streamChannel(
   }
   input.on("end", close);
 
+  const { maxQueuedBytes } = options;
+  // Sizes of the messages being written, oldest first, and their sum.
+  const queued: number[] = [];
+  let queuedBytes = 0;
+  const written = () => {
+    queuedBytes -= queued.shift() ?? 0;
+  };
+
   return {
     send: (message) => {
       if (closed) throw new Error("channel closed");
-      output.write(encodeFrame(message));
+      if (queuedBytes - (queued[0] ?? 0) > maxQueuedBytes) {
+        invalid("the other end is not reading its messages");
+        throw new Error("channel closed");
+      }
+      const frame = encodeFrame(message);
+      queued.push(frame.byteLength);
+      queuedBytes += frame.byteLength;
+      output.write(frame, written);
     },
     onMessage: (messageHandler) => {
       handler = messageHandler;

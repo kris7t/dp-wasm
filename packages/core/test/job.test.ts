@@ -30,6 +30,9 @@ import {
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
 
+/** Both ends of the channels here are trusted. */
+const UNLIMITED = { maxIncomingRequests: Infinity };
+
 function spec(
   source: string,
   graders: string[],
@@ -701,8 +704,10 @@ void describe("RemoteVmProvider", () => {
       ],
     });
     const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1)), local);
-    const remote: VmProvider = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
+    const remote: VmProvider = new RemoteVmProvider(
+      new RpcPeer(messagePortChannel(port2), UNLIMITED),
+    );
 
     const result: JobResult = await runJob(remote, spec("S", ["g"], { testTimeoutMs: 100 }));
     assert.equal(result.status, "graded");
@@ -721,8 +726,8 @@ void describe("RemoteVmProvider", () => {
   void it("keeps compiled artifacts on the serving side", async () => {
     const remote = (provider: VmProvider) => {
       const { port1, port2 } = new MessageChannel();
-      serveVmProvider(new RpcPeer(messagePortChannel(port1)), provider);
-      return new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
+      serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
+      return new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
     };
     const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
     const first = remote(setup({}).provider);
@@ -750,9 +755,9 @@ void describe("RemoteVmProvider", () => {
   void it("reports VMs as lost with their host when the channel closes", async () => {
     const { provider: local } = setup({});
     const { port1, port2 } = new MessageChannel();
-    const serverPeer = new RpcPeer(messagePortChannel(port1));
+    const serverPeer = new RpcPeer(messagePortChannel(port1), UNLIMITED);
     serveVmProvider(serverPeer, local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2)));
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
 
     const vm = await remote.lease("fake", {
       role: "student",

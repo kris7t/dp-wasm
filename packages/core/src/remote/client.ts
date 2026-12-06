@@ -36,24 +36,35 @@ import {
 
 const HOST_EXITED = "the host process exited";
 
+export interface RemoteVmProviderOptions {
+  /**
+   * Whether the other end may send grader requests, i.e. runs grader VMs.
+   * Without, it may send no request at all: one closes `peer` (see
+   * {@link RpcPeer}). Default true.
+   */
+  graderRequests?: boolean;
+}
+
 /** A {@link VmProvider} whose VMs live on the other end of `peer`. */
 export class RemoteVmProvider implements VmProvider {
   readonly #peer: RpcPeer;
   readonly #vms = new Map<number, RemoteVm>();
   #lost: string | undefined;
 
-  constructor(peer: RpcPeer) {
+  constructor(peer: RpcPeer, options: RemoteVmProviderOptions = {}) {
     this.#peer = peer;
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
       if (event.success) this.#vms.get(event.data.vmId)?.markExited(event.data.exit);
     });
-    peer.handle("graderRequest", async (params) => {
-      const { vmId, request } = GraderRequestParams.parse(params);
-      const host = this.#vms.get(vmId)?.graderHost;
-      if (host === undefined) throw new Error("no grader is running in this VM");
-      return dispatchGraderRequest(host, GraderRequest.parse(request));
-    });
+    if (options.graderRequests ?? true) {
+      peer.handle("graderRequest", async (params) => {
+        const { vmId, request } = GraderRequestParams.parse(params);
+        const host = this.#vms.get(vmId)?.graderHost;
+        if (host === undefined) throw new Error("no grader is running in this VM");
+        return dispatchGraderRequest(host, GraderRequest.parse(request));
+      });
+    }
     peer.onClose(() => {
       const detail = this.lostReason;
       for (const vm of [...this.#vms.values()]) vm.markExited({ reason: "host_lost", detail });

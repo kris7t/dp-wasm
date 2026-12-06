@@ -1,5 +1,8 @@
 import * as z from "zod";
 
+import { MAX_TEXT } from "./bounds.ts";
+import { truncate } from "./deadline.ts";
+
 /**
  * A bidirectional message pipe: a `MessagePort`, or a stream between Node
  * processes. Messages are JSON values, which may contain `Uint8Array`s; an
@@ -28,10 +31,27 @@ export class RpcClosedError extends Error {
 
 type Handler = (params: unknown) => unknown;
 
+export interface RpcPeerOptions {
+  /**
+   * Requests from the other end served at once; one more breaks the
+   * protocol. Required, so that each peer decides how far it trusts the
+   * other end: `Infinity` only for a trusted one.
+   */
+  maxIncomingRequests: number;
+  /**
+   * Called before the peer closes because the other end broke the protocol:
+   * it requested a method this peer doesn't handle, or too many at once.
+   */
+  onViolation?: (reason: string) => void;
+}
+
 /**
  * Request/response and events over a {@link Channel}, in both directions.
  * Incoming messages are validated; parameters and results are validated by
- * the handlers and callers, which know their schemas.
+ * the handlers and callers, which know their schemas. A request for a method
+ * without a handler, or over `maxIncomingRequests`, closes the peer: neither
+ * comes from a well-behaved other end, and answering each would let it make
+ * this peer queue replies without bound.
  */
 export class RpcPeer {
   readonly #channel: Channel;
@@ -42,11 +62,16 @@ export class RpcPeer {
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
   >();
   readonly #closeHandlers: (() => void)[] = [];
+  readonly #maxIncomingRequests: number;
+  readonly #onViolation: ((reason: string) => void) | undefined;
+  #incomingRequests = 0;
   #nextId = 0;
   #closed = false;
 
-  constructor(channel: Channel) {
+  constructor(channel: Channel, options: RpcPeerOptions) {
     this.#channel = channel;
+    this.#maxIncomingRequests = options.maxIncomingRequests;
+    this.#onViolation = options.onViolation;
     channel.onMessage((message) => {
       this.#receive(message);
     });
@@ -103,9 +128,17 @@ export class RpcPeer {
     if (!parsed.success) return; // Ignore garbage; callers time out.
     const message = parsed.data;
     switch (message.t) {
-      case "req":
-        void this.#serve(message.id, message.method, message.params);
+      case "req": {
+        const handler = this.#handlers.get(message.method);
+        if (handler === undefined) {
+          this.#violate("request for an unknown method");
+        } else if (this.#incomingRequests >= this.#maxIncomingRequests) {
+          this.#violate(`more than ${String(this.#maxIncomingRequests)} requests at once`);
+        } else {
+          void this.#serve(message.id, handler, message.params);
+        }
         break;
+      }
       case "res": {
         const pending = this.#pending.get(message.id);
         this.#pending.delete(message.id);
@@ -119,15 +152,24 @@ export class RpcPeer {
     }
   }
 
-  async #serve(id: number, method: string, params: unknown): Promise<void> {
-    const handler = this.#handlers.get(method);
+  async #serve(id: number, handler: Handler, params: unknown): Promise<void> {
+    this.#incomingRequests++;
     try {
-      if (handler === undefined) throw new Error(`unknown method: ${method}`);
       const result = await handler(params);
       if (!this.#closed) this.#send({ t: "res", id, ok: true, result });
     } catch (error) {
-      if (!this.#closed) this.#send({ t: "res", id, ok: false, error: String(error) });
+      // An error may quote the request, e.g. a validation error.
+      const text = truncate(String(error), MAX_TEXT);
+      if (!this.#closed) this.#send({ t: "res", id, ok: false, error: text });
+    } finally {
+      this.#incomingRequests--;
     }
+  }
+
+  #violate(reason: string): void {
+    if (this.#closed) return;
+    this.#onViolation?.(reason);
+    this.close();
   }
 
   #shutdown(): void {

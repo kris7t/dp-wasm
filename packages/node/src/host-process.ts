@@ -35,7 +35,12 @@ installWebWorkerGlobals();
 // One VM at a time, booted when leased: a VM booting next to a running one
 // would take CPU from its student code (see `JobCgroup`).
 const provider = new LocalVmProvider({ adapters: [new PopcornRuntime()] });
-const peer = new RpcPeer(streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD })));
+// The coordinator is trusted: what it sends is not limited.
+const channel = streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD }), {
+  maxMessageBytes: Infinity,
+  maxQueuedBytes: Infinity,
+});
+const peer = new RpcPeer(channel, { maxIncomingRequests: Infinity });
 serveVmProvider(peer, provider);
 peer.onClose(() => {
   void provider.close().finally(() => process.exit(0));

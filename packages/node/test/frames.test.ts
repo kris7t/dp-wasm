@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 
 import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "../src/frames.ts";
@@ -39,6 +39,7 @@ void describe("streamChannel", () => {
     const reasons: string[] = [];
     const channel = streamChannel(stream, new PassThrough(), {
       maxMessageBytes: 8,
+      maxQueuedBytes: Infinity,
       onInvalid: (reason) => reasons.push(reason),
     });
     channel.onMessage(() => assert.fail("no message expected"));
@@ -55,6 +56,8 @@ void describe("streamChannel", () => {
     const stream = new PassThrough();
     const reasons: string[] = [];
     const channel = streamChannel(stream, new PassThrough(), {
+      maxMessageBytes: Infinity,
+      maxQueuedBytes: Infinity,
       onInvalid: (reason) => reasons.push(reason),
     });
     const closed = new Promise<void>((resolve) => {
@@ -66,5 +69,46 @@ void describe("streamChannel", () => {
     stream.write(Buffer.concat([header, body]));
     await closed;
     assert.deepEqual(reasons, ["invalid message"]);
+  });
+
+  void it("closes when the other end doesn't read, reporting why", () => {
+    const reasons: string[] = [];
+    // Accepts the first chunk, and never another.
+    const stuck = new Writable({ write: () => undefined });
+    const channel = streamChannel(new PassThrough(), stuck, {
+      maxMessageBytes: Infinity,
+      maxQueuedBytes: 1_000,
+      onInvalid: (reason) => reasons.push(reason),
+    });
+    let sent = 0;
+    assert.throws(() => {
+      for (;;) {
+        channel.send("x".repeat(100));
+        sent++;
+      }
+    });
+    assert.deepEqual(reasons, ["the other end is not reading its messages"]);
+    // The first message, then what fits behind it.
+    assert.ok(sent > 1 && sent <= 12, `sent ${String(sent)}`);
+    assert.ok(stuck.destroyed);
+  });
+
+  void it("sends a message of any size to an end that reads", async () => {
+    const output = new PassThrough();
+    const channel = streamChannel(new PassThrough(), output, {
+      maxMessageBytes: Infinity,
+      maxQueuedBytes: 100,
+      onInvalid: () => assert.fail("not invalid"),
+    });
+    const received: Buffer[] = [];
+    output.on("data", (chunk: Buffer) => received.push(chunk));
+    channel.send("y".repeat(10_000));
+    channel.send("small");
+    await new Promise((resolve) => setImmediate(resolve));
+    channel.send("y".repeat(10_000));
+    await new Promise((resolve) => setImmediate(resolve));
+    const all = Buffer.concat(received);
+    assert.equal(all.byteLength, 3 * 4 + 2 * 10_002 + 7);
+    channel.close();
   });
 });

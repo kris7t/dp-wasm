@@ -18,6 +18,12 @@ import { type Landlock, probeLandlock } from "./landlock.ts";
 import type { UserId } from "./sandbox-users.ts";
 
 const HEARTBEAT_MS = 5_000;
+/**
+ * Grader requests a host process may have the coordinator serve at once. A
+ * grader makes them one at a time, unless it calls the student VM from
+ * several processes, which the coordinator then queues.
+ */
+const MAX_GRADER_REQUESTS = 16;
 
 /** How to start a host process. */
 export interface HostLaunch {
@@ -164,14 +170,19 @@ export class HostProcess {
     if (!(input instanceof Readable) || child.stdin === null) {
       throw new Error("no channel to the host process");
     }
+    const invalid = (reason: string) => {
+      launch.log(`killed a ${this.role} host process: ${reason}`);
+      this.kill(`the host process was killed: ${reason}`);
+    };
     this.#attach(
       streamChannel(input, child.stdin, {
         maxMessageBytes: launch.maxMessageBytes,
-        onInvalid: (reason) => {
-          launch.log(`killed a ${this.role} host process: ${reason}`);
-          this.kill(`the host process was killed: ${reason}`);
-        },
+        // Messages to a host process are requests, which it reads at once,
+        // and replies to its grader requests.
+        maxQueuedBytes: 2 * launch.maxMessageBytes,
+        onInvalid: invalid,
       }),
+      invalid,
     );
     if (cgroup !== null) {
       await cgroup.add(child.pid);
@@ -221,10 +232,16 @@ export class HostProcess {
     return child;
   }
 
-  #attach(channel: Channel): void {
+  #attach(channel: Channel, invalid: (reason: string) => void): void {
     this.#channel = channel;
-    const peer = new RpcPeer(channel);
-    this.#provider = new RemoteVmProvider(peer);
+    // Only grader host processes may send requests: student VMs have nothing
+    // to ask the coordinator.
+    const grader = this.role === "grader";
+    const peer = new RpcPeer(channel, {
+      maxIncomingRequests: grader ? MAX_GRADER_REQUESTS : 0,
+      onViolation: invalid,
+    });
+    this.#provider = new RemoteVmProvider(peer, { graderRequests: grader });
     // The main thread of a host process never runs VM code, so it should
     // always answer; if it doesn't, the process is killed.
     this.#heartbeat = setInterval(() => {
