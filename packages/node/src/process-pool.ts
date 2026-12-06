@@ -72,11 +72,12 @@ export interface ProcessPoolOptions {
    */
   user?: SandboxUser;
   /**
-   * Largest message accepted from a host process; a host process sending a
-   * larger one is killed before the message is read. Defaults to what a host
-   * process keeping to the default limits may send (see `maxMessageBytes`).
+   * Largest message accepted from a host process, per role; a host process
+   * sending a larger one is killed before the message is read. Defaults to
+   * what a host process keeping to the default limits may send (see
+   * `maxMessageBytes`).
    */
-  maxMessageBytes?: number;
+  maxMessageBytes?: Record<VmRole, number>;
   /**
    * How long a host process may take to start and hand out a VM before it
    * counts as lost (`HostLostError`) and is killed. Waiting for a job's turn
@@ -274,7 +275,8 @@ export class ProcessPool implements VmProvider {
     this.#hosts.add(host);
     // A host that ends, however, is forgotten once all it held is released.
     void host.disposed.then(() => this.#hosts.delete(host));
-    const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
+    const { readPaths, inheritStderr, log } = this.#options;
+    const maxMessageBytes = this.#options.maxMessageBytes[role];
     host.ready = host.start(
       { readPaths, landlock: this.#filesystemConfinement(), inheritStderr, maxMessageBytes, log },
       sandbox,

@@ -97,7 +97,9 @@ as expected answers from a compile-only reference solution.
 
 Manifest timeouts accept duration strings such as `"500ms"` and `"2m"`, or
 integer milliseconds. The submission cap (`submission.maxSize`), memory,
-output (`limits.outputSize`), and payload (`limits.payloadSize`) accept
+output (`limits.outputSize`), payload (`limits.payloadSize`), and compiled
+grader (`limits.graderArtifactSize`, default `"16 MiB"`, room for expected
+answers a grader embeds) accept
 size strings such as `"100 kB"` and `"64 KiB"`, or integer bytes. Memory
 (`limits.memory` and `limits.graderMemory`) must be one the runtime enforces
 exactly: Popcorn takes 64 MiB to 2 GiB, in whole MiB, so `"100 MB"` is

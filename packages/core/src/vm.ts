@@ -9,10 +9,13 @@ export interface VmOptions {
   /** Combined stdout and stderr the VM may write before it is killed. */
   outputBytes: number;
   /**
-   * Largest artifact or reply the VM may pass on. The host process refuses
-   * larger ones itself, so its messages to the coordinator stay bounded.
+   * Largest call payload or reply the VM may pass on. The host process
+   * refuses larger ones itself, so its messages to the coordinator stay
+   * bounded.
    */
   payloadBytes: number;
+  /** Largest artifact the VM may compile; refused by the host process too. */
+  artifactBytes: number;
 }
 
 /**

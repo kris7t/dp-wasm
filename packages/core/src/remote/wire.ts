@@ -11,6 +11,7 @@ export const VmOptionsSchema = z.strictObject({
   memoryBytes: z.int().positive(),
   outputBytes: z.int().positive(),
   payloadBytes: z.int().positive(),
+  artifactBytes: z.int().positive(),
 });
 
 export const LeaseParams = z.strictObject({ runtime: z.string(), options: VmOptionsSchema });

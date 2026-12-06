@@ -98,6 +98,7 @@ void describe("parseAssignmentManifest", () => {
         graderMemory: "384 MiB",
         outputSize: "32 KiB",
         payloadSize: "2 MiB",
+        graderArtifactSize: "32 MiB",
       },
     });
     assert.equal(manifest.limits.compileTimeoutMs, 1_500);
@@ -110,6 +111,7 @@ void describe("parseAssignmentManifest", () => {
     assert.equal(manifest.submission.maxBytes, 80_000);
     assert.equal(manifest.limits.outputBytes, 32 * 1024);
     assert.equal(manifest.limits.payloadBytes, 2 * 1024 * 1024);
+    assert.equal(manifest.limits.graderArtifactBytes, 32 * 1024 * 1024);
   });
 
   void it("reports the offending field", () => {

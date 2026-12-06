@@ -714,7 +714,13 @@ void describe("compileGraders", () => {
 void describe("LocalVmProvider", () => {
   void it("boots a VM for each lease, and none ahead", async () => {
     const { runtime, provider } = setup({});
-    const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
+    const options = {
+      role: "student",
+      memoryBytes: 1,
+      outputBytes: 1,
+      payloadBytes: 1,
+      artifactBytes: 1,
+    } as const;
     const vm = await provider.lease("fake", options);
     assert.equal(runtime.boots, 1);
     vm.dispose();
@@ -769,7 +775,13 @@ void describe("RemoteVmProvider", () => {
       serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
       return new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
     };
-    const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
+    const options = {
+      role: "student",
+      memoryBytes: 1,
+      outputBytes: 1,
+      payloadBytes: 1,
+      artifactBytes: 1,
+    } as const;
     const first = remote(setup({}).provider);
     const second = remote(setup({}).provider);
 
@@ -804,6 +816,7 @@ void describe("RemoteVmProvider", () => {
       memoryBytes: 1,
       outputBytes: 1,
       payloadBytes: 1,
+      artifactBytes: 1,
     });
     remote.lose("killed for testing");
     await remote.close();
@@ -815,7 +828,13 @@ void describe("RemoteVmProvider", () => {
       failure: { kind: "host_lost", detail: "killed for testing" },
     });
     await assert.rejects(
-      remote.lease("fake", { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 }),
+      remote.lease("fake", {
+        role: "student",
+        memoryBytes: 1,
+        outputBytes: 1,
+        payloadBytes: 1,
+        artifactBytes: 1,
+      }),
       HostLostError,
     );
     serverPeer.close();

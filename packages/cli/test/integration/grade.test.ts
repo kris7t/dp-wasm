@@ -9,9 +9,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { compileGraders, runJob } from "@dp-wasm/core";
+import { compileGraders, maxMessageBytes, runJob } from "@dp-wasm/core";
 import { type Assignment, jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/node";
-import type { JobResult, TestResult } from "@dp-wasm/protocol";
+import { DEFAULT_LIMITS, type JobResult, type TestResult } from "@dp-wasm/protocol";
 
 const root = join(import.meta.dirname, "../../../..");
 const example = join(root, "examples/fib");
@@ -260,11 +260,55 @@ void describe(
       assert.deepEqual(tiny.compile.diagnostics, ["The compiled submission exceeds 1000 bytes."]);
     });
 
+    void it("bounds compiled graders by their own limit, not the payload size", async () => {
+      // An expected answer embedded in the compiled grader, larger than a payload.
+      const grader = {
+        name: "embedded",
+        fileName: "embedded.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        # Pseudorandom, so that compressing the literal doesn't shrink it.
+        {expected, _} =
+          Enum.map_reduce(1..100_000, 1, fn _, x ->
+            x = rem(x * 1_103_515_245 + 12_345, 2_147_483_648)
+            {<<div(x, 65_536)>>, x}
+          end)
+
+        expected = IO.iodata_to_binary(expected)
+
+        Sandbox.test "embedded" do
+          _t -> if byte_size(expected) == 100_000, do: :pass, else: :fail
+        end
+        `,
+      };
+      const limits = { ...assignment.manifest.limits, payloadBytes: 64_000 };
+      const [compiled] = await compileGraders(pool, assignment.manifest.runtime, [grader], limits);
+      assert.ok(compiled);
+      const spec = jobSpec(
+        assignment,
+        "embedded",
+        await readFile(join(example, "submissions", "good.exs"), "utf8"),
+      );
+      const result = await runJob(pool, { ...spec, limits, graders: [compiled] });
+      assert.equal(result.status, "graded");
+      assert.equal(result.tests[0]?.status, "passed");
+
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], {
+          ...limits,
+          graderArtifactBytes: 64_000,
+        }),
+        { message: "grader embedded does not compile: the compiled grader exceeds 64000 bytes" },
+      );
+    });
+
     void it("kills a host process that sends an oversized message, affecting only its job", async () => {
       const log: string[] = [];
       const small = new ProcessPool({
         jobs: 2,
-        maxMessageBytes: 100_000,
+        maxMessageBytes: { ...maxMessageBytes(DEFAULT_LIMITS), student: 100_000 },
         log: (message) => log.push(message),
       });
       try {

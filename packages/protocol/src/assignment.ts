@@ -46,8 +46,13 @@ export interface Limits {
   graderMemoryBytes: number;
   /** Combined stdout and stderr a student VM may write during compilation or one test. */
   outputBytes: number;
-  /** Size of a call payload or a compiled artifact. */
+  /** Size of a call payload or reply, or a compiled submission. */
   payloadBytes: number;
+  /**
+   * Size of a compiled grader, which may embed what it precomputes, such as
+   * expected answers from a compile-only reference solution.
+   */
+  graderArtifactBytes: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
@@ -61,6 +66,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   graderMemoryBytes: 512 * MiB,
   outputBytes: 64 * 1024,
   payloadBytes: 1 * MiB,
+  graderArtifactBytes: 16 * MiB,
 });
 
 /** Manifest limits, normalized to milliseconds and bytes with defaults filled in. */
@@ -76,6 +82,7 @@ export const Limits = z
     graderMemory: byteSize.optional(),
     outputSize: byteSize.default(DEFAULT_LIMITS.outputBytes),
     payloadSize: byteSize.default(DEFAULT_LIMITS.payloadBytes),
+    graderArtifactSize: byteSize.default(DEFAULT_LIMITS.graderArtifactBytes),
   })
   .transform((limits): Limits => ({
     compileTimeoutMs: limits.compileTimeout,
@@ -88,6 +95,7 @@ export const Limits = z
     graderMemoryBytes: limits.graderMemory ?? DEFAULT_LIMITS.graderMemoryBytes,
     outputBytes: limits.outputSize,
     payloadBytes: limits.payloadSize,
+    graderArtifactBytes: limits.graderArtifactSize,
   }));
 
 /**

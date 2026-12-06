@@ -4,7 +4,13 @@ import { Worker } from "node:worker_threads";
 
 import { ProcessPool } from "@dp-wasm/node";
 
-const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
+const options = {
+  role: "student",
+  memoryBytes: 1,
+  outputBytes: 1,
+  payloadBytes: 1,
+  artifactBytes: 1,
+} as const;
 
 void describe("ProcessPool", () => {
   void it(

@@ -141,6 +141,7 @@ class PopcornVm implements Vm {
   readonly #outputBytes: number;
   #outputRemaining: number;
   readonly #payloadBytes: number;
+  readonly #artifactBytes: number;
   #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
   #resolveExited!: (exit: VmExit) => void;
@@ -149,6 +150,7 @@ class PopcornVm implements Vm {
     this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
+    this.#artifactBytes = options.artifactBytes;
     this.exited = new Promise((resolve) => {
       this.#resolveExited = resolve;
     });
@@ -194,8 +196,8 @@ class PopcornVm implements Vm {
       .slice(0, MAX_DIAGNOSTICS)
       .map((d) => truncate(d, MAX_TEXT));
     if (!reply.value.ok) return { ok: true, value: { ok: false, diagnostics } };
-    if (!base64Fits(reply.value.artifact, this.#payloadBytes)) {
-      const limit = String(this.#payloadBytes);
+    if (!base64Fits(reply.value.artifact, this.#artifactBytes)) {
+      const limit = String(this.#artifactBytes);
       const tooLarge = `The compiled submission exceeds ${limit} bytes.`;
       return { ok: true, value: { ok: false, diagnostics: [tooLarge] } };
     }
@@ -262,8 +264,8 @@ class PopcornVm implements Vm {
     const reply = await this.#call(CompileGraderReply, request, timeoutMs);
     if (!reply.ok) return reply;
     if (!reply.value.ok) return { ok: true, value: { ok: false, error: reply.value.error } };
-    if (!base64Fits(reply.value.artifact, this.#payloadBytes)) {
-      const error = `the compiled grader exceeds ${String(this.#payloadBytes)} bytes`;
+    if (!base64Fits(reply.value.artifact, this.#artifactBytes)) {
+      const error = `the compiled grader exceeds ${String(this.#artifactBytes)} bytes`;
       return { ok: true, value: { ok: false, error } };
     }
     const artifact = fromBase64(reply.value.artifact);

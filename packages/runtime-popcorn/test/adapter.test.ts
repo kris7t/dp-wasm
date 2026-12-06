@@ -9,7 +9,13 @@ void describe("PopcornRuntime", () => {
   // No bundle there: memory is checked before it is loaded.
   const runtime = new PopcornRuntime({ bundleUrl: new URL("file:///nonexistent/") });
   const boot = (memoryBytes: number) =>
-    runtime.boot({ role: "student", memoryBytes, outputBytes: 1, payloadBytes: 1 });
+    runtime.boot({
+      role: "student",
+      memoryBytes,
+      outputBytes: 1,
+      payloadBytes: 1,
+      artifactBytes: 1,
+    });
 
   void it("rejects memory it can't enforce instead of changing it", async () => {
     for (const [memoryBytes, given] of [
