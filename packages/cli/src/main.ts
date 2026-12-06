@@ -4,7 +4,7 @@
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
-import { open, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -23,7 +23,7 @@ import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/protocol
 import { gradeBatch } from "./batch.ts";
 import { ReportFile } from "./report-file.ts";
 import { details, needsReview, summary } from "./report.ts";
-import { submissionFiles } from "./submissions.ts";
+import { readSubmission, submissionFiles } from "./submissions.ts";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
 
@@ -324,26 +324,6 @@ async function warnAboutInputPermissions(
       process.stderr.write(`dp-grade: ${path} has the world-readable bit set without Landlock\n`);
       return;
     }
-  }
-}
-
-/**
- * Reads at most one byte more than `maxBytes`: enough for the job to reject
- * an oversized submission without the whole file ever being read.
- */
-async function readSubmission(file: string, maxBytes: number): Promise<string> {
-  const handle = await open(file, "r");
-  try {
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let length = 0;
-    while (length < buffer.byteLength) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.byteLength - length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    return buffer.toString("utf8", 0, length);
-  } finally {
-    await handle.close();
   }
 }
 

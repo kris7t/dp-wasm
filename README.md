@@ -26,12 +26,14 @@ submission and writes the results as JSON (to stdout, or `-o <file>`), with a
 one-line summary per submission on stderr. A submission is a file, or a file
 with the submission's extension in a given directory; it is identified by its
 path as given, so that one directory per student works, and a file given
-twice is refused. When grading a single submission, each test that didn't
-fully pass gets a line with its score and why (the grader's feedback, e.g.
-a failed assertion, or what went wrong). The exit code is 1 if a result
+twice is refused, as is an input that is neither a directory nor a regular
+file. When grading a single submission, each test that didn't fully pass
+gets a line with its score and why (the grader's feedback, e.g. a failed
+assertion, or what went wrong). The exit code is 1 if a result
 needs a look at the grading rather than the submission: an infrastructure
-error, a submission that couldn't be read (its result says why; the others
-are still graded), or a test whose outcome the submission didn't decide: the
+error, a submission that couldn't be read (its result says why, e.g. it
+isn't a regular file; the others are still graded), or a test whose outcome
+the submission didn't decide: the
 grader failed (`grader_error`, e.g. an exception other than a failed
 assertion, with where in the grader it happened), ran out of its own time
 (`grader_timeout`), or the test couldn't run (`error`). Graders should check what the student VM returns with
