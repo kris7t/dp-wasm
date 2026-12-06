@@ -45,7 +45,13 @@ submissions in parallel (default 1; each gets sandbox processes of its own, whic
 tests are scored), `--student-isolation <mode>` and `--grader-isolation <mode>`
 override how the assignment keeps tests apart (`vm`, `reset` or `none`; see
 [isolation](ARCHITECTURE.md#isolation)), and `--debug` shows the sandbox host
-processes' stderr.
+processes' stderr as it is.
+
+Paths, diagnostics, feedback and errors on stderr show control and
+bidirectional formatting characters as escapes such as `\x1b` or `\u202e`, so
+that a submission can't rewrite or reorder what the terminal shows. The JSON
+keeps the original strings, with these characters as `\u` escapes, so that it
+is safe to print as well.
 
 Ctrl+C (SIGINT) or SIGTERM, e.g. `docker stop`, stops grading: the sandbox
 processes are stopped and their cgroups removed, the results of the

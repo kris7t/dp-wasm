@@ -24,6 +24,7 @@ import { gradeBatch } from "./batch.ts";
 import { ReportFile } from "./report-file.ts";
 import { details, needsReview, summary } from "./report.ts";
 import { readSubmission, submissionFiles } from "./submissions.ts";
+import { forTerminal, jsonForTerminal, linesForTerminal } from "./terminal.ts";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
 
@@ -88,16 +89,19 @@ const stop = new AbortController();
 for (const [name, code] of Object.entries(STOP_SIGNALS)) {
   process.on(name, () => {
     if (stop.signal.aborted) {
-      process.stderr.write(`dp-grade: ${name} again: stopping at once\n`);
+      log(`${name} again: stopping at once`);
       process.exit(code);
     }
-    process.stderr.write(
-      `dp-grade: ${name}: stopping the sandbox processes (${name} again stops at once)\n`,
-    );
+    log(`${name}: stopping the sandbox processes (${name} again stops at once)`);
     stop.abort(code);
   });
 }
 const stopped = (): boolean => stop.signal.aborted;
+
+/** A message of dp-grade's own on stderr, which may quote untrusted text. */
+function log(message: string): void {
+  process.stderr.write(`dp-grade: ${linesForTerminal(message)}\n`);
+}
 const stopCode = (): number => stop.signal.reason as number;
 
 async function main(): Promise<number> {
@@ -124,21 +128,19 @@ async function main(): Promise<number> {
   }
   const concurrency = Number(values.concurrency);
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-    process.stderr.write("dp-grade: --concurrency must be a positive integer\n");
+    log("--concurrency must be a positive integer");
     return 2;
   }
   const jobCpus = Number(values["job-cpus"]);
   if (!(jobCpus > 0 && Number.isFinite(jobCpus))) {
-    process.stderr.write("dp-grade: --job-cpus must be a positive number\n");
+    log("--job-cpus must be a positive number");
     return 2;
   }
 
   const studentIsolation = parseIsolation(values["student-isolation"]);
   const graderIsolation = parseIsolation(values["grader-isolation"]);
   if (studentIsolation === null || graderIsolation === null) {
-    process.stderr.write(
-      "dp-grade: --student-isolation and --grader-isolation must be vm, reset or none\n",
-    );
+    log("--student-isolation and --grader-isolation must be vm, reset or none");
     return 2;
   }
 
@@ -155,25 +157,24 @@ async function main(): Promise<number> {
   try {
     files = await submissionFiles({ inputs, extension, glob: values.glob });
   } catch (error) {
-    process.stderr.write(`dp-grade: ${error instanceof Error ? error.message : String(error)}\n`);
+    log(error instanceof Error ? error.message : String(error));
     return 2;
   }
   if (files.length === 0) {
-    process.stderr.write(`dp-grade: no ${extension} submissions found\n`);
+    log(`no ${extension} submissions found`);
     return 2;
   }
 
   const confine = values.confine === undefined ? undefined : parseConfineMode(values.confine);
   if (values.confine !== undefined && confine === undefined) {
-    process.stderr.write("dp-grade: --confine must be auto, cgroup or none\n");
+    log("--confine must be auto, cgroup or none");
     return 2;
   }
   const sandboxUser = values["sandbox-user"];
   const user = sandboxUser === undefined ? undefined : parseSandboxUser(sandboxUser);
   if (sandboxUser !== undefined && user === undefined) {
-    process.stderr.write(
-      "dp-grade: --sandbox-user must be auto, required, none, <first>-<last>, " +
-        "or two different <uid>[:<gid>]\n",
+    log(
+      "--sandbox-user must be auto, required, none, <first>-<last>, or two different <uid>[:<gid>]",
     );
     return 2;
   }
@@ -192,7 +193,7 @@ async function main(): Promise<number> {
     ...(user === undefined ? {} : { user }),
     vmMemoryBytes: { student: limits.memoryBytes, grader: limits.graderMemoryBytes },
     maxMessageBytes: maxMessageBytes(limits),
-    log: (message) => process.stderr.write(`dp-grade: ${message}\n`),
+    log,
   });
   // Stopping closes the pool, which kills its processes; what is running fails.
   const closeOnStop = () => void pool.close();
@@ -206,7 +207,7 @@ async function main(): Promise<number> {
     await pool.close();
     return stopCode();
   }
-  process.stderr.write(`${describe(confinement)}\n`);
+  process.stderr.write(`${linesForTerminal(describe(confinement))}\n`);
   if ("unavailable" in confinement.landlock && confinement.landlock.unavailable !== "disabled") {
     await warnAboutInputPermissions(confinement, assignment, files);
   }
@@ -230,7 +231,7 @@ async function main(): Promise<number> {
     .flatMap((g) => g.build?.tests ?? [])
     .reduce((sum, t) => sum + t.maxScore, 0);
   // Summary lines align on the longest path.
-  const width = Math.max(...files.map((file) => file.length));
+  const width = Math.max(...files.map((file) => forTerminal(file).length));
   let results: JobResult[];
   try {
     results = await gradeBatch({
@@ -254,14 +255,14 @@ async function main(): Promise<number> {
     await pool.close();
   }
 
-  const json = `${JSON.stringify(results, null, 2)}\n`;
+  const json = `${jsonForTerminal(results)}\n`;
   if (report === undefined) process.stdout.write(json);
   else await report.commit(json);
   if (stopped()) {
     const left = files.length - results.length;
-    process.stderr.write(
-      `dp-grade: stopped: ${String(left)} of ${String(files.length)} submissions were not graded ` +
-        "and are left out of the results\n",
+    log(
+      `stopped: ${String(left)} of ${String(files.length)} submissions were not graded ` +
+        "and are left out of the results",
     );
     return stopCode();
   }
@@ -307,7 +308,7 @@ async function warnAboutInputPermissions(
   submissions: string[],
 ): Promise<void> {
   if (confinement.users === null) {
-    process.stderr.write("dp-grade: sandbox processes share the coordinator's filesystem user\n");
+    log("sandbox processes share the coordinator's filesystem user");
     return;
   }
   const sources = assignment.manifest.graders.flatMap((grader) => [
@@ -321,14 +322,14 @@ async function warnAboutInputPermissions(
   ]) {
     const info = await stat(path).catch(() => undefined);
     if (info !== undefined && (info.mode & 0o004) !== 0) {
-      process.stderr.write(`dp-grade: ${path} has the world-readable bit set without Landlock\n`);
+      log(`${path} has the world-readable bit set without Landlock`);
       return;
     }
   }
 }
 
 process.exitCode = await main().catch((error: unknown) => {
-  process.stderr.write(`dp-grade: ${error instanceof Error ? error.message : String(error)}\n`);
+  log(error instanceof Error ? error.message : String(error));
   return 1;
 });
 // Stopped: jobs that were cut off wind down by themselves, but needn't be waited for.

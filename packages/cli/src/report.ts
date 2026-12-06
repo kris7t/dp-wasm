@@ -1,11 +1,14 @@
 /**
  * What dp-grade prints on stderr: a line per submission, and for a single
- * submission, a line per test that didn't fully pass.
+ * submission, a line per test that didn't fully pass. Text from the
+ * submission, its grading and its path is escaped for the terminal.
  */
 import type { JobResult, TestResult } from "@dp-wasm/protocol";
 
+import { forTerminal } from "./terminal.ts";
+
 export interface SummaryOptions {
-  /** Width of the submission column. */
+  /** Width of the submission column, escaped for the terminal. */
   width: number;
   /** The tests of the selected graders, as compiled. */
   plannedTests: number;
@@ -17,11 +20,11 @@ export function summary(result: JobResult, { width, plannedTests }: SummaryOptio
   const seconds = (result.durationMs / 1000).toFixed(1);
   const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
   return [
-    result.submission.padEnd(width),
+    forTerminal(result.submission).padEnd(width),
     result.status.padEnd(20),
     score.padStart(7),
     `${seconds.padStart(5)}s`,
-    `${notes(result, plannedTests)}${retried}`,
+    forTerminal(`${notes(result, plannedTests)}${retried}`),
   ].join("  ");
 }
 
@@ -67,14 +70,14 @@ export function details(result: JobResult): string[] {
     const why = test.status === "failed" ? test.feedback : (test.detail ?? test.feedback);
     const [first = "", ...rest] = (why ?? "").trim().split("\n").slice(0, MAX_LINES);
     return [
-      `  ${label(test).padEnd(width)}  ${score.padStart(7)}  ${status}${first}`,
-      ...rest.map((line) => `      ${line.trimStart()}`),
+      `  ${label(test).padEnd(width)}  ${score.padStart(7)}  ${status}${forTerminal(first)}`,
+      ...rest.map((line) => `      ${forTerminal(line.trimStart())}`),
     ];
   });
 }
 
 function label(test: TestResult): string {
-  return `${test.grader}: ${test.name}`;
+  return forTerminal(`${test.grader}: ${test.name}`);
 }
 
 /**

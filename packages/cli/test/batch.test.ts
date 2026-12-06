@@ -125,6 +125,27 @@ void describe("report", () => {
     );
   });
 
+  void it("escapes what a terminal would act on", () => {
+    const nasty = graded("subs/\u001b[2Jmallory\u202e.ex", [
+      test("t\u009b31m", { status: "failed", score: 0, feedback: "bad\rgood\n\u001b]0;x\u0007" }),
+    ]);
+    const line = summary(nasty, { width: 20, plannedTests: 1 });
+    assert.ok(line.startsWith("subs/\\x1b[2Jmallory\\u202e.ex  graded"), line);
+    assert.deepEqual(details(nasty), [
+      "  hidden: t\\x9b31m      0/1  bad\\rgood",
+      "      \\x1b]0;x\\x07",
+    ]);
+    const broken: JobResult = {
+      ...graded("broken.ex"),
+      status: "compile_error",
+      compile: { ok: false, diagnostics: ["\u001b[31minvalid\u202e syntax\nat line 3"] },
+    };
+    assert.match(
+      summary(broken, { width: 9, plannedTests: 1 }),
+      /tests run: \\x1b\[31minvalid\\u202e syntax$/,
+    );
+  });
+
   void it("says how many tests a submission that doesn't compile missed", () => {
     const broken: JobResult = {
       ...graded("broken.ex"),
