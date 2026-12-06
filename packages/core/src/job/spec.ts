@@ -16,13 +16,17 @@ export interface GraderSource extends GraderCode {
 
 /**
  * A grader compiled ahead by `compileGraders`: its artifact, and its plan,
- * which holds the minimum score it was checked with.
+ * which holds the minimum score it was checked with. Both were checked
+ * once, when it was compiled, also against the limit on its size; jobs
+ * don't check them again. Frozen, so that its plan stays the one checked
+ * with its artifact.
  */
 export interface CompiledGrader {
-  kind: "compiled";
-  name: string;
-  artifact: Uint8Array;
-  plan: Plan;
+  readonly kind: "compiled";
+  readonly name: string;
+  /** Owned by the compiled grader: its bytes must not change. */
+  readonly artifact: Uint8Array;
+  readonly plan: Plan;
 }
 
 export type Grader = GraderSource | CompiledGrader;

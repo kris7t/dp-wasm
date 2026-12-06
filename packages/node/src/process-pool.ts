@@ -90,6 +90,11 @@ export interface ProcessPoolOptions {
 
 const MiB = 1024 * 1024;
 
+/** A frozen copy of a size per role. */
+function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<VmRole, number>> {
+  return Object.freeze({ student, grader });
+}
+
 /**
  * Runs VMs in child processes under Node's permission model: no filesystem
  * writes, reads limited to code and runtime
@@ -117,18 +122,20 @@ export class ProcessPool implements VmProvider {
   #closed = false;
 
   constructor(options: ProcessPoolOptions = {}) {
-    this.#options = {
+    // Copied, and frozen: a caller changing its options later must not
+    // change the limits of the host processes started after.
+    this.#options = Object.freeze({
       jobs: options.jobs ?? 1,
       jobCpus: options.jobCpus ?? 2,
       readPaths: options.readPaths?.map((path) => resolve(path)) ?? defaultHostReadPaths(),
       inheritStderr: options.inheritStderr ?? false,
       confine: options.confine ?? fromEnvironment("DP_WASM_CONFINE", parseConfineMode) ?? "auto",
-      vmMemoryBytes: options.vmMemoryBytes ?? { student: 256 * MiB, grader: 512 * MiB },
+      vmMemoryBytes: perRole(options.vmMemoryBytes ?? { student: 256 * MiB, grader: 512 * MiB }),
       vmOverheadBytes: options.vmOverheadBytes ?? 320 * MiB,
-      maxMessageBytes: options.maxMessageBytes ?? maxMessageBytes(DEFAULT_LIMITS),
+      maxMessageBytes: perRole(options.maxMessageBytes ?? maxMessageBytes(DEFAULT_LIMITS)),
       leaseTimeoutMs: options.leaseTimeoutMs ?? 60_000,
       log: options.log ?? (() => undefined),
-    };
+    });
     if (!(this.#options.jobCpus > 0 && Number.isFinite(this.#options.jobCpus))) {
       throw new Error(`invalid CPUs per job: ${String(this.#options.jobCpus)}`);
     }

@@ -50,7 +50,9 @@ export interface Limits {
   payloadBytes: number;
   /**
    * Size of a compiled grader, which may embed what it precomputes, such as
-   * expected answers from a compile-only reference solution.
+   * expected answers from a compile-only reference solution. Checked when
+   * the grader is compiled: a grader compiled ahead keeps that check, and
+   * jobs don't check it again.
    */
   graderArtifactBytes: number;
 }
@@ -208,9 +210,22 @@ export class ManifestError extends Error {
   override name = "ManifestError";
 }
 
-/** Validates a parsed `assignment.json`, filling in default limits. */
+/**
+ * Validates a parsed `assignment.json`, filling in default limits. The
+ * result is frozen, deeply: every job of a batch shares it, so none may
+ * change the limits or criteria the others are graded by.
+ */
 export function parseAssignmentManifest(json: unknown): AssignmentManifest {
   const result = AssignmentManifest.safeParse(json);
   if (!result.success) throw new ManifestError(z.prettifyError(result.error));
-  return result.data;
+  return deepFreeze(result.data);
+}
+
+/** `value`, with every object and array in it frozen. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    for (const field of Object.values(value)) deepFreeze(field);
+    Object.freeze(value);
+  }
+  return value;
 }

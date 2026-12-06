@@ -41,7 +41,9 @@ export async function compileGraders(
         const checked = checkBuild(build.value, grader.minScore, limits.graderArtifactBytes);
         if (!checked.ok) throw new Error(checked.problem);
         const { artifact } = build.value;
-        compiled.push({ kind: "compiled", name: grader.name, artifact, plan: checked.plan });
+        compiled.push(
+          Object.freeze({ kind: "compiled", name: grader.name, artifact, plan: checked.plan }),
+        );
       } finally {
         deadline.cancel();
         await stopVm(vm);

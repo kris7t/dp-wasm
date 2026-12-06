@@ -310,11 +310,14 @@ void describe(
 
     void it("kills a host process that sends an oversized message, affecting only its job", async () => {
       const log: string[] = [];
+      const sizes = { ...maxMessageBytes(DEFAULT_LIMITS), student: 100_000 };
       const small = new ProcessPool({
         jobs: 2,
-        maxMessageBytes: { ...maxMessageBytes(DEFAULT_LIMITS), student: 100_000 },
+        maxMessageBytes: sizes,
         log: (message) => log.push(message),
       });
+      // Raising it afterwards changes nothing: the pool keeps its own copy.
+      sizes.student = 1_000_000_000;
       try {
         const good = jobSpec(
           assignment,

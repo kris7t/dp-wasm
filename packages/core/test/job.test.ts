@@ -17,6 +17,7 @@ import {
 
 import {
   abortable,
+  checkPlan,
   type CompiledGrader,
   compileGraders,
   type GraderSource,
@@ -1557,6 +1558,14 @@ void describe("verdicts", () => {
       reasons: ["g: scored 1, below the minimum of 2"],
     });
     assert.ok(Object.isFrozen(compiled.plan.tests) && Object.isFrozen(compiled.plan.minScore));
+    // Nor can a compiled grader's plan be replaced with one checked for other tests.
+    assert.ok(Object.isFrozen(compiled));
+    const other = checkPlan([], undefined);
+    assert.ok(other.ok);
+    assert.throws(() => {
+      // @ts-expect-error Its plan is read-only.
+      compiled.plan = other.plan;
+    }, TypeError);
     // Nor can one be made unchecked: only checkPlan makes a plan, and a
     // compiled grader has no minimum score of its own to replace.
     /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- checks that it doesn't type-check */

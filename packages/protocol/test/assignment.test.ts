@@ -84,6 +84,22 @@ void describe("parseAssignmentManifest", () => {
     );
   });
 
+  void it("is frozen, so that no job changes what the others are graded by", () => {
+    const manifest = parseAssignmentManifest({
+      ...minimal,
+      graders: [{ ...minimal.graders[0], minScore: 2 }],
+    });
+    assert.throws(() => {
+      (manifest.limits as { memoryBytes: number }).memoryBytes = 1;
+    }, TypeError);
+    assert.throws(() => {
+      (manifest.graders[0]?.minScore as { points: number }).points = 1;
+    }, TypeError);
+    assert.throws(() => {
+      (manifest.isolation as { student: string }).student = "none";
+    }, TypeError);
+  });
+
   void it("parses limits", () => {
     const manifest = parseAssignmentManifest({
       ...minimal,
