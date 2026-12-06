@@ -153,7 +153,7 @@ defmodule Sandbox do
       raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
     end
 
-    clauses = Enum.map(clauses, &explicit_result(&1, __CALLER__))
+    clauses = Enum.map(clauses, &explicit_result/1)
 
     # The variables of the surrounding code the body uses: their values when
     # the test is registered become arguments of the body's function. A list,
@@ -287,33 +287,46 @@ defmodule Sandbox do
 
   @student_calls [:call, :fetch, :call!, :fetch!]
 
-  defp explicit_result({:->, meta, [[arg], body]}, env) do
-    {:->, meta, [[arg], explicit_body(body, env)]}
+  # The body's last expression is checked where the compiler expands it, so
+  # in its environment: with the imports, aliases and requires of the body
+  # before it too, not only those around `Sandbox.test`.
+  defp explicit_result({:->, meta, [[arg], body]}) do
+    {:->, meta, [[arg], explicit_body(body)]}
   end
 
-  defp explicit_body(body, env) do
-    case ending(body, env) do
+  defp explicit_body({:__block__, meta, [_ | _] = exprs}) do
+    {exprs, [last]} = Enum.split(exprs, -1)
+    {:__block__, meta, exprs ++ [explicit_body(last)]}
+  end
+
+  defp explicit_body(expr) do
+    quote do: Sandbox.__result__(unquote(expr))
+  end
+
+  @doc false
+  defmacro __result__(expr) do
+    case ending(expr, __CALLER__) do
       :student_call ->
         raise ArgumentError,
-              "a test ending with #{Macro.to_string(last(body))} would award its score " <>
+              "a test ending with #{Macro.to_string(last(expr))} would award its score " <>
                 "whatever the student VM returns: assert on the result instead, e.g. " <>
                 "assert 55 = Sandbox.call!(t, Solution.fib(10))"
 
       :assertion ->
         quote do
-          unquote(body)
+          unquote(expr)
           :pass
         end
 
       :other ->
-        body
+        expr
     end
   end
 
   defp last({:__block__, _, [_ | _] = exprs}), do: List.last(exprs)
   defp last(expr), do: expr
 
-  # What the body ends with, in the environment of the test: the last
+  # What the body ends with, in the environment where it ends: the last
   # expression is resolved as the compiler would (aliases, imports), and
   # macros such as `|>` or a helper's are expanded one level at a time until
   # it is an assertion or a student call, or nothing expands any more. Only

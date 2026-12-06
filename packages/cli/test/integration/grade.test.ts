@@ -985,14 +985,18 @@ void describe(
         end
         `,
       };
-      for (const [setup, call] of [
-        ["", "Sandbox.call(t, Solution.fib(10))"],
-        ["", "Sandbox.call!(t, Solution.fib(10))"],
-        ["require Sandbox, as: S", "S.call!(t, Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 2]", "call!(t, Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 4]", "call!(t, Solution, :fib, [0])"],
-        ["", "t |> Sandbox.call!(Solution.fib(10))"],
-        ["require Helpers", "Helpers.fib(t)"],
+      // What the script sets up, what the body sets up, and the call it ends with.
+      for (const [setup, before, call] of [
+        ["", "", "Sandbox.call(t, Solution.fib(10))"],
+        ["", "", "Sandbox.call!(t, Solution.fib(10))"],
+        ["require Sandbox, as: S", "", "S.call!(t, Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 2]", "", "call!(t, Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 4]", "", "call!(t, Solution, :fib, [0])"],
+        ["", "", "t |> Sandbox.call!(Solution.fib(10))"],
+        ["require Helpers", "", "Helpers.fib(t)"],
+        ["", "require Sandbox, as: S", "S.call!(t, Solution.fib(10))"],
+        ["", "import Sandbox, only: [call!: 2]", "call!(t, Solution.fib(10))"],
+        ["", "require Helpers", "Helpers.fib(t)"],
       ] as const) {
         const grader = {
           name: "bare",
@@ -1003,7 +1007,9 @@ void describe(
           ${setup}
 
           Sandbox.test "bare" do
-            t -> ${call}
+            t ->
+              ${before}
+              ${call}
           end
           `,
         };
@@ -1063,6 +1069,18 @@ void describe(
             Sandbox.test "in a helper" do
               t -> Helpers.assert_id(t, 1)
             end
+
+            Sandbox.test "imported in the body" do
+              t ->
+                import ExUnit.Assertions
+                assert 1 == Sandbox.call!(t, Solution.id(1))
+            end
+
+            Sandbox.test "aliased in the body" do
+              t ->
+                require ExUnit.Assertions, as: B
+                B.assert 1 == Sandbox.call!(t, Solution.id(1))
+            end
             `,
           },
         ],
@@ -1074,6 +1092,8 @@ void describe(
           ["aliased", "passed", 1],
           ["piped", "passed", 1],
           ["in a helper", "passed", 1],
+          ["imported in the body", "passed", 1],
+          ["aliased in the body", "passed", 1],
         ],
       );
     });
