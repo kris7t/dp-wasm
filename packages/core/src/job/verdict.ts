@@ -144,8 +144,9 @@ function minScoreFailure(score: bigint, maxScore: bigint, minScore: MinScore): s
       return `scored ${String(pointsOf(score))}, below the minimum of ${String(minScore.points)}`;
     case "percent": {
       if (score * micropoints(100) >= micropoints(minScore.percent) * maxScore) return undefined;
-      // Only for people to read, without floating-point noise such as `0.30000000000000004`.
-      const percent = Number(((Number(score) * 100) / Number(maxScore)).toPrecision(10));
+      // Rounded down to as many decimal places as a minimum may have, so
+      // never shown as reaching the minimum it is below.
+      const percent = pointsOf((score * micropoints(100)) / maxScore);
       return (
         `scored ${String(percent)}% (${String(pointsOf(score))} of ${String(pointsOf(maxScore))}), ` +
         `below the minimum of ${String(minScore.percent)}%`

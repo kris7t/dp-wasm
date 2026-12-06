@@ -1464,6 +1464,15 @@ void describe("verdicts", () => {
     });
   });
 
+  void it("never shows a percentage as reaching the minimum it is below", async () => {
+    const { provider } = setup({ g: [ending("a", 1e6, score(999999.999999))] });
+    const result = await runJob(provider, withMinScore("S", ["g"], percent(100)));
+    assert.deepEqual(result.verdict, {
+      kind: "failed",
+      reasons: ["g: scored 99.999999% (999999.999999 of 1000000), below the minimum of 100%"],
+    });
+  });
+
   void it("compares a percentage exactly", async () => {
     // 1 of 3 is 33.333...%.
     const { provider } = setup({ g: [ending("a", 1, pass), ending("b", 2, fail)] });
@@ -1472,7 +1481,7 @@ void describe("verdicts", () => {
     assert.deepEqual(await verdict(percent(33.333333)), { kind: "passed" });
     assert.deepEqual(await verdict(percent(33.333334)), {
       kind: "failed",
-      reasons: ["g: scored 33.33333333% (1 of 3), below the minimum of 33.333334%"],
+      reasons: ["g: scored 33.333333% (1 of 3), below the minimum of 33.333334%"],
     });
   });
 
