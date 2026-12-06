@@ -19,5 +19,6 @@
 
 ## Commits
 
+- Commit directly to `main` for now; don't create feature branches.
 - Use a short imperative subject. When a body is useful, explain why the change was needed.
 - End LLM-assisted commits with one `Co-Authored-By: <model name and version> <provider email>` trailer per model used, after a blank line. Use the actual model and provider attribution. Existing commits use `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
