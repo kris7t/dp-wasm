@@ -6,17 +6,60 @@ import * as z from "zod";
 
 import type { Artifact } from "../vm.ts";
 
-declare const checked: unique symbol;
-
 /**
  * A grader's tests and the minimum score they must reach together, checked
  * together by {@link checkPlan}, the only way to make one: so a verdict
- * never compares scores against criteria the tests weren't checked with.
+ * never compares scores against criteria the tests weren't checked with. It
+ * owns frozen copies of them, checked as they are kept, so that changing
+ * what it was made from changes nothing, and an object of the same shape
+ * isn't one.
  */
-export interface Plan {
-  readonly tests: readonly PlannedTest[];
-  readonly minScore?: MinScore | undefined;
-  readonly [checked]: true;
+export class Plan {
+  readonly #tests: readonly Readonly<PlannedTest>[];
+  readonly #minScore: Readonly<MinScore> | undefined;
+
+  private constructor(tests: PlannedTest[], minScore: MinScore | undefined) {
+    this.#tests = Object.freeze(tests.map((test) => Object.freeze(test)));
+    this.#minScore = minScore === undefined ? undefined : Object.freeze(minScore);
+  }
+
+  get tests(): readonly Readonly<PlannedTest>[] {
+    return this.#tests;
+  }
+
+  get minScore(): Readonly<MinScore> | undefined {
+    return this.#minScore;
+  }
+
+  /** See {@link checkPlan}. */
+  static check(tests: readonly unknown[], minScore: MinScore | undefined): Checked {
+    // Copied before it is checked, so that what is checked is what is kept.
+    const minimum = minScore === undefined ? undefined : copyMinScore(minScore);
+    const invalid = minimum === undefined ? null : minScoreProblem(minimum);
+    if (invalid !== null) return { ok: false, problem: invalid };
+    // Parsing copies the tests.
+    const planned: PlannedTest[] = [];
+    let maxScore = 0n;
+    for (const [index, test] of tests.entries()) {
+      const parsed = PlannedTest.safeParse(test);
+      if (!parsed.success) {
+        const name = (test as { name?: unknown }).name;
+        const which = typeof name === "string" ? `"${name}"` : `number ${String(index + 1)}`;
+        return { ok: false, problem: `test ${which} is invalid: ${z.prettifyError(parsed.error)}` };
+      }
+      planned.push(parsed.data);
+      maxScore += micropoints(parsed.data.maxScore);
+    }
+    if (minimum?.kind === "points" && micropoints(minimum.points) > maxScore) {
+      const problem = `the minimum score, ${String(minimum.points)}, is above the grader's maximum, ${String(pointsOf(maxScore))}`;
+      return { ok: false, problem };
+    }
+    if (minimum?.kind === "percent" && maxScore === 0n) {
+      const problem = `a minimum score of ${String(minimum.percent)}% means nothing: the grader's tests score no points`;
+      return { ok: false, problem };
+    }
+    return { ok: true, plan: new Plan(planned, minimum) };
+  }
 }
 
 /** A plan, or why it is unusable. */
@@ -46,34 +89,17 @@ export function checkBuild(
  * reach, and mean something.
  */
 export function checkPlan(tests: readonly unknown[], minScore: MinScore | undefined): Checked {
-  const invalid = minScore === undefined ? null : minScoreProblem(minScore);
-  if (invalid !== null) return { ok: false, problem: invalid };
-  const planned: PlannedTest[] = [];
-  let maxScore = 0n;
-  for (const [index, test] of tests.entries()) {
-    const parsed = PlannedTest.safeParse(test);
-    if (!parsed.success) {
-      const name = (test as { name?: unknown }).name;
-      const which = typeof name === "string" ? `"${name}"` : `number ${String(index + 1)}`;
-      return { ok: false, problem: `test ${which} is invalid: ${z.prettifyError(parsed.error)}` };
-    }
-    planned.push(parsed.data);
-    maxScore += micropoints(parsed.data.maxScore);
+  return Plan.check(tests, minScore);
+}
+
+/** A copy of a minimum score with only its own fields. */
+function copyMinScore(minScore: MinScore): MinScore {
+  switch (minScore.kind) {
+    case "points":
+      return { kind: "points", points: minScore.points };
+    case "percent":
+      return { kind: "percent", percent: minScore.percent };
   }
-  if (minScore?.kind === "points" && micropoints(minScore.points) > maxScore) {
-    const problem = `the minimum score, ${String(minScore.points)}, is above the grader's maximum, ${String(pointsOf(maxScore))}`;
-    return { ok: false, problem };
-  }
-  if (minScore?.kind === "percent" && maxScore === 0n) {
-    const problem = `a minimum score of ${String(minScore.percent)}% means nothing: the grader's tests score no points`;
-    return { ok: false, problem };
-  }
-  const plan: Omit<Plan, typeof checked> = {
-    tests: planned,
-    ...(minScore === undefined ? {} : { minScore }),
-  };
-  // The only place a plan is made.
-  return { ok: true, plan: plan as Plan };
 }
 
 /**

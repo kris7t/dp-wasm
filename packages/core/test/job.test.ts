@@ -1542,15 +1542,27 @@ void describe("verdicts", () => {
   });
 
   void it("keeps a compiled grader's minimum score in the plan it was checked with", async () => {
-    const { provider } = setup({ g: [ending("a", 1, fail)] });
-    const job = withMinScore("S", ["g"], points(1));
+    const { provider } = setup({ g: [ending("a", 1, pass), ending("b", 1, fail)] });
+    const minimum = { kind: "points" as const, points: 2 };
+    const job = withMinScore("S", ["g"], minimum);
     const [compiled] = await compileGraders(provider, "fake", job.graders, job.limits);
     assert.ok(compiled);
-    assert.deepEqual(compiled.plan.minScore, points(1));
-    // Neither can be made unchecked: only checkPlan makes a plan, and a
+    assert.deepEqual(compiled.plan.minScore, points(2));
+    // Changing what it was checked from, e.g. a setting edited while a
+    // batch runs, changes nothing: every job uses the criteria checked.
+    minimum.points = 1;
+    const result = await runJob(provider, { ...job, graders: [compiled] });
+    assert.deepEqual(result.verdict, {
+      kind: "failed",
+      reasons: ["g: scored 1, below the minimum of 2"],
+    });
+    assert.ok(Object.isFrozen(compiled.plan.tests) && Object.isFrozen(compiled.plan.minScore));
+    // Nor can one be made unchecked: only checkPlan makes a plan, and a
     // compiled grader has no minimum score of its own to replace.
+    /* eslint-disable @typescript-eslint/no-unsafe-class-instance-assignment -- checks that it doesn't type-check */
     // @ts-expect-error A plan must be checked.
     const forged: Plan = { tests: [], minScore: points(1e-10) };
+    /* eslint-enable @typescript-eslint/no-unsafe-class-instance-assignment */
     // @ts-expect-error The minimum score is the plan's.
     const repaired: CompiledGrader = { ...compiled, minScore: points(1e-10) };
     assert.ok(forged);
