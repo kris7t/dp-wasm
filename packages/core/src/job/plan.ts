@@ -43,7 +43,9 @@ export class Plan {
     for (const [index, test] of tests.entries()) {
       const parsed = PlannedTest.safeParse(test);
       if (!parsed.success) {
-        const name = (test as { name?: unknown }).name;
+        // Anything may be invalid, `null` and `undefined` too.
+        const name: unknown =
+          typeof test === "object" && test !== null && "name" in test ? test.name : undefined;
         const which = typeof name === "string" ? `"${name}"` : `number ${String(index + 1)}`;
         return { ok: false, problem: `test ${which} is invalid: ${z.prettifyError(parsed.error)}` };
       }
