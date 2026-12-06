@@ -4,7 +4,7 @@
  * result and the others are still graded, so that the report is complete;
  * only stopping the batch leaves submissions out.
  */
-import { type GraderSource, summarize } from "@dp-wasm/core";
+import { type GraderSource, plansOf, summarize } from "@dp-wasm/core";
 import type { JobResult } from "@dp-wasm/protocol";
 
 export interface Batch {
@@ -59,7 +59,12 @@ function unreadable(file: string, error: unknown, graders: readonly GraderSource
   const reason = error instanceof Error ? error.message : String(error);
   const status = "input_error";
   const message = `The submission couldn't be read: ${reason}`;
-  const summary = summarize(graders, { status, error: message, tests: [] });
+  const summary = summarize(graders, {
+    status,
+    error: message,
+    plans: plansOf(graders),
+    tests: [],
+  });
   return {
     submission: file,
     status,

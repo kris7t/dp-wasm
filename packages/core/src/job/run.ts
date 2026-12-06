@@ -12,7 +12,7 @@ import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
 import { recordUnrunTests } from "./test-session.ts";
-import { summarize } from "./verdict.ts";
+import { plansOf, summarize } from "./verdict.ts";
 import { vmOptions } from "./vm-options.ts";
 import { VmPool } from "./vm-pool.ts";
 
@@ -59,6 +59,7 @@ async function attempt(
   const started = performance.now();
   const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
   const tests: TestResult[] = [];
+  const plans = plansOf(spec.graders);
   const log: string[] = [];
   let compileResult: CompileResult = { ok: false, diagnostics: [] };
   let gradingStarted: number | undefined;
@@ -67,13 +68,12 @@ async function attempt(
     // Once grading started, every planned test is recorded, also of the
     // graders that didn't get to run.
     if (gradingStarted !== undefined) {
-      for (const grader of spec.graders) {
-        if (grader.build !== undefined) {
-          recordUnrunTests(tests, grader.name, grader.build.tests, GRADING_STOPPED);
-        }
+      for (const { name } of spec.graders) {
+        const plan = plans.get(name);
+        if (plan !== undefined) recordUnrunTests(tests, name, plan, GRADING_STOPPED);
       }
     }
-    const { graders, verdict } = summarize(spec.graders, { status, error, tests });
+    const { graders, verdict } = summarize(spec.graders, { status, error, plans, tests });
     return {
       submission: spec.submission,
       status,
@@ -130,6 +130,7 @@ async function attempt(
         jobDeadline,
         tests,
         log,
+        plans,
       );
       if (outcome.kind === "infrastructure") {
         return { result: finish("infrastructure_error", compiled.result, outcome.error) };

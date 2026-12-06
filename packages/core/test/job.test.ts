@@ -1236,6 +1236,20 @@ void describe("verdicts", () => {
     });
   });
 
+  void it("knows the plan of a grader compiled in the job, even without tests", async () => {
+    const { provider } = setup({ empty: [], fine: [ending("gate", 1, pass, true)] });
+    const result = await runJob(provider, spec("S", ["empty", "fine"]));
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.graders.map((g) => [g.name, g.maxScore, g.verdict]),
+      [
+        ["empty", 0, { kind: "none" }],
+        ["fine", 1, { kind: "passed" }],
+      ],
+    );
+    assert.deepEqual(result.verdict, { kind: "passed" });
+  });
+
   void it("gives no verdict after an error, whatever the criteria", async () => {
     const graderError: TestOutcome = { kind: "grader_error", error: "boom" };
     const { provider } = setup({

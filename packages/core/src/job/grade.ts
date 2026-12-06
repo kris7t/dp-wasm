@@ -33,7 +33,8 @@ export const GRADING_STOPPED = "Grading stopped before this test.";
 
 /**
  * Runs the grader's tests in order and records each: a test whose grader
- * fails or times out is recorded as such, and the next one still runs.
+ * fails or times out is recorded as such, and the next one still runs. A
+ * grader compiled here adds its plan to `plans`.
  */
 export async function grade(
   leases: Leases,
@@ -44,9 +45,11 @@ export async function grade(
   jobDeadline: Deadline,
   tests: TestResult[],
   log: string[],
+  plans: Map<string, readonly PlannedTest[]>,
 ): Promise<GradeOutcome> {
   const build = grader.build ?? (await buildGrader(leases, spec, grader, jobDeadline));
   if (!("artifact" in build)) return build;
+  plans.set(grader.name, build.tests);
   const vms = new GraderVms(
     new VmPool({
       leases,
