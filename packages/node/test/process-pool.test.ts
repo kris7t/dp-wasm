@@ -14,7 +14,7 @@ void describe("ProcessPool", () => {
     async () => {
       // One uid, which a process that isn't root can't switch to: each start
       // fails, and only finds the uid free again if the last one released it.
-      const pool = new ProcessPool({ user: { first: 1, last: 1 }, confine: "none", prestart: 0 });
+      const pool = new ProcessPool({ user: { first: 1, last: 1 }, confine: "none" });
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await assert.rejects(pool.lease("popcorn", options), {

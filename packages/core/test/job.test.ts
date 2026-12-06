@@ -69,10 +69,10 @@ function test(name: string, maxScore: number, run: FakeTest["run"]): FakeTest {
   return { name, maxScore, run };
 }
 
-function setup(graders: Record<string, GraderScript>, warm = 0) {
+function setup(graders: Record<string, GraderScript>) {
   const runtime = new FakeRuntime();
   for (const [name, script] of Object.entries(graders)) runtime.graders.set(name, script);
-  const provider = new LocalVmProvider({ adapters: [runtime], warm });
+  const provider = new LocalVmProvider({ adapters: [runtime] });
   return { runtime, provider };
 }
 
@@ -488,16 +488,17 @@ void describe("compileGraders", () => {
 });
 
 void describe("LocalVmProvider", () => {
-  void it("keeps warm VMs booted ahead of leases", async () => {
-    const { runtime, provider } = setup({}, 2);
+  void it("boots a VM for each lease, and none ahead", async () => {
+    const { runtime, provider } = setup({});
     const options = { role: "student", memoryBytes: 1, outputBytes: 1, payloadBytes: 1 } as const;
     const vm = await provider.lease("fake", options);
-    assert.equal(runtime.boots, 3); // the leased VM + 2 warm
+    assert.equal(runtime.boots, 1);
     vm.dispose();
     await provider.lease("fake", options);
-    assert.equal(runtime.boots, 4); // a warm VM was used, one refilled
+    assert.equal(runtime.boots, 2);
     await provider.close();
-    assert.ok(runtime.vms.slice(1).every((v) => !v.alive || v === runtime.vms[1]));
+    await assert.rejects(provider.lease("fake", options), /provider is closed/);
+    await assert.rejects(setup({}).provider.lease("nope", options), /unknown runtime: nope/);
   });
 });
 

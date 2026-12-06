@@ -9,19 +9,28 @@ import { constants } from "node:fs";
 import { access, mkdir, readdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-/**
- * Limits of one sandbox host process. There is deliberately no CPU quota
- * (`cpu.max`): starting a VM briefly uses about four cores, and throttling the
- * bursts would stretch wall-clock test deadlines. A running BEAM VM uses about
- * one core anyway (a single scheduler). CPU is shared by weight instead.
- */
+/** Limits of one sandbox host process. */
 export interface CgroupLimits {
   memoryBytes: number;
   /** Processes and threads (about a dozen threads per VM). */
   pids: number;
-  /** Relative CPU share under contention (`cpu.weight`, default 100), if the cpu controller is available. */
-  cpuWeight?: number;
 }
+
+/**
+ * Limits of one job, shared by its host processes (see {@link JobCgroup}).
+ */
+export interface JobLimits {
+  /** CPUs its processes may use together (`cpu.max`), if the cpu controller is available. */
+  cpus: number;
+}
+
+/**
+ * The `cpu.max` period, in microseconds. Within a period, a job may use its
+ * quota on all CPUs at once, e.g. its VM's threads when it boots, and those
+ * bursts take CPUs from other jobs' student code. The kernel's default of
+ * 100 ms lets them last up to 25 ms on 4 CPUs; 10 ms keeps them short.
+ */
+const CPU_PERIOD_US = 10_000;
 
 export interface CgroupPaths {
   proc: string;
@@ -31,7 +40,7 @@ export interface CgroupPaths {
 const SYSTEM_PATHS: CgroupPaths = { proc: "/proc", cgroup: "/sys/fs/cgroup" };
 
 /**
- * Removes sandbox cgroups that an earlier coordinator left behind (it was
+ * Removes job cgroups that an earlier coordinator left behind (it was
  * killed, or crashed), killing whatever is still in them, e.g. something an
  * escaped submission started. A sandbox cgroup is named after its
  * coordinator's pid: it is left behind if that process is gone, or is this
@@ -43,9 +52,10 @@ async function sweep(dir: string): Promise<string[]> {
   const leftovers: string[] = [];
   const entries = await readdir(dir).catch(() => []);
   for (const entry of entries) {
-    const pid = /^sandbox-(\d+)-\d+$/.exec(entry)?.[1];
+    // Earlier versions put host processes' cgroups (`sandbox-*`) directly here.
+    const pid = /^(?:job|sandbox)-(\d+)-\d+$/.exec(entry)?.[1];
     if (pid === undefined || !(Number(pid) === process.pid || !running(Number(pid)))) continue;
-    const cgroup = new SandboxCgroup(join(dir, entry));
+    const cgroup = new Cgroup(join(dir, entry));
     await cgroup.kill();
     if (!(await cgroup.remove())) leftovers.push(cgroup.path);
   }
@@ -67,7 +77,7 @@ const LEAF = "dp-wasm-coordinator";
 
 export type Delegation = { ok: true; delegation: CgroupDelegation } | { ok: false; reason: string };
 
-/** Weight of the coordinator's leaf, so that it stays responsive under load. */
+/** Weight of the coordinator's leaf (jobs have the default, 100), so that it stays responsive under load. */
 const COORDINATOR_WEIGHT = 400;
 
 /** Acquisitions in this process, by the paths they were made with. */
@@ -81,7 +91,7 @@ const acquisitions = new Map<string, Promise<Delegation>>();
  */
 export class CgroupDelegation {
   readonly root: string;
-  /** Whether CPU weights can be set. */
+  /** Whether the cpu controller is available, for jobs' CPU limits and the coordinator's weight. */
   readonly cpu: boolean;
   /** Sandbox cgroups an earlier coordinator left behind that couldn't be removed. */
   readonly leftovers: readonly string[];
@@ -147,7 +157,7 @@ export class CgroupDelegation {
       return unavailable(`setting up ${dir} failed: ${String(error)}`);
     }
     const leftovers = await sweep(dir);
-    // CPU weights are a bonus: without the cpu controller, CPU is shared evenly.
+    // The cpu controller is a bonus: without it, jobs' CPU use isn't limited.
     const cpu =
       controllers.includes("cpu") &&
       (await writeFile(join(dir, "cgroup.subtree_control"), "+cpu")
@@ -160,11 +170,83 @@ export class CgroupDelegation {
   }
 
   /**
-   * Creates a child cgroup with limits, for one sandbox host process. If its
-   * limits can't be set, it is removed again: nobody else knows of it yet.
+   * Creates a cgroup for one job, which holds its host processes' cgroups.
+   * If its limits can't be set, it is removed again: nobody else knows of it
+   * yet.
    */
-  async create(limits: CgroupLimits): Promise<SandboxCgroup> {
-    const path = join(this.root, `sandbox-${String(process.pid)}-${String(++this.#counter)}`);
+  async createJob(limits: JobLimits): Promise<JobCgroup> {
+    const path = join(this.root, `job-${String(process.pid)}-${String(++this.#counter)}`);
+    await mkdir(path);
+    try {
+      if (this.cpu) {
+        const quota = Math.max(1000, Math.round(limits.cpus * CPU_PERIOD_US));
+        await writeFile(join(path, "cpu.max"), `${String(quota)} ${String(CPU_PERIOD_US)}`);
+      }
+      await writeFile(join(path, "cgroup.subtree_control"), "+memory +pids");
+    } catch (error) {
+      await rmdir(path).catch(() => undefined);
+      throw error;
+    }
+    return new JobCgroup(path);
+  }
+}
+
+/** A cgroup this coordinator created. */
+export class Cgroup {
+  readonly path: string;
+
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  /**
+   * Kills every process left in this cgroup and below (`cgroup.kill`, Linux
+   * 5.14+; without it, nothing happens).
+   */
+  async kill(): Promise<void> {
+    await writeFile(join(this.path, "cgroup.kill"), "1").catch(() => undefined);
+  }
+
+  /**
+   * Removes the (empty) cgroup, child cgroups first; retries briefly while
+   * the kernel releases them. Resolves whether it is gone.
+   */
+  async remove(): Promise<boolean> {
+    const entries = await readdir(this.path, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isDirectory()) await new Cgroup(join(this.path, entry.name)).remove();
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await rmdir(this.path);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    return false;
+  }
+}
+
+/**
+ * The cgroup of one job. Its host processes' cgroups are its children, so
+ * that they share its CPU limit: a job's processes mostly take turns (the
+ * grader waits while the student VM runs, and the other way around), and a
+ * limit per job lets as many jobs run as there are CPUs for them, without
+ * one job's VM boots slowing down another's student code. A CPU quota
+ * throttles every thread of the cgroup once it is spent, so this only works
+ * because a host process runs one VM and boots nothing in the background.
+ */
+export class JobCgroup extends Cgroup {
+  #counter = 0;
+
+  /**
+   * Creates the cgroup of one of the job's host processes, with limits. If
+   * its limits can't be set, it is removed again.
+   */
+  async create(name: string, limits: CgroupLimits): Promise<SandboxCgroup> {
+    const path = join(this.path, `${name}-${String(++this.#counter)}`);
     await mkdir(path);
     try {
       const settings: [string, string][] = [
@@ -174,9 +256,6 @@ export class CgroupDelegation {
         ["memory.oom.group", "1"],
         ["pids.max", String(limits.pids)],
       ];
-      if (this.cpu && limits.cpuWeight !== undefined) {
-        settings.push(["cpu.weight", String(limits.cpuWeight)]);
-      }
       for (const [file, value] of settings) {
         try {
           await writeFile(join(path, file), value);
@@ -193,13 +272,8 @@ export class CgroupDelegation {
   }
 }
 
-export class SandboxCgroup {
-  readonly path: string;
-
-  constructor(path: string) {
-    this.path = path;
-  }
-
+/** The cgroup of one sandbox host process. */
+export class SandboxCgroup extends Cgroup {
   /** Moves a process, with all its threads, into this cgroup. */
   async add(pid: number): Promise<void> {
     await writeFile(join(this.path, "cgroup.procs"), String(pid));
@@ -210,31 +284,6 @@ export class SandboxCgroup {
     const events = await readFile(join(this.path, "memory.events"), "utf8").catch(() => "");
     const match = /^oom_kill (\d+)$/m.exec(events);
     return match !== null && Number(match[1]) > 0;
-  }
-
-  /**
-   * Kills every process left in this cgroup (`cgroup.kill`, Linux 5.14+;
-   * without it, nothing happens).
-   */
-  async kill(): Promise<void> {
-    await writeFile(join(this.path, "cgroup.kill"), "1").catch(() => undefined);
-  }
-
-  /**
-   * Removes the (empty) cgroup; retries briefly while the kernel releases it.
-   * Resolves whether it is gone.
-   */
-  async remove(): Promise<boolean> {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        await rmdir(this.path);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-    }
-    return false;
   }
 }
 

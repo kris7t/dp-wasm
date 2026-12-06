@@ -38,7 +38,7 @@ assertion, with where in the grader it happened), ran out of its own time
 assertions (`assert {:ok, x} = Sandbox.call(…)`), not bare matches. With `--glob`, the arguments are glob patterns (quote
 them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
 there is no limit on the length of the command line. Options: `-j <n>` grades `n`
-submissions in parallel (default 2; each gets sandbox processes of its own), `-g <name>` selects the graders to run
+submissions in parallel (default 1; each gets sandbox processes of its own, which may use `--job-cpus` CPUs together, default 2, when confined in cgroups; keep `-j` × `--job-cpus` below the CPUs available so that submissions don't slow down each other's code), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
@@ -111,7 +111,7 @@ An assignment is a directory with an `assignment.json` and grader scripts; see
 docker build -t dp-wasm .
 docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
   --network none --memory 8g --pids-limit 2048 --cpus 4 \
-  -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3
+  -v "$PWD/examples/fib:/work/fib:ro" dp-wasm fib fib/submissions -j 3 --job-cpus 1
 ```
 
 The image requires cgroup confinement, Landlock, and a distinct unprivileged
@@ -129,8 +129,8 @@ capability except `SETUID`, `SETGID` and `KILL`.
 grader. Without them, grading fails with an explanation.
 
 The other options are the container-wide limits, which bound everything the
-per-process cgroups don't (the coordinator included); size them for the
-concurrency (`-j`). Nothing in the image needs the network: Node's permission
+per-job cgroups don't (the coordinator included); size them for the
+concurrency (`-j`), with `--cpus` above `-j` × `--job-cpus`. Nothing in the image needs the network: Node's permission
 model already denies it to sandbox host processes, and `--network none` keeps
 an escape past it offline too.
 

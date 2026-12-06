@@ -8,7 +8,7 @@ import { open, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { compileGraders, maxMessageBytes, runJob, vmOptions } from "@dp-wasm/core";
+import { compileGraders, maxMessageBytes, runJob } from "@dp-wasm/core";
 import {
   type Confinement,
   type Assignment,
@@ -31,7 +31,14 @@ directories; each is identified in the results by its path as given.
 
 Options:
   -o, --out <file>        Write results as JSON to <file> (default: stdout)
-  -j, --concurrency <n>   Submissions graded in parallel (default: 2)
+  -j, --concurrency <n>   Submissions graded in parallel (default: 1). Each
+                          uses up to --job-cpus CPUs: keep their product
+                          below the CPUs available, or jobs slow down each
+                          other's student code
+      --job-cpus <n>      CPUs one submission's sandbox processes may use
+                          together, when confined in cgroups (default: 2;
+                          1 boots VMs about half as fast, but lets more
+                          submissions run side by side)
   -g, --grader <name>     Run this grader; repeat or separate names with commas.
                           Only the tests of the selected graders are scored.
                           Default: all graders of the assignment, in order
@@ -58,7 +65,8 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
-      concurrency: { type: "string", short: "j", default: "2" },
+      concurrency: { type: "string", short: "j", default: "1" },
+      "job-cpus": { type: "string", default: "2" },
       grader: { type: "string", short: "g", multiple: true },
       glob: { type: "boolean", default: false },
       confine: { type: "string" },
@@ -75,6 +83,11 @@ async function main(): Promise<number> {
   const concurrency = Number(values.concurrency);
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     process.stderr.write("dp-grade: --concurrency must be a positive integer\n");
+    return 2;
+  }
+  const jobCpus = Number(values["job-cpus"]);
+  if (!(jobCpus > 0 && Number.isFinite(jobCpus))) {
+    process.stderr.write("dp-grade: --job-cpus must be a positive number\n");
     return 2;
   }
 
@@ -111,17 +124,11 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  // Each job gets a student and a grader process of its own; while there are
-  // more submissions than run at once, one more of each starts ahead, with
-  // the next job's first VMs booting.
+  // Each job gets a student and a grader process of its own, sharing its CPUs.
   const { limits, runtime } = assignment.manifest;
   const pool = new ProcessPool({
     jobs: concurrency,
-    prestart: files.length > concurrency ? 1 : 0,
-    prewarm: {
-      runtime,
-      options: { student: vmOptions("student", limits), grader: vmOptions("grader", limits) },
-    },
+    jobCpus,
     inheritStderr: values.debug,
     ...(confine === undefined ? {} : { confine }),
     ...(user === undefined ? {} : { user }),
@@ -183,7 +190,11 @@ async function main(): Promise<number> {
 function describe(confinement: Confinement): string {
   const cgroup =
     "root" in confinement.cgroup
-      ? `cgroup confinement in ${confinement.cgroup.root}`
+      ? `cgroup confinement in ${confinement.cgroup.root} (${
+          confinement.cgroup.jobCpus === null
+            ? "no CPU limit: the cpu controller is not delegated"
+            : `${String(confinement.cgroup.jobCpus)} CPU${confinement.cgroup.jobCpus === 1 ? "" : "s"} per submission`
+        })`
       : `no cgroup confinement (${confinement.cgroup.unavailable})`;
   const { users } = confinement;
   const id = ({ uid, gid }: { uid: number; gid: number }) => `${String(uid)}:${String(gid)}`;

@@ -1,6 +1,6 @@
 /**
- * How host processes are confined: cgroups (delegation, per-host limits and
- * cleanup) and the unprivileged users they run as (see `sandbox-users.ts`
+ * How host processes are confined: cgroups (delegation, per-job and per-host
+ * limits, and cleanup) and the unprivileged users they run as (see `sandbox-users.ts`
  * and `uid-allocator.ts`).
  */
 import { isMainThread } from "node:worker_threads";
@@ -8,8 +8,13 @@ import { isMainThread } from "node:worker_threads";
 import type { VmRole } from "@dp-wasm/core";
 import * as z from "zod";
 
-import { CgroupDelegation, type CgroupLimits, type SandboxCgroup } from "./cgroup.ts";
-import type { HostCapacity, HostSandbox } from "./host.ts";
+import {
+  CgroupDelegation,
+  type CgroupLimits,
+  type JobCgroup,
+  type SandboxCgroup,
+} from "./cgroup.ts";
+import type { HostSandbox } from "./host.ts";
 import type { Landlock } from "./landlock.ts";
 import {
   resolveUsers,
@@ -41,8 +46,11 @@ export function fromEnvironment<T>(
 
 /** How host processes are confined. */
 export interface Confinement {
-  /** The delegated cgroup, or why there is none. */
-  cgroup: { root: string } | { unavailable: string };
+  /**
+   * The delegated cgroup and the CPUs each job may use (`null` without the
+   * cpu controller), or why there is none.
+   */
+  cgroup: { root: string; jobCpus: number | null } | { unavailable: string };
   /** The users host processes run as, if switched. */
   users: UserAssignment | null;
   /** The Landlock ABI in use, or why it is unavailable. */
@@ -59,11 +67,13 @@ export interface ConfinerOptions {
   vmMemoryBytes: Record<VmRole, number>;
   /** Memory a VM needs besides its Wasm memory. */
   vmOverheadBytes: number;
+  /** CPUs a job's host processes may use together. */
+  jobCpus: number;
   log: (message: string) => void;
 }
 
 /** Decides and applies the confinement of host processes. */
-export class Confiner implements HostSandbox {
+export class Confiner {
   /** The users host processes run as, if switched. */
   readonly users: UserAssignment | null;
   readonly #options: ConfinerOptions;
@@ -115,17 +125,28 @@ export class Confiner implements HostSandbox {
       this.#requireCgroups(delegation.unavailable);
       return { cgroup: delegation, users: this.users };
     }
-    return { cgroup: { root: delegation.root }, users: this.users };
+    const jobCpus = delegation.cpu ? this.#options.jobCpus : null;
+    return { cgroup: { root: delegation.root, jobCpus }, users: this.users };
   }
 
-  /** A cgroup for a new host process, or `null` if host processes aren't confined. */
-  async cgroup(role: VmRole, capacity: HostCapacity): Promise<SandboxCgroup | null> {
+  /** Where one job's host processes get their users and cgroups. */
+  forJob(): JobSandbox {
+    return new JobSandbox(this);
+  }
+
+  /** A cgroup for a new job, or `null` if host processes aren't confined. */
+  async jobCgroup(): Promise<JobCgroup | null> {
     const delegation = await this.#delegation;
     if (!(delegation instanceof CgroupDelegation)) {
       this.#requireCgroups(delegation.unavailable);
       return null;
     }
-    return delegation.create(limits(role, capacity, this.#options));
+    return delegation.createJob({ cpus: this.#options.jobCpus });
+  }
+
+  /** A cgroup for a new host process of a job. */
+  hostCgroup(job: JobCgroup, role: VmRole): Promise<SandboxCgroup> {
+    return job.create(role, limits(role, this.#options));
   }
 
   /**
@@ -149,12 +170,16 @@ export class Confiner implements HostSandbox {
    * escaped submission forked), reports an OOM kill, and removes the cgroup;
    * resolves whether it is gone.
    */
-  async removeCgroup(cgroup: SandboxCgroup): Promise<boolean> {
+  async removeHostCgroup(cgroup: SandboxCgroup): Promise<boolean> {
     await cgroup.kill();
     if (await cgroup.oomKilled()) {
       this.#options.log(`a host process ran out of memory and was killed (${cgroup.path})`);
     }
     return cgroup.remove();
+  }
+
+  log(message: string): void {
+    this.#options.log(message);
   }
 
   #requireCgroups(unavailable: string): void {
@@ -164,22 +189,100 @@ export class Confiner implements HostSandbox {
   }
 }
 
+/** What a {@link JobSandbox} gets from its {@link Confiner}. */
+export type JobConfiner = Pick<
+  Confiner,
+  "user" | "releaseUser" | "jobCgroup" | "hostCgroup" | "removeHostCgroup" | "log"
+>;
+
+/**
+ * The users and cgroups of one job's host processes. The job's cgroup, which
+ * limits their CPU together, is created with the first of their cgroups, and
+ * removed once the job is {@link close}d and their cgroups are gone.
+ */
+export class JobSandbox implements HostSandbox {
+  readonly #confiner: JobConfiner;
+  #job: Promise<JobCgroup | null> | undefined;
+  /** Host cgroups being created or not removed yet. */
+  #hosts = 0;
+  #closed = false;
+  readonly #removed: Promise<void>;
+  #resolveRemoved!: () => void;
+
+  constructor(confiner: JobConfiner) {
+    this.#confiner = confiner;
+    this.#removed = new Promise((resolve) => {
+      this.#resolveRemoved = resolve;
+    });
+  }
+
+  user(role: VmRole): Promise<UserId | undefined> {
+    return this.#confiner.user(role);
+  }
+
+  releaseUser(user: UserId): void {
+    this.#confiner.releaseUser(user);
+  }
+
+  async cgroup(role: VmRole): Promise<SandboxCgroup | null> {
+    if (this.#closed) throw new Error("the job is over");
+    this.#hosts++;
+    try {
+      this.#job ??= this.#confiner.jobCgroup();
+      const job = await this.#job;
+      if (job === null) {
+        this.#hostGone();
+        return null;
+      }
+      return await this.#confiner.hostCgroup(job, role);
+    } catch (error) {
+      this.#hostGone();
+      throw error;
+    }
+  }
+
+  async removeCgroup(cgroup: SandboxCgroup): Promise<boolean> {
+    try {
+      return await this.#confiner.removeHostCgroup(cgroup);
+    } finally {
+      this.#hostGone();
+    }
+  }
+
+  /**
+   * No more host processes will be started for the job. Resolves once its
+   * cgroup is removed, after its host processes' cgroups.
+   */
+  close(): Promise<void> {
+    if (this.#closed) return this.#removed;
+    this.#closed = true;
+    if (this.#hosts === 0) void this.#remove();
+    return this.#removed;
+  }
+
+  #hostGone(): void {
+    if (--this.#hosts === 0 && this.#closed) void this.#remove();
+  }
+
+  async #remove(): Promise<void> {
+    const job = await this.#job?.catch(() => null);
+    if (job != null) {
+      await job.kill();
+      if (!(await job.remove())) this.#confiner.log(`couldn't remove ${job.path}`);
+    }
+    this.#resolveRemoved();
+  }
+}
+
 /**
  * A host process runs one VM at a time, but a disposed VM frees its memory
- * only once its threads have terminated, while the next one already runs;
- * next to those two, it keeps its warm (or prewarmed) VMs.
+ * only once its threads have terminated, while the next one already runs.
  */
-function limits(
-  role: VmRole,
-  { warm, prewarm }: HostCapacity,
-  { vmMemoryBytes, vmOverheadBytes }: ConfinerOptions,
-): CgroupLimits {
-  const vms = 2 + Math.max(warm, prewarm === undefined ? 0 : 1);
+function limits(role: VmRole, { vmMemoryBytes, vmOverheadBytes }: ConfinerOptions): CgroupLimits {
+  const vms = 2;
   return {
     memoryBytes: vms * (vmMemoryBytes[role] + vmOverheadBytes) + BASE_MEMORY,
     // Threads count as well: about a dozen per VM.
     pids: 64 + 16 * vms,
-    // Graders keep running smoothly when students saturate the CPUs.
-    cpuWeight: role === "grader" ? 200 : 100,
   };
 }

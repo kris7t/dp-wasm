@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { parseConfineMode, parseSandboxUser, type SandboxUser } from "@dp-wasm/node";
 
-import { CgroupDelegation, type CgroupPaths } from "../src/cgroup.ts";
+import { CgroupDelegation, type CgroupPaths, JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
+import { type JobConfiner, JobSandbox } from "../src/confinement.ts";
 import { resolveUsers } from "../src/sandbox-users.ts";
 import { runningUids, UidAllocator } from "../src/uid-allocator.ts";
 
@@ -57,12 +58,11 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     assert.equal(result.delegation.cpu, true);
     assert.equal(await readFile(join(scope, "dp-wasm-coordinator/cpu.weight"), "utf8"), "400");
 
-    const sandbox = await result.delegation.create({
-      memoryBytes: 1 << 30,
-      pids: 100,
-      cpuWeight: 200,
-    });
-    assert.equal(await readFile(join(sandbox.path, "cpu.weight"), "utf8"), "200");
+    const job = await result.delegation.createJob({ cpus: 1.5 });
+    assert.equal(await readFile(join(job.path, "cpu.max"), "utf8"), "15000 10000");
+    assert.equal(await readFile(join(job.path, "cgroup.subtree_control"), "utf8"), "+memory +pids");
+    const sandbox = await job.create("student", { memoryBytes: 1 << 30, pids: 100 });
+    assert.equal(sandbox.path, join(job.path, "student-1"));
     assert.equal(await readFile(join(sandbox.path, "memory.max"), "utf8"), String(1 << 30));
     assert.equal(await readFile(join(sandbox.path, "memory.oom.group"), "utf8"), "1");
     assert.equal(await readFile(join(sandbox.path, "pids.max"), "utf8"), "100");
@@ -70,20 +70,24 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     assert.equal(await readFile(join(sandbox.path, "cgroup.procs"), "utf8"), "1234");
   });
 
-  void it("kills and removes sandbox cgroups an earlier coordinator left behind", async () => {
+  void it("kills and removes job cgroups an earlier coordinator left behind", async () => {
     const { paths, scope } = await fakeSystem(dir, {});
     // A coordinator that is gone, this one (whose pid an earlier run had),
-    // and one that is running: its parent.
-    const gone = join(scope, "sandbox-999999999-1");
+    // and one that is running: its parent. Earlier versions had no job
+    // cgroups, only host processes' (`sandbox-*`).
+    const gone = join(scope, "job-999999999-1");
     const reused = join(scope, `sandbox-${String(process.pid)}-3`);
-    const running = join(scope, `sandbox-${String(process.ppid)}-1`);
+    const running = join(scope, `job-${String(process.ppid)}-1`);
     for (const path of [gone, reused, running]) await mkdir(path);
+    // An empty child cgroup, which is removed first.
+    await mkdir(join(gone, "student-1"));
     const result = await CgroupDelegation.acquire(paths);
     assert.ok(result.ok);
     // The fake cgroup files keep the directories, but the killing shows.
     assert.equal(await readFile(join(gone, "cgroup.kill"), "utf8"), "1");
     assert.equal(await readFile(join(reused, "cgroup.kill"), "utf8"), "1");
     await assert.rejects(readFile(join(running, "cgroup.kill"), "utf8"), { code: "ENOENT" });
+    assert.deepEqual(await readdir(gone), ["cgroup.kill"]);
     // Directories that keep a file can't be removed, like populated cgroups.
     assert.deepEqual([...result.delegation.leftovers].sort(), [gone, reused].sort());
   });
@@ -92,13 +96,13 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     const { paths, scope } = await fakeSystem(dir, {});
     const first = await CgroupDelegation.acquire(paths);
     assert.ok(first.ok);
-    const sandbox = await first.delegation.create({ memoryBytes: 1 << 30, pids: 100 });
+    const job = await first.delegation.createJob({ cpus: 1 });
     const second = await CgroupDelegation.acquire(paths);
     assert.ok(second.ok);
     assert.equal(second.delegation, first.delegation);
-    await assert.rejects(readFile(join(sandbox.path, "cgroup.kill"), "utf8"), { code: "ENOENT" });
-    const next = await second.delegation.create({ memoryBytes: 1 << 30, pids: 100 });
-    assert.notEqual(next.path, sandbox.path);
+    await assert.rejects(readFile(join(job.path, "cgroup.kill"), "utf8"), { code: "ENOENT" });
+    const next = await second.delegation.createJob({ cpus: 1 });
+    assert.notEqual(next.path, job.path);
     assert.ok(next.path.startsWith(scope));
   });
 
@@ -106,17 +110,17 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     const { paths } = await fakeSystem(dir, {});
     const result = await CgroupDelegation.acquire(paths);
     assert.ok(result.ok);
+    const job = await result.delegation.createJob({ cpus: 1 });
     const limits = {
       memoryBytes: 1 << 30,
-      cpuWeight: 200,
       get pids(): number {
         throw new Error("no pids limit");
       },
     };
-    await assert.rejects(result.delegation.create(limits), { message: "no pids limit" });
-    const entries = await readdir(result.delegation.root);
+    await assert.rejects(job.create("student", limits), { message: "no pids limit" });
+    const entries = await readdir(job.path, { withFileTypes: true });
     assert.deepEqual(
-      entries.filter((entry) => entry.startsWith("sandbox-")),
+      entries.filter((entry) => entry.isDirectory()),
       [],
     );
   });
@@ -149,6 +153,92 @@ void describe("CgroupDelegation", { skip: process.platform !== "linux" && "Linux
     const paths: CgroupPaths = { proc: join(dir, "proc"), cgroup: join(dir, "cgroup") };
     const result = await CgroupDelegation.acquire(paths);
     assert.match(result.ok ? "" : result.reason, /no cgroup v2/);
+  });
+});
+
+/** A job cgroup that records what happens to it. */
+class FakeJobCgroup extends JobCgroup {
+  readonly events: string[];
+
+  constructor(events: string[]) {
+    super("/nonexistent/job");
+    this.events = events;
+  }
+
+  override create(name: string): Promise<SandboxCgroup> {
+    this.events.push(`create ${name}`);
+    return Promise.resolve(new SandboxCgroup(`${this.path}/${name}`));
+  }
+
+  override kill(): Promise<void> {
+    this.events.push("kill job");
+    return Promise.resolve();
+  }
+
+  override remove(): Promise<boolean> {
+    this.events.push("remove job");
+    return Promise.resolve(true);
+  }
+}
+
+/** A confiner with fake cgroups, or none (`confined: false`). */
+function fakeConfiner(confined = true) {
+  const events: string[] = [];
+  const confiner: JobConfiner = {
+    user: () => Promise.resolve(undefined),
+    releaseUser: () => undefined,
+    jobCgroup: () => {
+      events.push("job");
+      return Promise.resolve(confined ? new FakeJobCgroup(events) : null);
+    },
+    hostCgroup: (job, role) => job.create(role, { memoryBytes: 1, pids: 1 }),
+    removeHostCgroup: (cgroup) => {
+      events.push(`remove ${cgroup.path.split("/").pop() ?? ""}`);
+      return Promise.resolve(true);
+    },
+    log: (message) => events.push(message),
+  };
+  return { confiner, events };
+}
+
+void describe("JobSandbox", () => {
+  void it("puts the job's host processes in one cgroup, removed after theirs", async () => {
+    const { confiner, events } = fakeConfiner();
+    const sandbox = new JobSandbox(confiner);
+    const [student, grader] = await Promise.all([
+      sandbox.cgroup("student"),
+      sandbox.cgroup("grader"),
+    ]);
+    assert.ok(student !== null && grader !== null);
+    let closed = false;
+    const closing = sandbox.close().then(() => {
+      closed = true;
+    });
+    await sandbox.removeCgroup(student);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false);
+    await sandbox.removeCgroup(grader);
+    await closing;
+    assert.deepEqual(events, [
+      "job",
+      "create student",
+      "create grader",
+      "remove student",
+      "remove grader",
+      "kill job",
+      "remove job",
+    ]);
+    await assert.rejects(sandbox.cgroup("student"), /the job is over/);
+  });
+
+  void it("has nothing to remove without cgroups", async () => {
+    const { confiner, events } = fakeConfiner(false);
+    const sandbox = new JobSandbox(confiner);
+    assert.equal(await sandbox.cgroup("student"), null);
+    await sandbox.close();
+    assert.deepEqual(events, ["job"]);
+    await new JobSandbox(confiner).close();
+    assert.deepEqual(events, ["job"]);
   });
 });
 

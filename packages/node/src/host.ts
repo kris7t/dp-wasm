@@ -10,13 +10,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
-import {
-  type Channel,
-  RemoteVmProvider,
-  RpcPeer,
-  type VmOptions,
-  type VmRole,
-} from "@dp-wasm/core";
+import { type Channel, RemoteVmProvider, RpcPeer, type VmRole } from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
@@ -36,17 +30,9 @@ export interface HostLaunch {
   log: (message: string) => void;
 }
 
-/** What a host process keeps running besides the VM in use. */
-export interface HostCapacity {
-  /** VMs booted ahead of the next lease. */
-  warm: number;
-  /** A VM to boot as soon as the process starts, for its first lease. */
-  prewarm?: { runtime: string; options: VmOptions } | undefined;
-}
-
 /**
  * Where a host process gets its user and cgroup, and gives them back (see
- * `Confiner`).
+ * `JobSandbox`).
  */
 export interface HostSandbox {
   /** A user to run as, if switching; rejects if none is available. */
@@ -54,7 +40,7 @@ export interface HostSandbox {
   /** Gives back a user, once nothing of its process can remain. */
   releaseUser(user: UserId): void;
   /** A cgroup to confine the process in, or `null` without confinement. */
-  cgroup(role: VmRole, capacity: HostCapacity): Promise<SandboxCgroup | null>;
+  cgroup(role: VmRole): Promise<SandboxCgroup | null>;
   /** Kills what is left in a cgroup and removes it; resolves whether it is gone. */
   removeCgroup(cgroup: SandboxCgroup): Promise<boolean>;
 }
@@ -73,7 +59,6 @@ const EXIT_WAIT_MS = 5_000;
  */
 export class HostProcess {
   readonly role: VmRole;
-  readonly capacity: HostCapacity;
   /** Resolves once the process is started and confined; rejects if it isn't. */
   ready: Promise<void> = Promise.resolve();
   /** Resolves once everything acquired for the host is released. */
@@ -88,9 +73,8 @@ export class HostProcess {
   #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
 
-  constructor(role: VmRole, capacity: HostCapacity) {
+  constructor(role: VmRole) {
     this.role = role;
-    this.capacity = capacity;
     this.disposed = new Promise((resolve) => {
       this.#resolveDisposed = resolve;
     });
@@ -137,7 +121,7 @@ export class HostProcess {
       });
     }
     if (this.#stopping()) throw stopped();
-    const cgroup = await sandbox.cgroup(this.role, this.capacity);
+    const cgroup = await sandbox.cgroup(this.role);
     if (cgroup !== null) {
       this.#resources.defer(async () => {
         const removed = sandbox.removeCgroup(cgroup);
@@ -214,7 +198,6 @@ export class HostProcess {
       "--no-warnings",
       ...conditionFlags(),
       fileURLForSibling("host-process"),
-      JSON.stringify(this.capacity),
     ];
     const helper = landlock?.helper;
     const mode = landlock !== undefined && "unavailable" in landlock ? "--no-landlock" : undefined;

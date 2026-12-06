@@ -11,7 +11,7 @@ const entry = join(import.meta.dirname, "../src/host-process.ts");
 
 /** Starts a host process with `flags` and returns how it exited. */
 async function start(flags: string[]): Promise<{ code: number; stderr: string }> {
-  const args = ["--conditions=source", ...flags, entry, '{"warm":0}'];
+  const args = ["--conditions=source", ...flags, entry];
   try {
     await promisify(execFile)(process.execPath, args, { timeout: 10_000 });
     return { code: 0, stderr: "" };

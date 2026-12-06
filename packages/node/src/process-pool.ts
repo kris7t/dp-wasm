@@ -1,7 +1,6 @@
 /**
  * Sandbox host processes for jobs: each job gets a student and a grader host
- * process of its own, started ahead of time where possible and killed when
- * the job ends.
+ * process of its own, in a cgroup of its own, killed when the job ends.
  */
 import { resolve } from "node:path";
 
@@ -21,10 +20,11 @@ import {
   type Confinement,
   Confiner,
   fromEnvironment,
+  type JobSandbox,
   parseConfineMode,
 } from "./confinement.ts";
 import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
-import { checkHostLandlock, defaultHostReadPaths, type HostCapacity, HostProcess } from "./host.ts";
+import { checkHostLandlock, defaultHostReadPaths, HostProcess } from "./host.ts";
 import type { Landlock } from "./landlock.ts";
 
 export interface ProcessPoolOptions {
@@ -33,19 +33,16 @@ export interface ProcessPoolOptions {
    * processes beyond that. Default 1.
    */
   jobs?: number;
-  /** Host processes per role started ahead of the jobs that will get them. Default 1. */
-  prestart?: number;
   /**
-   * VMs a host process boots ahead of its next lease, per role. Default 1:
-   * each test gets a fresh student VM and a fresh grader VM, and the next
-   * test's boot while a test runs.
+   * CPUs a job's host processes may use together, when confined in cgroups
+   * with the cpu controller (`cpu.max` of the job's cgroup). A running VM
+   * uses about one core, and its job's processes take turns; more is for
+   * booting VMs, which takes about 0.6 CPU-seconds on about four cores.
+   * Default 2. Keep `jobs` × `jobCpus` below the CPUs available, leaving
+   * some for the coordinator, so that jobs don't slow down each other's
+   * student code.
    */
-  warm?: Record<VmRole, number>;
-  /**
-   * What a job's first VM of each role will be: a host process boots one as
-   * soon as it starts, so that pre-started processes have one ready.
-   */
-  prewarm?: { runtime: string; options: Record<VmRole, VmOptions> };
+  jobCpus?: number;
   /**
    * Directories host processes may read (code and runtime assets). Defaults
    * to this installation's packages and `node_modules`.
@@ -105,23 +102,23 @@ const MiB = 1024 * 1024;
  * its host process, or a reply does to a grader's, affects that job only.
  */
 export class ProcessPool implements VmProvider {
-  readonly #options: Required<Omit<ProcessPoolOptions, "user" | "prewarm">> &
-    Pick<ProcessPoolOptions, "prewarm">;
+  readonly #options: Required<Omit<ProcessPoolOptions, "user">>;
   readonly #confiner: Confiner;
   #landlock?: Promise<Landlock>;
-  /** Started host processes not yet given to a job. */
-  readonly #idle: Record<VmRole, HostProcess[]> = { student: [], grader: [] };
-  /** Host processes of jobs. */
-  readonly #assigned: Record<VmRole, Set<HostProcess>> = { student: new Set(), grader: new Set() };
-  readonly #waiting: Record<VmRole, (() => void)[]> = { student: [], grader: [] };
+  /** Host processes not released yet. */
+  readonly #hosts = new Set<HostProcess>();
+  /** Jobs that have (or are getting) host processes. */
+  #jobs = 0;
+  /** Jobs waiting for their turn. */
+  readonly #waiting: (() => void)[] = [];
+  /** Releases of jobs' cgroups in progress. */
+  readonly #releasing = new Set<Promise<void>>();
   #closed = false;
 
   constructor(options: ProcessPoolOptions = {}) {
     this.#options = {
       jobs: options.jobs ?? 1,
-      prestart: options.prestart ?? 1,
-      warm: options.warm ?? { student: 1, grader: 1 },
-      ...(options.prewarm === undefined ? {} : { prewarm: options.prewarm }),
+      jobCpus: options.jobCpus ?? 2,
       readPaths: options.readPaths?.map((path) => resolve(path)) ?? defaultHostReadPaths(),
       inheritStderr: options.inheritStderr ?? false,
       confine: options.confine ?? fromEnvironment("DP_WASM_CONFINE", parseConfineMode) ?? "auto",
@@ -131,6 +128,9 @@ export class ProcessPool implements VmProvider {
       leaseTimeoutMs: options.leaseTimeoutMs ?? 60_000,
       log: options.log ?? (() => undefined),
     };
+    if (!(this.#options.jobCpus > 0 && Number.isFinite(this.#options.jobCpus))) {
+      throw new Error(`invalid CPUs per job: ${String(this.#options.jobCpus)}`);
+    }
     this.#confiner = new Confiner({
       ...this.#options,
       user: options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
@@ -150,31 +150,55 @@ export class ProcessPool implements VmProvider {
   }
 
   /**
-   * VMs for one job, from host processes of its own (one per role, assigned
-   * on its first lease of that role). Closing it kills them.
+   * VMs for one job, from host processes of its own (one per role, started
+   * on its first lease of that role), in a cgroup of its own. The job takes
+   * its turn with its first lease; closing it kills its processes, and the
+   * next job's turn comes once all they held is released.
    */
   forJob(): VmProvider {
     const hosts = new Map<VmRole, HostProcess>();
+    let sandbox: Promise<JobSandbox> | undefined;
     let closed = false;
     // Not narrowed by TypeScript across awaits, unlike reading `closed` directly.
     const isClosed = () => closed;
+    const turn = (signal: AbortSignal | undefined): Promise<JobSandbox> => {
+      sandbox ??= this.#turn(signal).then(
+        () => this.#confiner.forJob(),
+        (error: unknown) => {
+          sandbox = undefined;
+          throw error;
+        },
+      );
+      return sandbox;
+    };
     return {
       lease: async (runtime, options, signal) => {
         if (closed) throw new Error("the job's VMs are closed");
         let host = hosts.get(options.role);
         if (host === undefined) {
-          host = await this.#assign(options.role, signal);
-          if (isClosed()) {
-            host.kill();
-            throw new Error("the job's VMs are closed");
-          }
+          const jobSandbox = await turn(signal);
+          if (isClosed()) throw new Error("the job's VMs are closed");
+          host = hosts.get(options.role) ?? this.#spawn(options.role, jobSandbox);
           hosts.set(options.role, host);
         }
         return this.#leaseFrom(host, runtime, options, signal);
       },
       close: () => {
+        if (closed) return Promise.resolve();
         closed = true;
         for (const host of hosts.values()) host.kill();
+        void sandbox?.then(
+          (jobSandbox) => {
+            const released = Promise.all([...hosts.values()].map((host) => host.disposed))
+              .then(() => jobSandbox.close())
+              .finally(() => {
+                this.#releasing.delete(released);
+                this.#endTurn();
+              });
+            this.#releasing.add(released);
+          },
+          () => undefined,
+        );
         return Promise.resolve();
       },
     };
@@ -196,63 +220,37 @@ export class ProcessPool implements VmProvider {
   /** Stops all host processes; resolves once all they held is released. */
   async close(): Promise<void> {
     this.#closed = true;
-    const hosts: HostProcess[] = [];
-    for (const role of ["student", "grader"] as const) {
-      hosts.push(...this.#idle[role], ...this.#assigned[role]);
-      for (const wake of this.#waiting[role].splice(0)) wake();
-    }
-    await Promise.all(hosts.map((host) => host.dispose()));
+    for (const wake of this.#waiting.splice(0)) wake();
+    await Promise.all([...this.#hosts].map((host) => host.dispose()));
+    // Jobs' cgroups go once their hosts' have.
+    while (this.#releasing.size > 0) await Promise.all(this.#releasing);
   }
 
   /**
-   * A host process for a job: a pre-started one if there is one, else a new
-   * one, once fewer than `jobs` jobs have one. Waiting is bounded by `signal`
-   * only: a busy pool is not a lost host.
+   * Waits for a job's turn: until fewer than `jobs` jobs have host
+   * processes. Waiting is bounded by `signal` only: a busy pool is not a lost
+   * host.
    */
-  async #assign(role: VmRole, signal: AbortSignal | undefined): Promise<HostProcess> {
+  async #turn(signal: AbortSignal | undefined): Promise<void> {
     for (;;) {
       if (this.#closed) throw new Error("process pool is closed");
-      if (this.#assigned[role].size < this.#options.jobs) {
-        const host = this.#takeIdle(role) ?? this.#spawn(role);
-        this.#assigned[role].add(host);
-        this.#prestart(role);
-        return host;
+      if (this.#jobs < this.#options.jobs) {
+        this.#jobs++;
+        return;
       }
-      await this.#wait(role, signal);
+      await this.#wait(signal);
     }
   }
 
-  #takeIdle(role: VmRole): HostProcess | undefined {
-    for (let host = this.#idle[role].shift(); host !== undefined; host = this.#idle[role].shift()) {
-      if (host.alive) return host;
-    }
-    return undefined;
+  #endTurn(): void {
+    this.#jobs--;
+    this.#waiting.shift()?.();
   }
 
-  /**
-   * Starts processes for the next jobs. Only on demand, so that a process
-   * that can't start (e.g. without the confinement it requires) isn't
-   * restarted in a loop.
-   */
-  #prestart(role: VmRole): void {
-    const { jobs, prestart } = this.#options;
-    const idle = this.#idle[role];
-    while (
-      !this.#closed &&
-      idle.length < prestart &&
-      this.#assigned[role].size + idle.length < jobs + prestart
-    ) {
-      const host = this.#spawn(role);
-      // A failed start is reported to the job that gets the process.
-      host.ready.catch(() => undefined);
-      idle.push(host);
-    }
-  }
-
-  /** Waits until a job gives up its host process of `role`. */
-  #wait(role: VmRole, signal?: AbortSignal): Promise<void> {
+  /** Waits until a job's turn ends. */
+  #wait(signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const waiters = this.#waiting[role];
+      const waiters = this.#waiting;
       const onAbort = () => {
         const index = waiters.indexOf(wake);
         if (index >= 0) waiters.splice(index, 1);
@@ -271,32 +269,17 @@ export class ProcessPool implements VmProvider {
     });
   }
 
-  #spawn(role: VmRole): HostProcess {
-    const prewarm = this.#options.prewarm;
-    const capacity: HostCapacity = {
-      warm: this.#options.warm[role],
-      ...(prewarm === undefined
-        ? {}
-        : { prewarm: { runtime: prewarm.runtime, options: prewarm.options[role] } }),
-    };
-    const host = new HostProcess(role, capacity);
+  #spawn(role: VmRole, sandbox: JobSandbox): HostProcess {
+    const host = new HostProcess(role);
+    this.#hosts.add(host);
     // A host that ends, however, is forgotten once all it held is released.
-    void host.disposed.then(() => {
-      this.#remove(host);
-    });
+    void host.disposed.then(() => this.#hosts.delete(host));
     const { readPaths, inheritStderr, maxMessageBytes, log } = this.#options;
     host.ready = host.start(
       { readPaths, landlock: this.#filesystemConfinement(), inheritStderr, maxMessageBytes, log },
-      this.#confiner,
+      sandbox,
     );
     return host;
-  }
-
-  #remove(host: HostProcess): void {
-    const idle = this.#idle[host.role];
-    const index = idle.indexOf(host);
-    if (index >= 0) idle.splice(index, 1);
-    if (this.#assigned[host.role].delete(host)) this.#waiting[host.role].shift()?.();
   }
 
   /**
