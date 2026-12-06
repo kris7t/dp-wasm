@@ -2,12 +2,13 @@ defmodule Sandbox do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
   separate student VMs, one per test case. Use `call/5` and `fetch/3` to
-  transfer values and enumerate any streams they return within the test.
+  transfer values and enumerate any streams they return within the test, or
+  `call!/5` and `fetch!/3` to fail the test unless they succeed.
 
       require Sandbox
 
       Sandbox.test "fib(10)" do
-        t -> assert {:ok, 55} = Sandbox.call(t, Solution, :fib, [10])
+        t -> assert 55 = Sandbox.call!(t, Solution.fib(10))
       end
 
   All calls of a test run in one session in the test's student VM. A call's
@@ -61,7 +62,7 @@ defmodule Sandbox do
         expected = FibReference.fib(n)
 
         Sandbox.test "fib(\#{n})" do
-          t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
+          t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
         end
       end
 
@@ -83,7 +84,7 @@ defmodule Sandbox do
             expected = FibReference.fib(n)
 
             Sandbox.test "fib(\#{n})" do
-              t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
+              t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
             end
           end
         end
@@ -113,10 +114,11 @@ defmodule Sandbox do
     * Any other exception, throw or exit in the body is a mistake of the
       grader's: the test scores zero and is reported as a grader error, with
       where in the grader it happened. So check what the student VM returns
-      with assertions, which can bind as well:
-      `assert {:ok, pid} = Sandbox.call(t, Solution.counter())`, not a bare
-      match, which would raise `MatchError` when a submission returns
-      something else.
+      with assertions: `call!/3` fails the test unless the call succeeds,
+      and `assert` checks the value, binding as well:
+      `assert {2, s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})`,
+      not a bare match, which would raise `MatchError` when a submission
+      returns something else.
 
   A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` is a compile
   error: it would award the score whatever the student VM returned.
@@ -285,7 +287,7 @@ defmodule Sandbox do
         raise ArgumentError,
               "a test ending with #{Macro.to_string(last)} would award its score whatever " <>
                 "the student VM returns: assert on the result instead, e.g. " <>
-                "assert {:ok, 55} = Sandbox.call(t, Solution.fib(10))"
+                "assert 55 = Sandbox.call!(t, Solution.fib(10))"
 
       assertion?(last) ->
         quote do
@@ -306,7 +308,7 @@ defmodule Sandbox do
   defp assertion?(_), do: false
 
   defp student_call?({{:., _, [{:__aliases__, _, [:Sandbox]}, name]}, _, _}),
-    do: name in [:call, :fetch]
+    do: name in [:call, :fetch, :call!, :fetch!]
 
   defp student_call?(_), do: false
 
@@ -385,6 +387,74 @@ defmodule Sandbox do
     Term.check_args!(handle, test.id)
     request(test, {:fetch, handle.id, Shape.validate!(shape)})
   end
+
+  @doc """
+  Like `call/2`, but returns the result's value, and fails the test (as a
+  failed assertion) unless the call succeeded:
+
+      count = Sandbox.call!(t, Solution.increment(pid))
+
+  is `assert {:ok, count} = Sandbox.call(t, Solution.increment(pid))`, with
+  feedback that says what the call did instead, e.g. "Solution.fib(-1)
+  raised ArgumentError: negative". Like a bare `call`, a test can't end with
+  it: assert on its value.
+  """
+  defmacro call!(test, call, opts \\ []) do
+    case call do
+      {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
+        quote do
+          Sandbox.call!(unquote(test), unquote(mod), unquote(fun), unquote(args), unquote(opts))
+        end
+
+      _ ->
+        raise ArgumentError,
+              "Sandbox.call!/2 expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Sandbox.call!/4 for a computed function)"
+    end
+  end
+
+  @doc "Like `call/5`, but returns the result's value, or fails the test (see `call!/3`)."
+  @spec call!(Test.t(), module(), atom(), list(), keyword()) :: term()
+  def call!(%Test{} = test, mod, fun, args, opts \\ []) do
+    case call(test, mod, fun, args, opts) do
+      {:ok, value} -> value
+      {:error, reason} -> fail!(describe_call(mod, fun, args), reason)
+    end
+  end
+
+  @doc "Like `fetch/3`, but returns the value, or fails the test (see `call!/3`)."
+  @spec fetch!(Test.t(), Handle.t(), Shape.t()) :: term()
+  def fetch!(%Test{} = test, %Handle{} = handle, shape \\ :value) do
+    case fetch(test, handle, shape) do
+      {:ok, value} -> value
+      {:error, reason} -> fail!("fetching #{inspect(handle)}", reason)
+    end
+  end
+
+  defp describe_call(mod, fun, args) do
+    args = Enum.map_join(args, ", ", &inspect(&1, limit: 10, printable_limit: 100))
+    "#{inspect(mod)}.#{fun}(#{args})"
+  end
+
+  defp fail!(what, reason) do
+    raise ExUnit.AssertionError, message: "#{what} #{describe_error(reason)}"
+  end
+
+  defp describe_error({:raise, exception, ""}), do: "raised #{exception}"
+  defp describe_error({:raise, exception, message}), do: "raised #{exception}: #{message}"
+  defp describe_error({:throw, value}), do: "threw #{value}"
+  defp describe_error({:exit, reason}), do: "exited: #{reason}"
+
+  defp describe_error({:shape_mismatch, preview}),
+    do: "returned #{preview}, which doesn't have the shape the test expects"
+
+  defp describe_error({:unsupported_struct, name}),
+    do: "returned a #{name} struct, which can't be transferred"
+
+  defp describe_error(:timeout), do: "ran out of time"
+  defp describe_error(:crashed), do: "crashed the student VM"
+  defp describe_error(:output_limit), do: "printed too much output"
+  defp describe_error(reason), do: "failed: #{inspect(reason)}"
 
   @doc false
   def remote_stream(%Test{} = test, source) do

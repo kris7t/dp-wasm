@@ -390,37 +390,39 @@ for n <- [0, 1, 20] do
   expected = FibReference.fib(n) # a compile-only reference solution
 
   Sandbox.test "fib(#{n})" do
-    t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
+    t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
   end
 end
 
 # Options include max_score, timeout (student VM time), and grader_timeout (wall time).
 Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   t ->
-    assert {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
-    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
-    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
+    # call! fails the test unless the call succeeds.
+    s = Sandbox.call!(t, Solution.new_stack(), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 1), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 2), return: :handle)
     # Keep the second element of the result in the student VM.
-    assert {:ok, {2, _s}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
+    assert {2, _s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals is a lazy stream" do
   t ->
-    assert {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
+    naturals = Sandbox.call!(t, Solution.naturals(), return: {:stream, :value})
     assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
 
 - **A grader script is a module body:** its top level runs once, when the grader is compiled, without a submission. It can compute anything (test inputs, expected answers from compile-only modules), define helper functions, and must not call the student VM. Each `Sandbox.test` registers a test; its body runs for each submission, with the variables it uses from around it captured at registration. `Sandbox.test` also works in macros and functions that the top level calls, e.g. from a compile-only file: the body of a test in a function is compiled into the grader script when the function runs, as if the function were a macro, so it can't call the function's own module. Captured values and options must be plain data (no pids, references, ports or funs). Compile-only modules are not part of the compiled grader, so a public grader shipped to browsers contains the expected answers its tests need but not the reference solution; a run-time call into them is a compile error (calls through `apply/3` with a computed module can't be detected).
-- **`Sandbox.test`** binds the test handle in the arrow clause, and must be used at the top level of the script (in loops and other expressions there), not inside functions. It accepts duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
+- **`Sandbox.test`** binds the test handle in the arrow clause, and registers tests only while the script's top level runs (in loops and other expressions there, or in macros and functions called there). It accepts duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 - **`Sandbox.call(test, Solution.fun(args), opts)`** makes the call in the test's student VM (a macro; `Sandbox.call(test, mod, fun, args, opts)` takes a computed function) and returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
   - `return:` specifies the result shape and defaults to `:value`.
   - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
 - **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
+- **`Sandbox.call!` and `Sandbox.fetch!`** take the same arguments, and return the value of a successful result. Otherwise they raise `ExUnit.AssertionError`, so the test fails like a failed assertion, with feedback that describes the call and what it did instead (e.g. `Solution.fib(-1) raised ArgumentError: negative`). Asserting on their value keeps a failed call and a wrong answer apart: `assert ^expected = Sandbox.call!(t, Solution.fib(n))`.
 - **`{:stream, element_shape}`** works anywhere in a return or fetch shape. The grader gets a standard lazy enumerable it can use with `Enum` and `Stream` inside the test. Each traversal starts a fresh reduction of the original enumerable in the student VM, applies the element shape there, and transfers one item per IPC request as needed. Halting the grader's traversal closes the corresponding student traversal. Enumeration errors raise `Sandbox.StreamError` with the call error as its `reason`.
 - **Scoring is explicit:** a test only scores what its body awards. A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …) gets the full score if it completes. Otherwise it returns `:pass` (full score), `{:score, n}` or `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`; a failed assertion, or a student stream that fails (`Sandbox.StreamError`), scores zero with its message as feedback.
-- **Everything else is a grader error:** any other exception, throw or exit, and any other return value (`true` and `false` included, e.g. a comparison, or a student call's result returned by mistake). The test scores zero with status `grader_error`, and its detail has the exception and where in the grader it happened (frames of the script and its included files). So a grader checks what the student VM returns with assertions, which bind as well (`assert {:ok, pid} = Sandbox.call(t, Solution.counter())`): a bare match would raise `MatchError` when a submission returns something else, which then reads as a mistake in the grader. A grader error is never the submission's fault alone, so `dp-grade` flags it for review, as it does a `grader_timeout` and a test that couldn't run (`error`). Feedback must be a string: a result with other feedback is a grader error too.
-- **Doesn't compile:** a body that ends with a bare `Sandbox.call` or `Sandbox.fetch` doesn't compile, since it would award the score whatever the student VM returned.
+- **Everything else is a grader error:** any other exception, throw or exit, and any other return value (`true` and `false` included, e.g. a comparison, or a student call's result returned by mistake). The test scores zero with status `grader_error`, and its detail has the exception and where in the grader it happened (frames of the script and its included files). So a grader checks what the student VM returns with assertions: `Sandbox.call!` fails the test unless the call succeeds, and `assert` checks its value and can bind as well (`assert {2, s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})`); a bare match would raise `MatchError` when a submission returns something else, which then reads as a mistake in the grader. A grader error is never the submission's fault alone, so `dp-grade` flags it for review, as it does a `grader_timeout` and a test that couldn't run (`error`). Feedback must be a string: a result with other feedback is a grader error too.
+- **Doesn't compile:** a body that ends with a bare `Sandbox.call`, `Sandbox.fetch`, `Sandbox.call!` or `Sandbox.fetch!` doesn't compile, since it would award the score whatever the student VM returned.
 - **Checking the contract:** only through calls. Award marks for behaviour the grader observes, never for what the student VM claims about the submission. A missing function fails each call that needs it with a `{:raise, "UndefinedFunctionError", message}` reason.
 
 ### Prolog (`library(grader)`, planned)

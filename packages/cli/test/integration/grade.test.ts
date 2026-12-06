@@ -428,6 +428,61 @@ void describe(
       );
     });
 
+    void it("fails a test with feedback when a call! does not succeed", async () => {
+      const grader = {
+        name: "bang",
+        fileName: "bang.exs",
+        include: [],
+        compileOnly: [],
+        source: `
+        import ExUnit.Assertions
+        require Sandbox
+
+        Sandbox.test "returns the value" do
+          t ->
+            h = Sandbox.call!(t, Solution.pair(), return: {:value, :handle})
+            assert {1, handle} = h
+            assert Sandbox.fetch!(t, handle) == 2
+        end
+
+        Sandbox.test "raises" do
+          t -> assert :ok = Sandbox.call!(t, Solution.fail("bad input"))
+        end
+
+        Sandbox.test "throws" do
+          t -> assert :ok = Sandbox.call!(t, Solution.toss())
+        end
+        `,
+      };
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.ok(compiled);
+      const spec = jobSpec(
+        assignment,
+        "bang",
+        `defmodule Solution do
+          def pair, do: {1, 2}
+          def fail(arg), do: raise(ArgumentError, "no " <> arg)
+          def toss, do: throw(:up)
+        end
+        `,
+      );
+      const result = await runJob(pool, { ...spec, graders: [compiled] });
+      assert.equal(result.status, "graded");
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.feedback]),
+        [
+          ["returns the value", "passed", undefined],
+          ["raises", "failed", 'Solution.fail("bad input") raised ArgumentError: no bad input'],
+          ["throws", "failed", "Solution.toss() threw :up"],
+        ],
+      );
+    });
+
     void it("defines tests in a compile-only function, as if it were a macro", async () => {
       // The body compiles into the script with the function's alias, local
       // import and module attribute; the module itself stays compile-only.
@@ -747,25 +802,28 @@ void describe(
     });
 
     void it("rejects tests that end with a bare student call", async () => {
-      const grader = {
-        name: "bare",
-        fileName: "bare.exs",
-        include: [],
-        source: `
-        require Sandbox
+      for (const call of ["Sandbox.call", "Sandbox.call!"]) {
+        const grader = {
+          name: "bare",
+          fileName: "bare.exs",
+          include: [],
+          source: `
+          require Sandbox
 
-        Sandbox.test "bare" do
-          t -> Sandbox.call(t, Solution.fib(10))
-        end
-        `,
-      };
-      await assert.rejects(
-        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
-        {
-          message:
-            /a test ending with Sandbox.call\(t, Solution.fib\(10\)\) would award its score whatever the student VM returns/,
-        },
-      );
+          Sandbox.test "bare" do
+            t -> ${call}(t, Solution.fib(10))
+          end
+          `,
+        };
+        await assert.rejects(
+          compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+          {
+            message: new RegExp(
+              `a test ending with ${call.replace(".", "\\.")}\\(t, Solution.fib\\(10\\)\\) would award its score whatever the student VM returns`,
+            ),
+          },
+        );
+      }
     });
 
     void it("refuses to pass funs to the student VM", async () => {

@@ -11,5 +11,5 @@ Sandbox.test "fib(10)" do
 end
 
 Sandbox.test "greet returns :ok" do
-  t -> assert {:ok, :ok} = Sandbox.call(t, Solution.greet("Ada"))
+  t -> assert :ok = Sandbox.call!(t, Solution.greet("Ada"))
 end

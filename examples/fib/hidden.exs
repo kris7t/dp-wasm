@@ -23,13 +23,13 @@ Sandbox.test "fib(-1) raises ArgumentError" do
 end
 
 Sandbox.test "square_all" do
-  t -> assert {:ok, [1, 4, 9]} = Sandbox.call(t, Solution.square_all([1, 2, 3]))
+  t -> assert [1, 4, 9] = Sandbox.call!(t, Solution.square_all([1, 2, 3]))
 end
 
 # Interactive: all calls of one test reach the same VM.
 Sandbox.test "counter keeps state across calls", max_score: 2 do
   t ->
-    assert {:ok, pid} = Sandbox.call(t, Solution.counter())
+    pid = Sandbox.call!(t, Solution.counter())
     results = for _ <- 1..3, do: Sandbox.call(t, Solution.increment(pid))
 
     case Enum.map(results, &elem(&1, 1)) do
@@ -42,15 +42,16 @@ end
 # Kept state: the stacks never leave the student VM; only popped values do.
 Sandbox.test "stack", max_score: 2 do
   t ->
-    assert {:ok, s} = Sandbox.call(t, Solution.new_stack(), return: :handle)
-    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
-    assert {:ok, s} = Sandbox.call(t, Solution.push(s, 2), return: :handle)
-    assert {:ok, {2, s}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
-    assert {:ok, {1, _}} = Sandbox.call(t, Solution.pop(s), return: {:value, :handle})
+    # call! fails the test unless the call succeeds.
+    s = Sandbox.call!(t, Solution.new_stack(), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 1), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 2), return: :handle)
+    assert {2, s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
+    assert {1, _} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals" do
   t ->
-    assert {:ok, naturals} = Sandbox.call(t, Solution.naturals(), return: {:stream, :value})
+    naturals = Sandbox.call!(t, Solution.naturals(), return: {:stream, :value})
     assert Enum.take(naturals, 3) == [0, 1, 2]
 end

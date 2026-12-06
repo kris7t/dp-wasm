@@ -35,7 +35,7 @@ are still graded), or a test whose outcome the submission didn't decide: the
 grader failed (`grader_error`, e.g. an exception other than a failed
 assertion, with where in the grader it happened), ran out of its own time
 (`grader_timeout`), or the test couldn't run (`error`). Graders should check what the student VM returns with
-assertions (`assert {:ok, x} = Sandbox.call(…)`), not bare matches. With `--glob`, the arguments are glob patterns (quote
+assertions (`assert 55 = Sandbox.call!(…)`), not bare matches. With `--glob`, the arguments are glob patterns (quote
 them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
 there is no limit on the length of the command line. Options: `-j <n>` grades `n`
 submissions in parallel (default 1; each gets sandbox processes of its own, which may use `--job-cpus` CPUs together, default 2, when confined in cgroups; keep `-j` × `--job-cpus` below the CPUs available so that submissions don't slow down each other's code), `-g <name>` selects the graders to run
