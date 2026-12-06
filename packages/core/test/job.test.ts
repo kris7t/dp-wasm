@@ -1484,6 +1484,26 @@ void describe("verdicts", () => {
     });
   });
 
+  void it("refuses a minimum score finer than a micropoint, or out of range", async () => {
+    const { provider } = setup({ g: [ending("a", 1, fail)] });
+    for (const [minScore, message] of [
+      [points(1e-10), "1e-10 (above 0 and at most 1000000, with at most 6 decimal places)"],
+      [points(0), "0 (above 0 and at most 1000000, with at most 6 decimal places)"],
+      [points(NaN), "NaN (above 0 and at most 1000000, with at most 6 decimal places)"],
+      [percent(1e-7), "1e-7% (above 0% and at most 100%, with at most 6 decimal places)"],
+      [percent(101), "101% (above 0% and at most 100%, with at most 6 decimal places)"],
+    ] as const) {
+      const job = withMinScore("S", ["g"], minScore);
+      await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+        message: `grader g does not compile: invalid minimum score: ${message}`,
+      });
+      // Compiled in the job, it is the job's grader error, with no verdict.
+      const result = await runJob(provider, job);
+      assert.equal(result.status, "grader_error");
+      assert.equal(result.verdict.kind, "error");
+    }
+  });
+
   void it("refuses a minimum score the grader's tests can't reach, or that means nothing", async () => {
     const { provider } = setup({ g: [ending("a", 2, pass), ending("zero", 0, pass)] });
     const above = withMinScore("S", ["g"], points(3));
