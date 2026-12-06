@@ -3,7 +3,7 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "dist",
-    "lib": ["es2024"],
+    "lib": ["es2024", "esnext.disposable"],
     "types": ["node"]
   },
   "include": ["src"],

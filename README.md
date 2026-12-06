@@ -59,6 +59,12 @@ compilation and each test have a combined output limit of 64 KiB by default. If 
 the output collected up to that point. Each result records the `isolation`
 it was graded with.
 
+With `-o`, only the user running dp-grade can read the results file (mode
+0600). It replaces an existing file or symbolic link at that path once
+grading ends, instead of writing to where the link points. A destination that
+exists but isn't a regular file is refused. To write anywhere else, such as
+to a pipe, omit `-o` and redirect stdout; its permissions are then up to you.
+
 The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for
 the job. Job-level `studentVmMs` sums student VM request time across tests,
 and `gradingWallMs` covers the grading phase after compilation. The manifest's

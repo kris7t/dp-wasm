@@ -4,7 +4,7 @@
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
  */
-import { open, stat, writeFile } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -21,6 +21,7 @@ import {
 import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/protocol";
 
 import { gradeBatch } from "./batch.ts";
+import { ReportFile } from "./report-file.ts";
 import { details, needsReview, summary } from "./report.ts";
 import { submissionFiles } from "./submissions.ts";
 
@@ -30,7 +31,8 @@ Submissions are files, or the files with the submission's extension in
 directories; each is identified in the results by its path as given.
 
 Options:
-  -o, --out <file>        Write results as JSON to <file> (default: stdout)
+  -o, --out <file>        Write results as JSON to <file>, readable only by
+                          the user running dp-grade (default: stdout)
   -j, --concurrency <n>   Submissions graded in parallel (default: 1). Each
                           uses up to --job-cpus CPUs: keep their product
                           below the CPUs available, or jobs slow down each
@@ -139,6 +141,9 @@ async function main(): Promise<number> {
     );
     return 2;
   }
+
+  // Before grading, so that an unwritable destination fails at once.
+  await using report = values.out === undefined ? undefined : await ReportFile.create(values.out);
 
   const selected = values.grader?.flatMap((g) => g.split(",")).map((g) => g.trim());
   const assignment = await loadAssignment(
@@ -250,8 +255,8 @@ async function main(): Promise<number> {
   }
 
   const json = `${JSON.stringify(results, null, 2)}\n`;
-  if (values.out === undefined) process.stdout.write(json);
-  else await writeFile(values.out, json);
+  if (report === undefined) process.stdout.write(json);
+  else await report.commit(json);
   if (stopped()) {
     const left = files.length - results.length;
     process.stderr.write(
