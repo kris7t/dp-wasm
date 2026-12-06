@@ -17,11 +17,14 @@ import {
 
 import {
   abortable,
+  type CompiledGrader,
   compileGraders,
+  type GraderSource,
   HostLostError,
   type JobSpec,
   LocalVmProvider,
   messagePortChannel,
+  type Plan,
   RemoteVmProvider,
   RpcPeer,
   runJob,
@@ -42,7 +45,7 @@ function spec(
   graders: string[],
   limits: Partial<Limits> = {},
   isolation: Partial<Isolation> = {},
-): JobSpec {
+): JobSpec<GraderSource> {
   return {
     submission: "student.exs",
     source,
@@ -52,6 +55,7 @@ function spec(
     limits: { ...DEFAULT_LIMITS, testTimeoutMs: 200, jobTimeoutMs: 5_000, ...limits },
     isolation: { ...DEFAULT_ISOLATION, ...isolation },
     graders: graders.map((name) => ({
+      kind: "source" as const,
       name,
       fileName: `${name}.exs`,
       source: name,
@@ -1384,7 +1388,7 @@ void describe("verdicts", () => {
       const job = spec("S", ["g"]);
       const graders = await compileGraders(remote, "fake", job.graders, job.limits);
       assert.deepEqual(
-        graders[0]?.build?.tests.map((t) => t.required),
+        graders[0]?.plan.tests.map((t) => t.required),
         [true, 1],
       );
       const result = await runJob(remote, { ...job, graders });
@@ -1411,7 +1415,11 @@ void describe("verdicts", () => {
   });
 
   /** The job for graders `names`, `g` with a minimum score. */
-  function withMinScore(source: string, names: string[], minScore: MinScore): JobSpec {
+  function withMinScore(
+    source: string,
+    names: string[],
+    minScore: MinScore,
+  ): JobSpec<GraderSource> {
     const job = spec(source, names);
     return {
       ...job,
@@ -1533,23 +1541,20 @@ void describe("verdicts", () => {
     }
   });
 
-  void it("checks the minimum score of a grader compiled ahead, before any verdict", async () => {
+  void it("keeps a compiled grader's minimum score in the plan it was checked with", async () => {
     const { provider } = setup({ g: [ending("a", 1, fail)] });
-    const job = spec("S", ["g"]);
+    const job = withMinScore("S", ["g"], points(1));
     const [compiled] = await compileGraders(provider, "fake", job.graders, job.limits);
     assert.ok(compiled);
-    for (const source of ["S", "SYNTAX ERROR"]) {
-      for (const [minScore, problem] of [
-        [points(1e-10), "invalid minimum score: 1e-10"],
-        [points(2), "the minimum score, 2, is above the grader's maximum, 1"],
-      ] as const) {
-        const graders = [{ ...compiled, minScore }];
-        const result = await runJob(provider, { ...job, source, graders });
-        assert.equal(result.status, "grader_error");
-        assert.ok((result.error ?? "").startsWith(`g: ${problem}`), result.error ?? "no error");
-        assert.equal(result.verdict.kind, "error");
-      }
-    }
+    assert.deepEqual(compiled.plan.minScore, points(1));
+    // Neither can be made unchecked: only checkPlan makes a plan, and a
+    // compiled grader has no minimum score of its own to replace.
+    // @ts-expect-error A plan must be checked.
+    const forged: Plan = { tests: [], minScore: points(1e-10) };
+    // @ts-expect-error The minimum score is the plan's.
+    const repaired: CompiledGrader = { ...compiled, minScore: points(1e-10) };
+    assert.ok(forged);
+    assert.ok(repaired);
   });
 
   void it("refuses a minimum score the grader's tests can't reach, or that means nothing", async () => {

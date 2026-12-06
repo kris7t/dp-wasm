@@ -6,49 +6,74 @@ import * as z from "zod";
 
 import type { Artifact } from "../vm.ts";
 
+declare const checked: unique symbol;
+
 /**
- * Why a compiled grader is unusable, or `null`: its artifact must be within
- * the limit, whatever the runtime let through, and its plan usable (see
- * {@link planProblem}).
+ * A grader's tests and the minimum score they must reach together, checked
+ * together by {@link checkPlan}, the only way to make one: so a verdict
+ * never compares scores against criteria the tests weren't checked with.
  */
-export function buildProblem(
+export interface Plan {
+  readonly tests: readonly PlannedTest[];
+  readonly minScore?: MinScore | undefined;
+  readonly [checked]: true;
+}
+
+/** A plan, or why it is unusable. */
+export type Checked = { ok: true; plan: Plan } | { ok: false; problem: string };
+
+/**
+ * A compiled grader's plan, if its artifact is within the limit, whatever
+ * the runtime let through, and its plan usable (see {@link checkPlan}).
+ */
+export function checkBuild(
   build: { artifact: Artifact; tests: readonly unknown[] },
   minScore: MinScore | undefined,
   artifactBytes: number,
-): string | null {
+): Checked {
   if (build.artifact.byteLength > artifactBytes) {
-    return `the compiled grader is ${String(build.artifact.byteLength)} bytes, above the limit of ${String(artifactBytes)}`;
+    const problem = `the compiled grader is ${String(build.artifact.byteLength)} bytes, above the limit of ${String(artifactBytes)}`;
+    return { ok: false, problem };
   }
-  return planProblem(build.tests, minScore);
+  return checkPlan(build.tests, minScore);
 }
 
 /**
- * Why a plan is unusable, or `null`: each test must be one its grader could
- * begin (e.g. a maximum score from 0 to 1,000,000), since the plan's maximum
- * scores make up the job's, also for tests that don't run; and the grader's
- * minimum score must be as exact as scores, one its tests can reach, and
- * mean something.
+ * A grader's plan, if usable: each test must be one its grader could begin
+ * (e.g. a maximum score from 0 to 1,000,000), since the plan's maximum
+ * scores make up the job's, also for tests that don't run; and the
+ * grader's minimum score must be as exact as scores, one its tests can
+ * reach, and mean something.
  */
-function planProblem(tests: readonly unknown[], minScore?: MinScore): string | null {
+export function checkPlan(tests: readonly unknown[], minScore: MinScore | undefined): Checked {
   const invalid = minScore === undefined ? null : minScoreProblem(minScore);
-  if (invalid !== null) return invalid;
+  if (invalid !== null) return { ok: false, problem: invalid };
+  const planned: PlannedTest[] = [];
   let maxScore = 0n;
   for (const [index, test] of tests.entries()) {
     const parsed = PlannedTest.safeParse(test);
     if (!parsed.success) {
       const name = (test as { name?: unknown }).name;
       const which = typeof name === "string" ? `"${name}"` : `number ${String(index + 1)}`;
-      return `test ${which} is invalid: ${z.prettifyError(parsed.error)}`;
+      return { ok: false, problem: `test ${which} is invalid: ${z.prettifyError(parsed.error)}` };
     }
+    planned.push(parsed.data);
     maxScore += micropoints(parsed.data.maxScore);
   }
   if (minScore?.kind === "points" && micropoints(minScore.points) > maxScore) {
-    return `the minimum score, ${String(minScore.points)}, is above the grader's maximum, ${String(pointsOf(maxScore))}`;
+    const problem = `the minimum score, ${String(minScore.points)}, is above the grader's maximum, ${String(pointsOf(maxScore))}`;
+    return { ok: false, problem };
   }
   if (minScore?.kind === "percent" && maxScore === 0n) {
-    return `a minimum score of ${String(minScore.percent)}% means nothing: the grader's tests score no points`;
+    const problem = `a minimum score of ${String(minScore.percent)}% means nothing: the grader's tests score no points`;
+    return { ok: false, problem };
   }
-  return null;
+  const plan: Omit<Plan, typeof checked> = {
+    tests: planned,
+    ...(minScore === undefined ? {} : { minScore }),
+  };
+  // The only place a plan is made.
+  return { ok: true, plan: plan as Plan };
 }
 
 /**

@@ -16,8 +16,8 @@ import {
   type VmOutputChunk,
 } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
-import { buildProblem } from "./plan.ts";
-import type { GraderSource, JobSpec } from "./spec.ts";
+import { checkBuild, type Plan } from "./plan.ts";
+import type { Grader, GraderSource, JobSpec } from "./spec.ts";
 import { type GraderEnd, recordUnrunTests, TestSession } from "./test-session.ts";
 import { vmOptions } from "./vm-options.ts";
 import { VmPool } from "./vm-pool.ts";
@@ -26,7 +26,11 @@ import { describeFailure, stopVm } from "./vm-results.ts";
 /** `error`: the grader doesn't compile. */
 export type GradeOutcome = { kind: "ok" } | { kind: "error" | "infrastructure"; error: string };
 
-type Build = NonNullable<GraderSource["build"]>;
+/** A compiled grader, ahead or by the job. */
+interface Build {
+  artifact: Uint8Array;
+  plan: Plan;
+}
 
 /** Why a planned test wasn't run; the job's error tells why grading stopped. */
 export const GRADING_STOPPED = "Grading stopped before this test.";
@@ -39,17 +43,18 @@ export const GRADING_STOPPED = "Grading stopped before this test.";
 export async function grade(
   leases: Leases,
   spec: JobSpec,
-  grader: GraderSource,
+  grader: Grader,
   compiled: { artifact: Artifact },
   students: VmPool,
   jobDeadline: Deadline,
   tests: TestResult[],
   log: string[],
-  plans: Map<string, readonly PlannedTest[]>,
+  plans: Map<string, Plan>,
 ): Promise<GradeOutcome> {
-  const build = grader.build ?? (await buildGrader(leases, spec, grader, jobDeadline));
+  const build =
+    grader.kind === "compiled" ? grader : await buildGrader(leases, spec, grader, jobDeadline);
   if (!("artifact" in build)) return build;
-  plans.set(grader.name, build.tests);
+  plans.set(grader.name, build.plan);
   const vms = new GraderVms(
     new VmPool({
       leases,
@@ -61,7 +66,7 @@ export async function grade(
     log,
   );
   try {
-    for (const [index, planned] of build.tests.entries()) {
+    for (const [index, planned] of build.plan.tests.entries()) {
       const session = new TestSession({
         students,
         spec,
@@ -78,7 +83,7 @@ export async function grade(
     return { kind: "ok" };
   } finally {
     // The run may stop early, e.g. when a host process is lost.
-    recordUnrunTests(tests, grader.name, build.tests, GRADING_STOPPED);
+    recordUnrunTests(tests, grader.name, build.plan.tests, GRADING_STOPPED);
     await vms.close();
   }
 }
@@ -277,10 +282,11 @@ async function buildGrader(
         error: `compiling the grader failed: ${truncate(build.value.error, MAX_TEXT)}`,
       };
     }
-    const problem = buildProblem(build.value, grader.minScore, spec.limits.graderArtifactBytes);
-    if (problem !== null)
-      return { kind: "error", error: `compiling the grader failed: ${problem}` };
-    return { artifact: build.value.artifact, tests: build.value.tests };
+    const checked = checkBuild(build.value, grader.minScore, spec.limits.graderArtifactBytes);
+    if (!checked.ok) {
+      return { kind: "error", error: `compiling the grader failed: ${checked.problem}` };
+    }
+    return { artifact: build.value.artifact, plan: checked.plan };
   } finally {
     await stopVm(vm);
   }

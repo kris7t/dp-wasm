@@ -150,6 +150,7 @@ void describe(
         limits: { ...spec.limits, outputBytes: 32 },
         graders: [
           {
+            kind: "source" as const,
             name: "streams",
             fileName: "streams.exs",
             include: [],
@@ -195,6 +196,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "missing",
             fileName: "missing.exs",
             include: [],
@@ -231,6 +233,7 @@ void describe(
         `,
       );
       const grader = {
+        kind: "source" as const,
         name: "large",
         fileName: "large.exs",
         include: [],
@@ -263,6 +266,7 @@ void describe(
     void it("bounds compiled graders by their own limit, not the payload size", async () => {
       // An expected answer embedded in the compiled grader, larger than a payload.
       const grader = {
+        kind: "source" as const,
         name: "embedded",
         fileName: "embedded.exs",
         include: [],
@@ -372,6 +376,7 @@ void describe(
         source: "defmodule Ref do\n  def double(n), do: 2 * n\nend\n",
       };
       const grader = {
+        kind: "source" as const,
         name: "planned",
         fileName: "planned.exs",
         include: [],
@@ -440,6 +445,7 @@ void describe(
         `,
       };
       const grader = {
+        kind: "source" as const,
         name: "macro",
         fileName: "macro.exs",
         include: [macros],
@@ -483,6 +489,7 @@ void describe(
 
     void it("fails a test with feedback when a call! does not succeed", async () => {
       const grader = {
+        kind: "source" as const,
         name: "bang",
         fileName: "bang.exs",
         include: [],
@@ -568,6 +575,7 @@ void describe(
         source: "defmodule Ref do\n  def double(n), do: 2 * n\nend\n",
       };
       const grader = {
+        kind: "source" as const,
         name: "function",
         fileName: "function.exs",
         include: [],
@@ -625,6 +633,7 @@ void describe(
         "def expected(_t, _f), do: :pass\n        LocalTests.test_all()",
       ]) {
         const grader = {
+          kind: "source" as const,
           name: "local",
           fileName: "local.exs",
           include: [],
@@ -658,6 +667,7 @@ void describe(
         `,
       };
       const grader = {
+        kind: "source" as const,
         name: "late",
         fileName: "late.exs",
         include: [late],
@@ -687,6 +697,7 @@ void describe(
 
     void it("keeps compile-only modules out of compiled graders", async () => {
       const grader = {
+        kind: "source" as const,
         name: "leaky",
         fileName: "leaky.exs",
         include: [],
@@ -709,6 +720,7 @@ void describe(
 
     void it("only accepts remote calls in Sandbox.call/2", async () => {
       const grader = {
+        kind: "source" as const,
         name: "local",
         fileName: "local.exs",
         include: [],
@@ -739,6 +751,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "results",
             fileName: "results.exs",
             include: [],
@@ -824,6 +837,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "reset",
             fileName: "reset.exs",
             include: [],
@@ -894,6 +908,7 @@ void describe(
       end
       `;
       const grader = (expected: string) => ({
+        kind: "source" as const,
         name: "isolation",
         fileName: "isolation.exs",
         include: [],
@@ -962,6 +977,7 @@ void describe(
         limits: { ...spec.limits, testTimeoutMs: 20_000 },
         graders: [
           {
+            kind: "source" as const,
             name: "heaps",
             fileName: "heaps.exs",
             include: [],
@@ -995,7 +1011,13 @@ void describe(
           _ -> {:score, 3, "most of it"}
         end
         `;
-      const grader = { name: "gates", fileName: "gates.exs", include: [], source };
+      const grader = {
+        kind: "source" as const,
+        name: "gates",
+        fileName: "gates.exs",
+        include: [],
+        source,
+      };
       const result = await runJob(pool, { ...spec, graders: [grader] });
       assert.equal(result.status, "graded", result.error ?? "");
       assert.deepEqual(
@@ -1018,7 +1040,7 @@ void describe(
         assignment.manifest.limits,
       );
       assert.deepEqual(
-        compiled?.build?.tests.map((t) => t.required),
+        compiled?.plan.tests.map((t) => t.required),
         [true, undefined, 2],
       );
     });
@@ -1026,6 +1048,7 @@ void describe(
     void it("rejects a required score above a test's max_score, or finer than a micropoint", async () => {
       for (const required of ["2", "1.0e-10"]) {
         const grader = {
+          kind: "source" as const,
           name: "required",
           fileName: "required.exs",
           include: [],
@@ -1052,6 +1075,7 @@ void describe(
     void it("rejects a test's max_score outside the protocol's range, or finer than a micropoint", async () => {
       for (const maxScore of ["-1", "0.1234567"]) {
         const grader = {
+          kind: "source" as const,
           name: "weights",
           fileName: "weights.exs",
           include: [],
@@ -1107,6 +1131,7 @@ void describe(
         ["require Helpers", "", "Helpers.aliased(t)", "S2.call!(t, Solution.fib(10))"],
       ] as const) {
         const grader = {
+          kind: "source" as const,
           name: "bare",
           fileName: "bare.exs",
           include: [helpers],
@@ -1139,6 +1164,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "once",
             fileName: "once.exs",
             include: [
@@ -1183,6 +1209,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "assertions",
             fileName: "assertions.exs",
             include: [
@@ -1268,6 +1295,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "funs",
             fileName: "funs.exs",
             include: [],
@@ -1320,6 +1348,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "structs",
             fileName: "structs.exs",
             include: [{ fileName: "point.ex", source: "defmodule Point, do: defstruct [:x, :y]" }],
@@ -1410,6 +1439,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "forged",
             fileName: "forged.exs",
             include: [],
@@ -1474,6 +1504,7 @@ void describe(
         ...spec,
         graders: [
           {
+            kind: "source" as const,
             name: "lazy",
             fileName: "lazy.exs",
             include: [],

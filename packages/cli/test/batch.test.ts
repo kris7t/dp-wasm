@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 
-import type { GraderSource } from "@dp-wasm/core";
+import { checkPlan, type CompiledGrader } from "@dp-wasm/core";
 import type { JobResult, TestResult } from "@dp-wasm/protocol";
 
 import { gradeBatch } from "../src/batch.ts";
@@ -23,14 +23,10 @@ function graded(submission: string, tests: TestResult[] = []): JobResult {
 }
 
 /** A compiled grader with a required test. */
-const GRADERS: GraderSource[] = [
-  {
-    name: "hidden",
-    fileName: "hidden.exs",
-    source: "",
-    include: [],
-    build: { artifact: new Uint8Array(), tests: [{ name: "t", maxScore: 3, required: true }] },
-  },
+const checked = checkPlan([{ name: "t", maxScore: 3, required: true }], undefined);
+assert.ok(checked.ok);
+const GRADERS: CompiledGrader[] = [
+  { kind: "compiled", name: "hidden", artifact: new Uint8Array(), plan: checked.plan },
 ];
 
 function test(name: string, fields: Partial<TestResult>): TestResult {

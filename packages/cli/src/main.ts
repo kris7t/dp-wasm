@@ -226,7 +226,7 @@ async function main(): Promise<number> {
     return stopCode();
   }
 
-  const plannedTests = graders.reduce((sum, g) => sum + (g.build?.tests.length ?? 0), 0);
+  const plannedTests = graders.reduce((sum, g) => sum + g.plan.tests.length, 0);
   // Summary lines align on the longest path.
   const width = Math.max(...files.map((file) => forTerminal(file).length));
   let results: JobResult[];

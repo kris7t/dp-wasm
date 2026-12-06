@@ -37,6 +37,7 @@ export async function loadAssignment(
   const specs = selectGraders(manifest, options.graders);
   const graders = await Promise.all(
     specs.map(async (grader) => ({
+      kind: "source" as const,
       name: grader.name,
       ...(await readSourceFile(root, grader.file, grader.name)),
       include: await Promise.all(
@@ -97,7 +98,11 @@ function selectGraders(
 }
 
 /** The job grading `source` (a submission) for `assignment`. */
-export function jobSpec(assignment: Assignment, submission: string, source: string): JobSpec {
+export function jobSpec(
+  assignment: Assignment,
+  submission: string,
+  source: string,
+): JobSpec<GraderSource> {
   const { manifest } = assignment;
   return {
     submission,

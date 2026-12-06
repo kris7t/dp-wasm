@@ -2,7 +2,9 @@ export { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT, maxMessageBytes } from "./bounds.ts
 export { abortable, Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
 export { compileGraders } from "./job/compile-graders.ts";
 export { runJob } from "./job/run.ts";
-export type { GraderSource, JobSpec } from "./job/spec.ts";
+export { checkPlan } from "./job/plan.ts";
+export type { Checked, Plan } from "./job/plan.ts";
+export type { CompiledGrader, Grader, GraderSource, JobSpec } from "./job/spec.ts";
 export { plansOf, summarize } from "./job/verdict.ts";
 export type { GraderPlans, JobOutcome } from "./job/verdict.ts";
 export { vmOptions } from "./job/vm-options.ts";

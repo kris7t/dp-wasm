@@ -15,11 +15,11 @@ import {
   type Verdict,
 } from "@dp-wasm/protocol";
 
-import type { PlannedTest } from "../vm.ts";
-import type { GraderSource } from "./spec.ts";
+import type { Plan } from "./plan.ts";
+import type { Grader } from "./spec.ts";
 
 /** Each grader's plan, by name; a grader without one wasn't compiled. */
-export type GraderPlans = ReadonlyMap<string, readonly PlannedTest[]>;
+export type GraderPlans = ReadonlyMap<string, Plan>;
 
 /** What a job's verdicts are computed from. */
 export interface JobOutcome {
@@ -32,18 +32,22 @@ export interface JobOutcome {
 }
 
 /** The plans of the graders compiled ahead of a job. */
-export function plansOf(graders: readonly GraderSource[]): Map<string, readonly PlannedTest[]> {
+export function plansOf(graders: readonly Grader[]): Map<string, Plan> {
   return new Map(
-    graders.flatMap(({ name, build }) => (build === undefined ? [] : [[name, build.tests]])),
+    graders.flatMap((grader) => (grader.kind === "compiled" ? [[grader.name, grader.plan]] : [])),
   );
 }
 
-/** Each grader's score and verdict, and the job's verdict from them. */
+/**
+ * Each grader's score and verdict, in the order of `graders`, and the job's
+ * verdict from them. The criteria come from the graders' plans, checked
+ * with their tests.
+ */
 export function summarize(
-  graders: readonly GraderSource[],
+  graders: readonly Pick<Grader, "name">[],
   job: JobOutcome,
 ): { graders: GraderSummary[]; verdict: Verdict } {
-  const summaries = graders.map((grader) => summarizeGrader(grader, job));
+  const summaries = graders.map(({ name }) => summarizeGrader(name, job));
   const errors = summaries.flatMap(({ name, verdict }) =>
     verdict.kind === "error" ? verdict.reasons.map((reason) => `${name}: ${reason}`) : [],
   );
@@ -89,14 +93,14 @@ const NOT_PASSED: Readonly<Partial<Record<TestStatus, string>>> = {
  * is no verdict to give: an error isn't the submission's doing, and might
  * have hidden what it did.
  */
-function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
-  const results = job.tests.filter((test) => test.grader === grader.name);
-  const plan = job.plans.get(grader.name);
+function summarizeGrader(name: string, job: JobOutcome): GraderSummary {
+  const results = job.tests.filter((test) => test.grader === name);
+  const plan = job.plans.get(name);
   const score = sumMicropoints(results.map((test) => test.score));
   // Out of all of its planned points, also if not all of its tests ran.
-  const maxScore = sumMicropoints((plan ?? results).map((test) => test.maxScore));
+  const maxScore = sumMicropoints((plan?.tests ?? results).map((test) => test.maxScore));
   const summary = (verdict: Verdict): GraderSummary => ({
-    name: grader.name,
+    name,
     score: pointsOf(score),
     maxScore: pointsOf(maxScore),
     verdict,
@@ -111,12 +115,12 @@ function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
     return why === undefined ? [] : [`test "${test.name}" ${why}`];
   });
   // Recorded in the order of the plan, so the missing ones are the last.
-  const missing = submissionCompiled ? plan.length - results.length : 0;
+  const missing = submissionCompiled ? plan.tests.length - results.length : 0;
   if (missing > 0) errors.push(`${String(missing)} of its tests didn't run`);
   if (errors.length > 0) return summary({ kind: "error", reasons: errors });
 
-  const { minScore } = grader;
-  if (minScore === undefined && !plan.some((test) => test.required !== undefined)) {
+  const { minScore } = plan;
+  if (minScore === undefined && !plan.tests.some((test) => test.required !== undefined)) {
     return summary({ kind: "none" });
   }
   if (!submissionCompiled) {

@@ -4,7 +4,7 @@
  * result and the others are still graded, so that the report is complete;
  * only stopping the batch leaves submissions out.
  */
-import { type GraderSource, plansOf, summarize } from "@dp-wasm/core";
+import { type CompiledGrader, plansOf, summarize } from "@dp-wasm/core";
 import { type JobResult, sumScores } from "@dp-wasm/protocol";
 
 export interface Batch {
@@ -13,7 +13,7 @@ export interface Batch {
   /** Submissions graded at the same time. */
   concurrency: number;
   /** The selected graders, compiled, whose verdicts a submission that can't be read gets. */
-  graders: readonly GraderSource[];
+  graders: readonly CompiledGrader[];
   read: (file: string) => Promise<string>;
   /** Grades a submission; never throws (see `runJob`). */
   grade: (file: string, source: string) => Promise<JobResult>;
@@ -55,7 +55,7 @@ export async function gradeBatch(batch: Batch): Promise<JobResult[]> {
   return results.filter((result) => result !== undefined);
 }
 
-function unreadable(file: string, error: unknown, graders: readonly GraderSource[]): JobResult {
+function unreadable(file: string, error: unknown, graders: readonly CompiledGrader[]): JobResult {
   const reason = error instanceof Error ? error.message : String(error);
   const status = "input_error";
   const message = `The submission couldn't be read: ${reason}`;
