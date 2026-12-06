@@ -12,6 +12,7 @@ import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
 import { recordUnrunTests } from "./test-session.ts";
+import { summarize } from "./verdict.ts";
 import { vmOptions } from "./vm-options.ts";
 import { VmPool } from "./vm-pool.ts";
 
@@ -72,6 +73,7 @@ async function attempt(
         }
       }
     }
+    const { graders, verdict } = summarize(spec.graders, { status, error, tests });
     return {
       submission: spec.submission,
       status,
@@ -82,7 +84,11 @@ async function attempt(
       ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
       tests,
       score: tests.reduce((sum, t) => sum + t.score, 0),
-      maxScore: possiblePoints(spec, tests),
+      // From the graders' plans, so that a submission that doesn't compile,
+      // or a job that ends early, is still out of all of their points.
+      maxScore: graders.reduce((sum, g) => sum + g.maxScore, 0),
+      graders,
+      verdict,
       studentVmMs: tests.reduce((sum, t) => sum + (t.studentVmMs ?? 0), 0),
       gradingWallMs: gradingStarted === undefined ? 0 : Math.round(finished - gradingStarted),
       durationMs: Math.round(finished - started),
@@ -144,19 +150,4 @@ async function attempt(
     await students.close();
     jobDeadline.cancel();
   }
-}
-
-/**
- * The points a job's graders make possible: from their plans when they were
- * compiled ahead, so that a submission that doesn't compile, or a job that
- * ends early, is still out of all of them; otherwise from the tests recorded
- * (a grader compiled in the job records all of its tests once compiled).
- */
-function possiblePoints(spec: JobSpec, tests: TestResult[]): number {
-  let points = 0;
-  for (const grader of spec.graders) {
-    if (grader.build === undefined) return tests.reduce((sum, t) => sum + t.maxScore, 0);
-    points += grader.build.tests.reduce((sum, t) => sum + t.maxScore, 0);
-  }
-  return points;
 }

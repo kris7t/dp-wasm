@@ -12,6 +12,7 @@ import {
   type EndTestReply,
   type EndTestRequest,
   type GraderHost,
+  type TestOutcome,
   type TestResult,
   type TestStatus,
 } from "@dp-wasm/protocol";
@@ -100,8 +101,12 @@ interface OpenTest {
 
 /** How a test ended. */
 type Ending =
-  /** The grader ended it, with a score. */
-  | { kind: "grader"; score: number; feedback?: string | undefined }
+  /** The grader ended it, with its verdict. */
+  | {
+      kind: "grader";
+      outcome: Exclude<TestOutcome, { kind: "grader_error" }>;
+      feedback?: string | undefined;
+    }
   /** The grader ended it, reporting an error of its own. */
   | { kind: "grader_error"; error: string; feedback?: string | undefined }
   /** The host closed it: the grader left it open, e.g. because it timed out. */
@@ -276,7 +281,11 @@ export class TestSession implements GraderHost {
     if (this.#phase.kind !== "waiting") {
       return { ok: false, error: `this grader VM runs only test "${this.#planned.name}"` };
     }
-    if (request.name !== this.#planned.name || request.maxScore !== this.#planned.maxScore) {
+    if (
+      request.name !== this.#planned.name ||
+      request.maxScore !== this.#planned.maxScore ||
+      request.required !== this.#planned.required
+    ) {
       return { ok: false, error: `expected test "${this.#planned.name}"` };
     }
     const { limits } = this.#spec;
@@ -463,12 +472,12 @@ export class TestSession implements GraderHost {
       this.#expireGrader(test);
       return { ok: false, error: "grader timed out" };
     }
-    const { feedback } = request;
+    const { outcome, feedback } = request;
     await this.#record(
       test,
-      request.graderError === undefined
-        ? { kind: "grader", score: request.score, feedback }
-        : { kind: "grader_error", error: request.graderError, feedback },
+      outcome.kind === "grader_error"
+        ? { kind: "grader_error", error: outcome.error, feedback }
+        : { kind: "grader", outcome, feedback },
     );
     return { ok: true };
   }
@@ -522,18 +531,19 @@ export class TestSession implements GraderHost {
     // a grader that then fails on the missing result didn't make a mistake.
     const { student } = test;
     const failure = student.state === "failed" ? student.failure : endingFailure(ending);
-    const score =
+    const { status, score } =
       failure === undefined && ending.kind === "grader"
-        ? clampScore(ending.score, test.maxScore)
-        : 0;
-    const status: TestStatus = failure?.status ?? (score === test.maxScore ? "passed" : "failed");
+        ? verdictOf(ending.outcome, test.maxScore)
+        : { status: failure?.status ?? "error", score: 0 };
     const feedback = "feedback" in ending ? ending.feedback : undefined;
+    const { required } = this.#planned;
     this.#tests.push({
       grader: this.#grader,
       name: test.name,
       status,
       score,
       maxScore: test.maxScore,
+      ...(required === undefined ? {} : { required }),
       ...(feedback === undefined ? {} : { feedback: truncate(feedback, MAX_TEXT) }),
       ...(failure === undefined ? {} : { detail: failure.detail }),
       ...studentOutput(released?.output, this.#spec.limits.outputBytes),
@@ -601,6 +611,7 @@ function unrunTest(
     status: "error",
     score: 0,
     maxScore: planned.maxScore,
+    ...(planned.required === undefined ? {} : { required: planned.required }),
     detail,
     calls: 0,
     studentVmMs: 0,
@@ -653,6 +664,27 @@ function mergeHostFailures(first: HostFailure, second: HostFailure): HostFailure
     return { kind: "host_lost", losses: { ...second.losses, ...first.losses } };
   }
   return first.kind === "host_lost" || second.kind !== "host_lost" ? first : second;
+}
+
+/**
+ * The status and score of a test the grader ended, by its verdict: a score
+ * passes if it reaches the maximum, so on a zero-point test any score does.
+ */
+function verdictOf(
+  outcome: Exclude<TestOutcome, { kind: "grader_error" }>,
+  maxScore: number,
+): { status: "passed" | "failed"; score: number } {
+  switch (outcome.kind) {
+    case "pass":
+      return { status: "passed", score: maxScore };
+    case "fail":
+      return { status: "failed", score: 0 };
+    case "score": {
+      // Clamped to the maximum if it reaches it, rounding errors allowed.
+      const score = clampScore(outcome.score, maxScore);
+      return { status: score === maxScore ? "passed" : "failed", score };
+    }
+  }
 }
 
 /** The outcome an ending decides, unless the host decided one first. */

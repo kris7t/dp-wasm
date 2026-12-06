@@ -227,9 +227,6 @@ async function main(): Promise<number> {
   }
 
   const plannedTests = graders.reduce((sum, g) => sum + (g.build?.tests.length ?? 0), 0);
-  const maxScore = graders
-    .flatMap((g) => g.build?.tests ?? [])
-    .reduce((sum, t) => sum + t.maxScore, 0);
   // Summary lines align on the longest path.
   const width = Math.max(...files.map((file) => forTerminal(file).length));
   let results: JobResult[];
@@ -237,7 +234,7 @@ async function main(): Promise<number> {
     results = await gradeBatch({
       files,
       concurrency,
-      maxScore,
+      graders,
       read: (file) => readSubmission(file, assignment.manifest.submission.maxBytes),
       // Identified by its path as given: names alone may repeat across directories.
       grade: (file, source) =>

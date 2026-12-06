@@ -3,6 +3,8 @@ export { abortable, Deadline, ExecutionBudget, EXPIRED, truncate, within } from 
 export { compileGraders } from "./job/compile-graders.ts";
 export { runJob } from "./job/run.ts";
 export type { GraderSource, JobSpec } from "./job/spec.ts";
+export { summarize } from "./job/verdict.ts";
+export type { JobOutcome } from "./job/verdict.ts";
 export { vmOptions } from "./job/vm-options.ts";
 export { LocalVmProvider } from "./local-provider.ts";
 export type { LocalVmProviderOptions } from "./local-provider.ts";

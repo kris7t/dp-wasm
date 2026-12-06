@@ -18,13 +18,14 @@ export interface SummaryOptions {
 export function summary(result: JobResult, { width, plannedTests }: SummaryOptions): string {
   const score = `${String(result.score)}/${String(result.maxScore)}`;
   const seconds = (result.durationMs / 1000).toFixed(1);
+  const verdict = result.verdict.kind === "none" ? "" : `, verdict: ${result.verdict.kind}`;
   const retried = result.retried === undefined ? "" : ` (graded again: ${result.retried})`;
   return [
     forTerminal(result.submission).padEnd(width),
     result.status.padEnd(20),
     score.padStart(7),
     `${seconds.padStart(5)}s`,
-    forTerminal(`${notes(result, plannedTests)}${retried}`),
+    forTerminal(`${notes(result, plannedTests)}${verdict}${retried}`),
   ].join("  ");
 }
 
@@ -59,12 +60,18 @@ const MAX_LINES = 8;
  * Lines for each test that didn't fully pass, with its score and why: the
  * grader's feedback (e.g. a failed assertion's message) when it failed the
  * test, otherwise what the host saw (e.g. a timeout) or the grader's own
- * error, with where in the grader it happened.
+ * error, with where in the grader it happened. Then why the verdict is
+ * `failed` or `error`.
  */
 export function details(result: JobResult): string[] {
   const failing = result.tests.filter((t) => t.status !== "passed");
   const width = Math.max(0, ...failing.map((t) => label(t).length));
-  return failing.flatMap((test) => {
+  const { verdict } = result;
+  const reasons =
+    verdict.kind === "failed" || verdict.kind === "error"
+      ? verdict.reasons.map((reason) => `  verdict ${verdict.kind}: ${forTerminal(reason)}`)
+      : [];
+  const tests = failing.flatMap((test) => {
     const score = `${String(test.score)}/${String(test.maxScore)}`;
     const status = test.status === "failed" ? "" : `${test.status}: `;
     const why = test.status === "failed" ? test.feedback : (test.detail ?? test.feedback);
@@ -74,6 +81,7 @@ export function details(result: JobResult): string[] {
       ...rest.map((line) => `      ${forTerminal(line.trimStart())}`),
     ];
   });
+  return [...tests, ...reasons];
 }
 
 function label(test: TestResult): string {

@@ -103,10 +103,14 @@ defmodule Sandbox do
   body explicitly awards:
 
     * A body that ends with an assertion (`assert`, `refute`, `assert_raise`
-      and the like) gets the full score if it completes.
-    * Otherwise, the body returns `:pass` for the full score, `{:score, score}`
-      or `{:score, score, feedback}` for partial credit, and `:fail` or
-      `{:fail, feedback}` for none, with a string as the feedback. Any other
+      and the like) passes, with the full score, if it completes.
+    * Otherwise, the body returns `:pass` to pass with the full score,
+      `{:score, score}` or `{:score, score, feedback}` for partial credit,
+      and `:fail` or `{:fail, feedback}` to fail with none, with a string as
+      the feedback. A score passes the test if it reaches `:max_score`,
+      allowing for floating-point rounding. The verdict isn't inferred from
+      the score: a test with a `:max_score` of 0 passes or fails as well,
+      e.g. as a gate (see `:required`). Any other
       value, `true` and `false` included, is a grader error (see below): a test that returns, say, a
       student call's result or a comparison by mistake never awards credit.
     * A failed assertion scores zero, with its message as the feedback; so
@@ -125,7 +129,11 @@ defmodule Sandbox do
 
   ## Options
 
-    * `:max_score` - defaults to 1.
+    * `:max_score` - from 0 to 1000000; defaults to 1.
+    * `:required` - what the test must achieve for its grader to pass (the
+      grader's verdict in the report, besides its score): `true` to pass,
+      or a score above 0 and at most `:max_score`, which partial credit can
+      reach.
     * `:timeout` - cumulative time for student VM requests in the test, such as
       `"500ms"` or `"2s"`. It can only lower the assignment's budget.
     * `:grader_timeout` - overrides the wall-clock budget for this test, such as
@@ -199,40 +207,40 @@ defmodule Sandbox do
   @spec run_test(String.t(), keyword(), (Test.t() -> term())) :: :ok
   def run_test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
     test = begin_test(name, opts)
-    {score, feedback, error} = outcome(fun, test)
-    end_test(test, score, feedback, error)
+    {outcome, feedback} = outcome(fun, test)
+    end_test(test, outcome, feedback)
   end
 
-  # The score, the feedback and the grader's error, if any, of running a test.
+  # How running a test ended (see `end_test/3`), and the feedback, if any.
   defp outcome(fun, test) do
     case fun.(test) do
       :pass ->
-        {test.max_score, nil, nil}
+        {:pass, nil}
 
       :fail ->
-        {0, nil, nil}
+        {:fail, nil}
 
       # Checked here, so that a malformed result is a grader error too.
       {:fail, feedback} when is_binary(feedback) ->
-        {0, feedback, nil}
+        {:fail, feedback}
 
       {:score, score} when is_number(score) ->
-        {score, nil, nil}
+        {{:score, score}, nil}
 
       {:score, score, feedback} when is_number(score) and is_binary(feedback) ->
-        {score, feedback, nil}
+        {{:score, score}, feedback}
 
       other ->
-        {0, nil, not_a_result(other)}
+        {{:grader_error, not_a_result(other)}, nil}
     end
   rescue
     error in [ExUnit.AssertionError, StreamError] ->
-      {0, String.trim(Exception.message(error)), nil}
+      {:fail, String.trim(Exception.message(error))}
 
     error ->
-      {0, nil, grader_error(:error, error, __STACKTRACE__)}
+      {{:grader_error, grader_error(:error, error, __STACKTRACE__)}, nil}
   catch
-    kind, reason -> {0, nil, grader_error(kind, reason, __STACKTRACE__)}
+    kind, reason -> {{:grader_error, grader_error(kind, reason, __STACKTRACE__)}, nil}
   end
 
   defp not_a_result(value) do
@@ -319,6 +327,7 @@ defmodule Sandbox do
 
     request =
       %{type: "beginTest", name: name, max_score: max_score}
+      |> put_present(:required, Keyword.get(opts, :required))
       |> put_present(:timeout_ms, Keyword.get(opts, :timeout))
       |> put_present(:grader_timeout_ms, Keyword.get(opts, :grader_timeout))
 
@@ -521,21 +530,32 @@ defmodule Sandbox do
   end
 
   @doc false
-  # Ends a test case with a score (clamped by the host to `[0, max_score]`),
-  # or with an error of the grader's.
-  @spec end_test(Test.t(), number(), String.t() | nil, String.t() | nil) :: :ok
-  def end_test(%Test{id: id}, score, feedback \\ nil, grader_error \\ nil)
-      when is_number(score) and (is_binary(feedback) or feedback == nil) do
+  # Ends a test case: passed, failed, with a score (clamped by the host to
+  # `[0, max_score]`, a pass if it reaches the maximum), or with an error of
+  # the grader's.
+  @spec end_test(
+          Test.t(),
+          :pass | :fail | {:score, number()} | {:grader_error, String.t()},
+          String.t() | nil
+        ) :: :ok
+  def end_test(%Test{id: id}, outcome, feedback \\ nil)
+      when is_binary(feedback) or feedback == nil do
     request =
-      %{type: "endTest", test_id: id, score: score}
+      %{type: "endTest", test_id: id, outcome: encode_outcome(outcome)}
       |> put_present(:feedback, feedback)
-      |> put_present(:grader_error, grader_error)
 
     case host_request(request) do
       %{"ok" => true} -> :ok
       %{"error" => error} -> raise ArgumentError, "end_test failed: #{error}"
     end
   end
+
+  defp encode_outcome(:pass), do: %{kind: "pass"}
+  defp encode_outcome(:fail), do: %{kind: "fail"}
+  defp encode_outcome({:score, score}) when is_number(score), do: %{kind: "score", score: score}
+
+  defp encode_outcome({:grader_error, error}) when is_binary(error),
+    do: %{kind: "grader_error", error: error}
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

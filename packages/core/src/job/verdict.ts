@@ -1,0 +1,123 @@
+/**
+ * Whether a submission meets its graders' criteria: each grader's verdict
+ * on its required tests, and the job's from all of them.
+ */
+import {
+  type GraderSummary,
+  type JobStatus,
+  reaches,
+  type Required,
+  type TestResult,
+  type TestStatus,
+  type Verdict,
+} from "@dp-wasm/protocol";
+
+import type { GraderSource } from "./spec.ts";
+
+/** What a job's verdicts are computed from. */
+export interface JobOutcome {
+  status: JobStatus;
+  /** Why the job failed, for the statuses that say so. */
+  error?: string | undefined;
+  tests: readonly TestResult[];
+}
+
+/** Each grader's score and verdict, and the job's verdict from them. */
+export function summarize(
+  graders: readonly GraderSource[],
+  job: JobOutcome,
+): { graders: GraderSummary[]; verdict: Verdict } {
+  const summaries = graders.map((grader) => summarizeGrader(grader, job));
+  const errors = summaries.flatMap(({ name, verdict }) =>
+    verdict.kind === "error" ? verdict.reasons.map((reason) => `${name}: ${reason}`) : [],
+  );
+  const jobError = JOB_ERRORS.has(job.status) ? [job.error ?? job.status] : [];
+  if (jobError.length > 0 || errors.length > 0) {
+    return { graders: summaries, verdict: { kind: "error", reasons: [...jobError, ...errors] } };
+  }
+  const failures = summaries.flatMap(({ name, verdict }) =>
+    verdict.kind === "failed" ? verdict.reasons.map((reason) => `${name}: ${reason}`) : [],
+  );
+  const verdict: Verdict =
+    failures.length > 0
+      ? { kind: "failed", reasons: failures }
+      : summaries.some(({ verdict }) => verdict.kind === "passed")
+        ? { kind: "passed" }
+        : { kind: "none" };
+  return { graders: summaries, verdict };
+}
+
+/** Job statuses that mean the job wasn't graded as planned. */
+const JOB_ERRORS: ReadonlySet<JobStatus> = new Set([
+  "grader_error",
+  "infrastructure_error",
+  "input_error",
+]);
+
+/** Test outcomes that weren't the submission's doing. */
+const NOT_THE_SUBMISSIONS: Readonly<Partial<Record<TestStatus, string>>> = {
+  grader_error: "failed in the grader",
+  grader_timeout: "timed out in the grader",
+  error: "couldn't run",
+};
+
+/** Why a test the submission decided didn't pass. */
+const NOT_PASSED: Readonly<Partial<Record<TestStatus, string>>> = {
+  failed: "failed",
+  timeout: "timed out",
+  crashed: "crashed",
+};
+
+/**
+ * A grader's score and verdict. Any error, in any of its tests, means there
+ * is no verdict to give: an error isn't the submission's doing, and might
+ * have hidden what it did.
+ */
+function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
+  const results = job.tests.filter((test) => test.grader === grader.name);
+  // A grader compiled in the job records all of its planned tests.
+  const plan: readonly { name: string; maxScore: number; required?: Required | undefined }[] =
+    grader.build?.tests ?? results;
+  const score = results.reduce((sum, test) => sum + test.score, 0);
+  const maxScore = plan.reduce((sum, test) => sum + test.maxScore, 0);
+  const summary = (verdict: Verdict): GraderSummary => ({
+    name: grader.name,
+    score,
+    maxScore,
+    verdict,
+  });
+
+  if (grader.build === undefined && results.length === 0) {
+    return summary({ kind: "error", reasons: ["its tests are unknown: it wasn't compiled"] });
+  }
+  const compiled = job.status !== "compile_error";
+  const errors = results.flatMap((test) => {
+    const why = NOT_THE_SUBMISSIONS[test.status];
+    return why === undefined ? [] : [`test "${test.name}" ${why}`];
+  });
+  // Recorded in the order of the plan, so the missing ones are the last.
+  const missing = compiled ? plan.length - results.length : 0;
+  if (missing > 0) errors.push(`${String(missing)} of its tests didn't run`);
+  if (errors.length > 0) return summary({ kind: "error", reasons: errors });
+
+  const required = plan.filter((test) => test.required !== undefined);
+  if (required.length === 0) return summary({ kind: "none" });
+  if (!compiled) return summary({ kind: "failed", reasons: ["the submission didn't compile"] });
+  const failures = results.flatMap((test) => {
+    const failure = requirementFailure(test);
+    return failure === undefined ? [] : [failure];
+  });
+  return summary(failures.length > 0 ? { kind: "failed", reasons: failures } : { kind: "passed" });
+}
+
+/** Why a test the submission decided doesn't meet its requirement, if it doesn't. */
+function requirementFailure(test: TestResult): string | undefined {
+  const { required } = test;
+  if (required === undefined) return undefined;
+  if (required === true) {
+    if (test.status === "passed") return undefined;
+    return `required test "${test.name}" ${NOT_PASSED[test.status] ?? test.status}`;
+  }
+  if (reaches(test.score, required)) return undefined;
+  return `required test "${test.name}" scored ${String(test.score)} of the ${String(required)} required`;
+}

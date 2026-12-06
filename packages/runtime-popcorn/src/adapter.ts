@@ -90,12 +90,14 @@ const PlannedTestReply = z
   .object({
     name: z.string(),
     max_score: z.number(),
+    required: z.union([z.literal(true), z.number()]).optional(),
     timeout: Timeout.optional(),
     grader_timeout: Timeout.optional(),
   })
   .transform((test): PlannedTest => ({
     name: test.name,
     maxScore: test.max_score,
+    ...(test.required === undefined ? {} : { required: test.required }),
     ...(test.timeout === undefined ? {} : { timeoutMs: test.timeout }),
     ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
   }));

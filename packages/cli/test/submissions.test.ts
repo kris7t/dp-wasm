@@ -120,7 +120,7 @@ void describe("readSubmission", () => {
     const results = await gradeBatch({
       files: [fifo, join(dir, "good.ex")],
       concurrency: 1,
-      maxScore: 1,
+      graders: [],
       read: (file) => readSubmission(file, 100),
       grade: (file, source): Promise<JobResult> =>
         Promise.resolve({
@@ -130,6 +130,8 @@ void describe("readSubmission", () => {
           tests: [],
           score: source.length,
           maxScore: 1,
+          graders: [],
+          verdict: { kind: "none" },
           durationMs: 0,
         }),
     });

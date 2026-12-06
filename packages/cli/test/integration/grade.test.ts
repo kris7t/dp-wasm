@@ -848,6 +848,74 @@ void describe(
       }
     });
 
+    void it("reports zero-point and required tests by the grader's verdict", async () => {
+      const spec = jobSpec(assignment, "gates", "defmodule Solution do\n  def id(x), do: x\nend\n");
+      const source = `
+        import ExUnit.Assertions
+        require Sandbox
+
+        Sandbox.test "zero-point gate", max_score: 0, required: true do
+          t -> assert {:ok, 2} = Sandbox.call(t, Solution.id(1))
+        end
+
+        Sandbox.test "zero-point pass", max_score: 0 do
+          t -> assert {:ok, 1} = Sandbox.call(t, Solution.id(1))
+        end
+
+        Sandbox.test "partial is enough", max_score: 4, required: 2 do
+          _ -> {:score, 3, "most of it"}
+        end
+        `;
+      const grader = { name: "gates", fileName: "gates.exs", include: [], source };
+      const result = await runJob(pool, { ...spec, graders: [grader] });
+      assert.equal(result.status, "graded", result.error ?? "");
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.score, t.required]),
+        [
+          ["zero-point gate", "failed", 0, true],
+          ["zero-point pass", "passed", 0, undefined],
+          ["partial is enough", "failed", 3, 2],
+        ],
+      );
+      assert.deepEqual(result.verdict, {
+        kind: "failed",
+        reasons: ['gates: required test "zero-point gate" failed'],
+      });
+      // The plan carries the requirements, also when compiled ahead.
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.deepEqual(
+        compiled?.build?.tests.map((t) => t.required),
+        [true, undefined, 2],
+      );
+    });
+
+    void it("rejects a required score above a test's max_score", async () => {
+      const grader = {
+        name: "gates",
+        fileName: "gates.exs",
+        include: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "too much", max_score: 1, required: 2 do
+          _ -> :pass
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        {
+          message:
+            /the required option of test "too much" must be true, or a score above 0 and at most its max_score \(1\), got: 2/,
+        },
+      );
+    });
+
     void it("rejects a test's max_score outside the protocol's range", async () => {
       const grader = {
         name: "weights",

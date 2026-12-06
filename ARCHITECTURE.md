@@ -73,8 +73,8 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 3. **Run a test case.** In its grader VM, the test:
    - sends `beginTest`, and the host leases a student VM (or reuses that of the job's previous test) and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
-   - sends `endTest` with a score and feedback, and the host discards the VM. Unless the host already decided the outcome, the test is `passed` with the full score and `failed` otherwise.
-   - or sends `endTest` with a `graderError`: the grader failed in the test, e.g. with an exception other than a failed assertion (see Elixir below). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
+   - sends `endTest` with its verdict and feedback, and the host discards the VM. Unless the host already decided the outcome, the verdict decides: `pass` is `passed` with the full score, `fail` is `failed` with none, and `score` is clamped to `[0, maxScore]` and `passed` only if it reaches the maximum. The verdict isn't inferred from the score, so a zero-point test passes or fails too. Scores are compared allowing for floating-point rounding (e.g. `1 - 0.9` reaches `0.1`), so that no one fails on it.
+   - or sends `endTest` with a `grader_error` outcome: the grader failed in the test, e.g. with an exception other than a failed assertion (see Elixir below). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
 4. **Timeouts.**
    - If the student execution budget runs out, the adapter kills the student VM. The pending call and any later calls in that test return `timeout`. The grader can still attach feedback.
    - The grader's wall-clock budget runs from `beginTest` until `endTest`, including VM setup and student calls. The manifest sets the default and each test can override it. On expiry the coordinator stops the test's grader VM, records the test as `grader_timeout` unless the host already recorded a student failure, and moves on to the next test.
@@ -90,11 +90,14 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 The protocol is language-agnostic. Elixir implements it in the `Sandbox` module. The planned Prolog library is `library(grader)`.
 
-| Request                                                    | Reply                                                                                               |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `beginTest {name, maxScore, timeoutMs?, graderTimeoutMs?}` | `{testId}` \| error                                                                                 |
-| `call {testId, payload}`                                   | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
-| `endTest {testId, score, feedback?, graderError?}`         | `ok` \| error                                                                                       |
+| Request                                                               | Reply                                                                                               |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `beginTest {name, maxScore, required?, timeoutMs?, graderTimeoutMs?}` | `{testId}` \| error                                                                                 |
+| `call {testId, payload}`                                              | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
+| `endTest {testId, outcome, feedback?}`                                | `ok` \| error                                                                                       |
+
+- **`outcome`** is the grader's verdict: `{kind: "pass"}`, `{kind: "fail"}`, `{kind: "score", score}`, or `{kind: "grader_error", error}`.
+- **`required`** is what the test must achieve for its grader to pass: `true` for a `passed` status, or a score from above 0 to `maxScore`. Like the other fields of `beginTest`, it must match the grader's compiled plan.
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
 - **Student VM output** goes through the runtime's standard streams. The host records it as optional `stdout` and `stderr` fields in the compilation and test results. Each student VM has one combined UTF-8 byte budget (`limits.outputSize`, 64 KiB by default). If a VM exceeds its budget, the host keeps the prefix that fits and kills the VM (`output_limit`).
@@ -313,6 +316,7 @@ interface JobResult {
       | "error"; // the test couldn't run, e.g. a host process was lost
     score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
     maxScore: number;
+    required?: true | number; // must pass, or reach this score, for its grader to pass
     feedback?: string; // from the grader
     detail?: string; // from the host, e.g. why the test timed out or crashed, or the grader's error
     stdout?: string;
@@ -324,11 +328,25 @@ interface JobResult {
   }[];
   score: number;
   maxScore: number; // the selected graders' points, when compiled ahead
+  graders: { name: string; score: number; maxScore: number; verdict: Verdict }[];
+  verdict: Verdict; // the graders' together
   studentVmMs: number; // sum across tests
   gradingWallMs: number; // elapsed grading phase, including grader setup and teardown
   durationMs: number; // full job elapsed time, including compilation
 }
 ```
+
+where
+
+```ts
+type Verdict =
+  | { kind: "passed" } // every criterion is met
+  | { kind: "failed"; reasons: string[] } // a required test wasn't cleared
+  | { kind: "error"; reasons: string[] } // no verdict: something went wrong that wasn't the submission's doing
+  | { kind: "none" }; // no criteria
+```
+
+**Verdicts gate on required tests.** A grader's criteria are its required tests. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every required test. A grader without required tests is `none`. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
 
 **The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
 
@@ -405,7 +423,8 @@ for n <- [0, 1, 20] do
   end
 end
 
-# Options include max_score, timeout (student VM time), and grader_timeout (wall time).
+# Options include max_score, required (must pass, or reach a score, for the grader to
+# pass), timeout (student VM time), and grader_timeout (wall time).
 Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   t ->
     # call! fails the test unless the call succeeds.

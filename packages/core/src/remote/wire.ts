@@ -3,7 +3,7 @@
  * The client validates everything it receives with these: the serving side
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
-import { Bytes } from "@dp-wasm/protocol";
+import { Bytes, Required } from "@dp-wasm/protocol";
 import * as z from "zod";
 
 export const VmOptionsSchema = z.strictObject({
@@ -109,6 +109,7 @@ export const GraderBuildOutcome = outcome(
         z.strictObject({
           name: z.string(),
           maxScore: z.number(),
+          required: Required.optional(),
           timeoutMs: z.number().optional(),
           graderTimeoutMs: z.number().optional(),
         }),

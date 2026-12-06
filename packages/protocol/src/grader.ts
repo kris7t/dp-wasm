@@ -17,15 +17,33 @@ export const Bytes = z.custom<Uint8Array>((value) => value instanceof Uint8Array
 });
 export type Bytes = z.infer<typeof Bytes>;
 
-export const BeginTestRequest = z.strictObject({
-  type: z.literal("beginTest"),
+/**
+ * What a test must achieve for its grader to pass (see `Verdict`): `true`
+ * to pass, or a score to reach, at most the test's maximum.
+ */
+export const Required = z.union([z.literal(true), z.number().positive().max(1e6)]);
+export type Required = z.infer<typeof Required>;
+
+const testFields = {
   name: z.string().min(1).max(500),
   maxScore: z.number().nonnegative().max(1e6),
+  required: Required.optional(),
   /** May only lower the assignment's cumulative student VM budget. */
   timeoutMs: z.int().positive().optional(),
   /** Overrides the assignment's wall-clock budget for this test case. */
   graderTimeoutMs: z.int().positive().optional(),
-});
+};
+
+const requiredScoreWithinMax = (test: { maxScore: number; required?: Required | undefined }) =>
+  typeof test.required !== "number" || test.required <= test.maxScore;
+const requiredScoreAboveMax = {
+  error: "a required score must be at most the maximum score",
+  path: ["required"],
+};
+
+export const BeginTestRequest = z
+  .strictObject({ type: z.literal("beginTest"), ...testFields })
+  .refine(requiredScoreWithinMax, requiredScoreAboveMax);
 export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 
 /**
@@ -33,7 +51,9 @@ export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
  * `beginTest` will request, under the same constraints, so a plan can be
  * checked before any job runs it.
  */
-export const PlannedTest = BeginTestRequest.omit({ type: true });
+export const PlannedTest = z
+  .strictObject(testFields)
+  .refine(requiredScoreWithinMax, requiredScoreAboveMax);
 export type PlannedTest = z.infer<typeof PlannedTest>;
 
 export const CallRequest = z.strictObject({
@@ -43,16 +63,30 @@ export const CallRequest = z.strictObject({
 });
 export type CallRequest = z.infer<typeof CallRequest>;
 
-export const EndTestRequest = z.strictObject({
-  type: z.literal("endTest"),
-  testId: z.string(),
-  score: z.number(),
-  feedback: z.string().max(100_000).optional(),
+/**
+ * How the grader ended a test. Its verdict is the grader's, not inferred
+ * from the score: a zero-point test passes or fails at the same score.
+ */
+export const TestOutcome = z.discriminatedUnion("kind", [
+  /** Passed, with the full score. */
+  z.strictObject({ kind: z.literal("pass") }),
+  /** Failed, with no score. */
+  z.strictObject({ kind: z.literal("fail") }),
+  /** A score, clamped to `[0, maxScore]`: a pass if it reaches the maximum. */
+  z.strictObject({ kind: z.literal("score"), score: z.number() }),
   /**
    * The grader failed in the test: an exception other than a failed
    * assertion, or a body that returned no result, and where in the grader.
    */
-  graderError: z.string().max(100_000).optional(),
+  z.strictObject({ kind: z.literal("grader_error"), error: z.string().max(100_000) }),
+]);
+export type TestOutcome = z.infer<typeof TestOutcome>;
+
+export const EndTestRequest = z.strictObject({
+  type: z.literal("endTest"),
+  testId: z.string(),
+  outcome: TestOutcome,
+  feedback: z.string().max(100_000).optional(),
 });
 export type EndTestRequest = z.infer<typeof EndTestRequest>;
 

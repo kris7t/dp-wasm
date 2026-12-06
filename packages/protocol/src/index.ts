@@ -26,13 +26,18 @@ export {
   graderReplySchema,
   GraderRequest,
   PlannedTest,
+  Required,
+  TestOutcome,
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";
 export {
   clampScore,
   CompileResult,
+  GraderSummary,
   JobResult,
   JobStatus,
+  reaches,
   TestResult,
   TestStatus,
+  Verdict,
 } from "./results.ts";

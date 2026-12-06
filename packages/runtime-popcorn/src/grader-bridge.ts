@@ -29,6 +29,7 @@ const Event = z.discriminatedUnion("type", [
     reply_to: z.unknown(),
     name: z.string(),
     max_score: z.number(),
+    required: z.union([z.literal(true), z.number()]).optional(),
     timeout_ms: Timeout.optional(),
     grader_timeout_ms: Timeout.optional(),
   }),
@@ -44,9 +45,13 @@ const Event = z.discriminatedUnion("type", [
     id: z.number(),
     reply_to: z.unknown(),
     test_id: z.string(),
-    score: z.number(),
+    outcome: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("pass") }),
+      z.strictObject({ kind: z.literal("fail") }),
+      z.strictObject({ kind: z.literal("score"), score: z.number() }),
+      z.strictObject({ kind: z.literal("grader_error"), error: z.string() }),
+    ]),
     feedback: z.string().optional(),
-    grader_error: z.string().optional(),
   }),
 ]);
 
@@ -94,6 +99,7 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
         type: "beginTest",
         name: event.name,
         maxScore: event.max_score,
+        ...(event.required === undefined ? {} : { required: event.required }),
         ...(event.timeout_ms === undefined ? {} : { timeoutMs: event.timeout_ms }),
         ...(event.grader_timeout_ms === undefined
           ? {}
@@ -107,12 +113,12 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
       return {
         type: "endTest",
         testId: event.test_id,
-        score: event.score,
         // Bounded here, so that the message to the coordinator is.
+        outcome:
+          event.outcome.kind === "grader_error"
+            ? { kind: "grader_error", error: truncate(event.outcome.error, MAX_TEXT) }
+            : event.outcome,
         ...(event.feedback === undefined ? {} : { feedback: truncate(event.feedback, MAX_TEXT) }),
-        ...(event.grader_error === undefined
-          ? {}
-          : { graderError: truncate(event.grader_error, MAX_TEXT) }),
       };
   }
 }

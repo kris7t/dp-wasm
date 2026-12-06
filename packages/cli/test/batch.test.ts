@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 
+import type { GraderSource } from "@dp-wasm/core";
 import type { JobResult, TestResult } from "@dp-wasm/protocol";
 
 import { gradeBatch } from "../src/batch.ts";
@@ -15,9 +16,22 @@ function graded(submission: string, tests: TestResult[] = []): JobResult {
     tests,
     score: tests.reduce((sum, t) => sum + t.score, 0),
     maxScore: 3,
+    graders: [],
+    verdict: { kind: "none" },
     durationMs: 1500,
   };
 }
+
+/** A compiled grader with a required test. */
+const GRADERS: GraderSource[] = [
+  {
+    name: "hidden",
+    fileName: "hidden.exs",
+    source: "",
+    include: [],
+    build: { artifact: new Uint8Array(), tests: [{ name: "t", maxScore: 3, required: true }] },
+  },
+];
 
 function test(name: string, fields: Partial<TestResult>): TestResult {
   return {
@@ -37,7 +51,7 @@ void describe("gradeBatch", () => {
     const results = await gradeBatch({
       files: ["a.ex", "unreadable.ex", "c.ex"],
       concurrency: 2,
-      maxScore: 3,
+      graders: GRADERS,
       read: (file) =>
         file === "unreadable.ex"
           ? Promise.reject(new Error("EACCES: permission denied"))
@@ -57,6 +71,14 @@ void describe("gradeBatch", () => {
       ],
     );
     assert.equal(results[1]?.error, "The submission couldn't be read: EACCES: permission denied");
+    // Not graded, so there is no verdict to give.
+    assert.deepEqual(results[1].verdict, {
+      kind: "error",
+      reasons: [
+        "The submission couldn't be read: EACCES: permission denied",
+        "hidden: 1 of its tests didn't run",
+      ],
+    });
     assert.deepEqual(results.map(needsReview), [false, true, false]);
   });
 
@@ -66,7 +88,7 @@ void describe("gradeBatch", () => {
     const results = await gradeBatch({
       files: ["a.ex", "slow.ex", "c.ex", "d.ex"],
       concurrency: 2,
-      maxScore: 3,
+      graders: GRADERS,
       read: (file) => Promise.resolve(file),
       // "slow.ex" is being graded when the batch stops; it never finishes.
       grade: async (file) => {
@@ -168,5 +190,23 @@ void describe("report", () => {
       "  hidden: slow         0/1  timeout: Student VM time limit exceeded.",
       "  hidden: stuck        0/1  grader_timeout: Grader timed out.",
     ]);
+  });
+
+  void it("shows the verdict, and why it is failed or error", () => {
+    const failed: JobResult = {
+      ...graded("s.ex", [
+        test("gate", { status: "failed", score: 0, maxScore: 0, required: true }),
+      ]),
+      verdict: { kind: "failed", reasons: ['hidden: required test "gate" failed'] },
+    };
+    assert.match(
+      summary(failed, { width: 4, plannedTests: 1 }),
+      /0\/1 tests passed, verdict: failed$/,
+    );
+    assert.deepEqual(details(failed), [
+      "  hidden: gate      0/0  ",
+      '  verdict failed: hidden: required test "gate" failed',
+    ]);
+    assert.doesNotMatch(summary(graded("s.ex"), { width: 4, plannedTests: 0 }), /verdict/);
   });
 });

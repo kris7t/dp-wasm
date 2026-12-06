@@ -10,6 +10,8 @@ import {
   type IsolationMode,
   type JobResult,
   type Limits,
+  type Required,
+  type TestOutcome,
 } from "@dp-wasm/protocol";
 
 import {
@@ -73,10 +75,14 @@ async function call(host: GraderHost, testId: string, command: string) {
 }
 
 function end(host: GraderHost, testId: string, score: number, feedback?: string) {
+  return endWith(host, testId, { kind: "score", score }, feedback);
+}
+
+function endWith(host: GraderHost, testId: string, outcome: TestOutcome, feedback?: string) {
   return host.endTest({
     type: "endTest",
     testId,
-    score,
+    outcome,
     ...(feedback === undefined ? {} : { feedback }),
   });
 }
@@ -232,12 +238,12 @@ void describe("runJob", () => {
       g: [
         test("buggy", 2, async (host) => {
           const a = await begin(host, "buggy", 2);
-          await host.endTest({ type: "endTest", testId: a, score: 2, graderError });
+          await endWith(host, a, { kind: "grader_error", error: graderError });
         }),
         test("after a crash", 1, async (host) => {
           const a = await begin(host, "after a crash");
           assert.equal(await call(host, a, "crash"), "crashed");
-          await host.endTest({ type: "endTest", testId: a, score: 0, graderError });
+          await endWith(host, a, { kind: "grader_error", error: graderError });
         }),
       ],
     });
@@ -581,7 +587,7 @@ void describe("runJob", () => {
         g: [
           test("fails", 1, async (host) => {
             const id = await begin(host, "fails");
-            await host.endTest({ type: "endTest", testId: id, score: 0, graderError: "boom" });
+            await endWith(host, id, { kind: "grader_error", error: "boom" });
           }),
           test("after a failure", 1, pass("after a failure")),
           test("left open", 1, async (host) => {
@@ -1021,5 +1027,256 @@ void describe("runJob after losing a host process", () => {
     assert.equal(result.retried, undefined);
     assert.equal(jobs.attempts, 1);
     assert.equal(result.tests[0]?.detail, "Grading timed out.");
+  });
+});
+
+void describe("verdicts", () => {
+  /** A test that begins as planned and ends with `outcome`. */
+  function ending(
+    name: string,
+    maxScore: number,
+    outcome: TestOutcome,
+    required?: Required,
+  ): FakeTest {
+    return {
+      name,
+      maxScore,
+      ...(required === undefined ? {} : { required }),
+      run: async (host) => {
+        const reply = await host.beginTest({
+          type: "beginTest",
+          name,
+          maxScore,
+          ...(required === undefined ? {} : { required }),
+        });
+        assert.ok(reply.ok, "beginTest failed");
+        await endWith(host, reply.testId, outcome, `feedback of ${name}`);
+      },
+    };
+  }
+
+  const pass: TestOutcome = { kind: "pass" };
+  const fail: TestOutcome = { kind: "fail" };
+  const score = (points: number): TestOutcome => ({ kind: "score", score: points });
+
+  void it("takes a test's verdict from the grader, also for a zero-point test", async () => {
+    const { provider } = setup({
+      g: [
+        ending("zero, failed", 0, fail),
+        ending("zero, passed", 0, pass),
+        ending("zero, scored", 0, score(0)),
+        ending("full score", 2, score(2)),
+        ending("partial", 2, score(1)),
+        ending("failed", 2, fail),
+        ending("passed", 2, pass),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.deepEqual(
+      result.tests.map((t) => [t.name, t.status, t.score]),
+      [
+        ["zero, failed", "failed", 0],
+        ["zero, passed", "passed", 0],
+        ["zero, scored", "passed", 0],
+        ["full score", "passed", 2],
+        ["partial", "failed", 1],
+        ["failed", "failed", 0],
+        ["passed", "passed", 2],
+      ],
+    );
+    assert.deepEqual(result.graders, [
+      { name: "g", score: 5, maxScore: 8, verdict: { kind: "none" } },
+    ]);
+    assert.deepEqual(result.verdict, { kind: "none" });
+  });
+
+  void it("fails no one on floating-point rounding", async () => {
+    const { provider } = setup({
+      g: [
+        // 1 - 0.9 is 0.09999999999999998.
+        ending("tenth", 0.1, score(1 - 0.9)),
+        ending("required", 1, score(1 - 0.9), 0.1),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.score]),
+      [
+        ["passed", 0.1],
+        ["failed", 1 - 0.9],
+      ],
+    );
+    assert.deepEqual(result.verdict, { kind: "passed" });
+  });
+
+  /** A required test whose student VM times out: the submission's doing. */
+  const slow: FakeTest = {
+    name: "slow",
+    maxScore: 1,
+    required: true,
+    run: async (host) => {
+      const reply = await host.beginTest({
+        type: "beginTest",
+        name: "slow",
+        maxScore: 1,
+        required: true,
+      });
+      assert.ok(reply.ok, "beginTest failed");
+      assert.equal(await call(host, reply.testId, "hang"), "timeout");
+      await endWith(host, reply.testId, fail);
+    },
+  };
+
+  void it("requires a pass, or a score, of a required test", async () => {
+    const { provider } = setup({
+      a: [
+        ending("gate", 0, pass, true),
+        ending("enough", 4, score(2), 2),
+        ending("optional", 1, fail),
+      ],
+      b: [
+        ending("gate", 0, fail, true),
+        ending("partial", 4, score(3), true),
+        ending("short", 4, score(1), 2),
+        slow,
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["a", "b"]));
+    assert.deepEqual(
+      result.tests.map((t) => t.required),
+      [true, 2, undefined, true, true, 2, true],
+    );
+    assert.deepEqual(result.graders, [
+      { name: "a", score: 2, maxScore: 5, verdict: { kind: "passed" } },
+      {
+        name: "b",
+        score: 4,
+        maxScore: 9,
+        verdict: {
+          kind: "failed",
+          reasons: [
+            'required test "gate" failed',
+            'required test "partial" failed',
+            'required test "short" scored 1 of the 2 required',
+            'required test "slow" timed out',
+          ],
+        },
+      },
+    ]);
+    // a passed, so the job fails on b's reasons alone.
+    assert.deepEqual(result.verdict, {
+      kind: "failed",
+      reasons: [
+        'b: required test "gate" failed',
+        'b: required test "partial" failed',
+        'b: required test "short" scored 1 of the 2 required',
+        'b: required test "slow" timed out',
+      ],
+    });
+  });
+
+  void it("gives no verdict after an error, whatever the criteria", async () => {
+    const graderError: TestOutcome = { kind: "grader_error", error: "boom" };
+    const { provider } = setup({
+      // Failed a requirement, but another test's outcome isn't the submission's.
+      failed: [ending("gate", 1, fail, true), ending("buggy", 1, graderError)],
+      // No criteria at all.
+      plain: [ending("buggy", 1, graderError)],
+      fine: [ending("gate", 1, pass, true)],
+    });
+    const result = await runJob(provider, spec("S", ["failed", "plain", "fine"]));
+    assert.deepEqual(
+      result.graders.map((g) => [g.name, g.verdict]),
+      [
+        ["failed", { kind: "error", reasons: ['test "buggy" failed in the grader'] }],
+        ["plain", { kind: "error", reasons: ['test "buggy" failed in the grader'] }],
+        ["fine", { kind: "passed" }],
+      ],
+    );
+    assert.deepEqual(result.verdict, {
+      kind: "error",
+      reasons: [
+        'failed: test "buggy" failed in the grader',
+        'plain: test "buggy" failed in the grader',
+      ],
+    });
+  });
+
+  void it("fails every required test of a submission that doesn't compile", async () => {
+    const { provider } = setup({
+      gated: [ending("gate", 0, pass, true)],
+      plain: [ending("t", 1, pass)],
+    });
+    const job = spec("SYNTAX ERROR", ["gated", "plain"]);
+    const graders = await compileGraders(provider, "fake", job.graders, job.limits);
+    const result = await runJob(provider, { ...job, graders });
+    assert.equal(result.status, "compile_error");
+    assert.deepEqual(
+      result.graders.map((g) => [g.name, g.verdict]),
+      [
+        ["gated", { kind: "failed", reasons: ["the submission didn't compile"] }],
+        ["plain", { kind: "none" }],
+      ],
+    );
+    assert.deepEqual(result.verdict, {
+      kind: "failed",
+      reasons: ["gated: the submission didn't compile"],
+    });
+  });
+
+  void it("refuses a test begun with other requirements than planned", async () => {
+    const { provider } = setup({
+      g: [
+        {
+          name: "t",
+          maxScore: 2,
+          required: 1,
+          run: async (host) => {
+            const reply = await host.beginTest({ type: "beginTest", name: "t", maxScore: 2 });
+            assert.deepEqual(reply, { ok: false, error: 'expected test "t"' });
+          },
+        },
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.tests[0]?.status, "error");
+    assert.equal(result.verdict.kind, "error");
+  });
+
+  void it("passes requirements and verdicts through a remote provider", async () => {
+    const { provider: local } = setup({
+      g: [ending("gate", 0, pass, true), ending("enough", 2, score(1), 1)],
+    });
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    try {
+      const job = spec("S", ["g"]);
+      const graders = await compileGraders(remote, "fake", job.graders, job.limits);
+      assert.deepEqual(
+        graders[0]?.build?.tests.map((t) => t.required),
+        [true, 1],
+      );
+      const result = await runJob(remote, { ...job, graders });
+      assert.deepEqual(
+        result.tests.map((t) => [t.status, t.required]),
+        [
+          ["passed", true],
+          ["failed", 1],
+        ],
+      );
+      assert.deepEqual(result.verdict, { kind: "passed" });
+    } finally {
+      await remote.close();
+      port1.close();
+    }
+  });
+
+  void it("refuses a plan whose required score is above the maximum", async () => {
+    const { provider } = setup({ g: [ending("t", 1, pass, 2)] });
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+      message: /test "t" is invalid: .*a required score must be at most the maximum score/s,
+    });
   });
 });

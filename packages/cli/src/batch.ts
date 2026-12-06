@@ -4,6 +4,7 @@
  * result and the others are still graded, so that the report is complete;
  * only stopping the batch leaves submissions out.
  */
+import { type GraderSource, summarize } from "@dp-wasm/core";
 import type { JobResult } from "@dp-wasm/protocol";
 
 export interface Batch {
@@ -11,8 +12,8 @@ export interface Batch {
   files: string[];
   /** Submissions graded at the same time. */
   concurrency: number;
-  /** The points the selected graders make possible. */
-  maxScore: number;
+  /** The selected graders, compiled, whose verdicts a submission that can't be read gets. */
+  graders: readonly GraderSource[];
   read: (file: string) => Promise<string>;
   /** Grades a submission; never throws (see `runJob`). */
   grade: (file: string, source: string) => Promise<JobResult>;
@@ -35,7 +36,7 @@ export async function gradeBatch(batch: Batch): Promise<JobResult[]> {
       const file = files[i] ?? "";
       const result = await batch.read(file).then(
         (source) => batch.grade(file, source),
-        (error: unknown) => unreadable(file, error, batch.maxScore),
+        (error: unknown) => unreadable(file, error, batch.graders),
       );
       // Graded while stopping, e.g. with its host processes killed.
       if (stopped()) return;
@@ -54,16 +55,20 @@ export async function gradeBatch(batch: Batch): Promise<JobResult[]> {
   return results.filter((result) => result !== undefined);
 }
 
-function unreadable(file: string, error: unknown, maxScore: number): JobResult {
+function unreadable(file: string, error: unknown, graders: readonly GraderSource[]): JobResult {
   const reason = error instanceof Error ? error.message : String(error);
+  const status = "input_error";
+  const message = `The submission couldn't be read: ${reason}`;
+  const summary = summarize(graders, { status, error: message, tests: [] });
   return {
     submission: file,
-    status: "input_error",
-    error: `The submission couldn't be read: ${reason}`,
+    status,
+    error: message,
     compile: { ok: false, diagnostics: [] },
     tests: [],
     score: 0,
-    maxScore,
+    maxScore: summary.graders.reduce((sum, g) => sum + g.maxScore, 0),
+    ...summary,
     durationMs: 0,
   };
 }

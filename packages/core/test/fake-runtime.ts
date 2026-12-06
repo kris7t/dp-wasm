@@ -16,7 +16,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { GraderHost } from "@dp-wasm/protocol";
+import type { GraderHost, Required } from "@dp-wasm/protocol";
 import {
   type Artifact,
   ExecutionBudget,
@@ -38,6 +38,7 @@ import {
 export interface FakeTest {
   name: string;
   maxScore?: number;
+  required?: Required;
   timeoutMs?: number;
   graderTimeoutMs?: number;
   /** Whether the VM can reset after the test (default true). */
@@ -202,9 +203,10 @@ export class FakeVm implements Vm {
       return Promise.resolve({ ok: true, value: { ok: false, error: "line 1: syntax error" } });
     }
     const build = { source: code.source, include: code.include.map((f) => f.fileName) };
-    const tests = script.map(({ name, maxScore, timeoutMs, graderTimeoutMs }) => ({
+    const tests = script.map(({ name, maxScore, required, timeoutMs, graderTimeoutMs }) => ({
       name,
       maxScore: maxScore ?? 1,
+      ...(required === undefined ? {} : { required }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(graderTimeoutMs === undefined ? {} : { graderTimeoutMs }),
     }));

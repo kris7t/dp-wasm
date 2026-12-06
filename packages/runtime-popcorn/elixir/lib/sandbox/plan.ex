@@ -61,6 +61,7 @@ defmodule Sandbox.Plan do
     plan =
       for {_body, name, opts, _values} <- tests do
         %{name: name, max_score: Keyword.get(opts, :max_score, 1)}
+        |> put_present(:required, opts[:required])
         |> put_present(:timeout, opts[:timeout])
         |> put_present(:grader_timeout, opts[:grader_timeout])
       end
@@ -174,7 +175,7 @@ defmodule Sandbox.Plan do
       do: raise(ArgumentError, "a test name must be a string of 1 to 500 characters")
 
     unless Keyword.keyword?(opts), do: raise(ArgumentError, "test options must be a keyword list")
-    Keyword.validate!(opts, [:max_score, :timeout, :grader_timeout])
+    Keyword.validate!(opts, [:max_score, :required, :timeout, :grader_timeout])
 
     max_score = Keyword.get(opts, :max_score, 1)
 
@@ -182,6 +183,15 @@ defmodule Sandbox.Plan do
       raise ArgumentError,
             "the max_score of test #{inspect(name)} must be a number from 0 to 1000000, " <>
               "got: #{inspect(max_score)}"
+    end
+
+    required = Keyword.get(opts, :required)
+
+    unless required in [nil, true] or
+             (is_number(required) and required > 0 and required <= max_score) do
+      raise ArgumentError,
+            "the required option of test #{inspect(name)} must be true, or a score above 0 " <>
+              "and at most its max_score (#{inspect(max_score)}), got: #{inspect(required)}"
     end
 
     data!(opts, "the options of test #{inspect(name)}")
