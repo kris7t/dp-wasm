@@ -88,17 +88,22 @@ root that can't give them users of their own refuses to start. Both settings can
 container image. The first line on stderr reports the confinement in effect.
 
 On Linux, `DP_WASM_SANDBOX_HELPER` points to an absolute path to `dp-wasm-init`.
-It launches both kinds of host process with a filesystem policy that allows
+For each host process it keeps standard I/O and the coordinator channel,
+sets `no_new_privs`, and uses seccomp to limit socket creation to Unix sockets.
+With Landlock available, it also applies a filesystem policy that allows
 reads of installed code, runtime assets and selected system paths. Keep
 assignments, submissions and reports outside the allowed trees. Landlock ABI
-1 (Linux 5.13) supplies read isolation, and ABI 3 (Linux 6.2) adds truncation
-protection. The running kernel must enable Landlock and the container runtime
-must allow its syscalls.
+1 (Linux 5.13) supplies read isolation, ABI 3 (Linux 6.2) adds truncation
+protection, and ABI 6 (Linux 6.12) limits signals and abstract Unix socket
+connections to the worker's Landlock domain. The running kernel must enable
+Landlock and the container runtime must allow its syscalls.
 
 `DP_WASM_LANDLOCK=auto` uses Landlock when available and reports the reason if
 it is unavailable. `required` aborts when the policy cannot be applied, and
-`none` starts Node directly. Native development defaults to `auto`. To use the
-helper in a Linux checkout, build it with the pinned Rust toolchain:
+`none` disables Landlock. A configured helper still applies the other
+protections in `none` mode and on fallback. Native development defaults to
+`auto`. To use the helper in a Linux checkout, build it with the pinned Rust
+toolchain:
 
 ```sh
 (cd docker/init && cargo build --locked)
@@ -141,9 +146,9 @@ grader. Without them, grading fails with an explanation.
 
 The other options are the container-wide limits, which bound everything the
 per-job cgroups don't (the coordinator included); size them for the
-concurrency (`-j`), with `--cpus` above `-j` × `--job-cpus`. Nothing in the image needs the network: Node's permission
-model already denies it to sandbox host processes, and `--network none` keeps
-an escape past it offline too.
+concurrency (`-j`), with `--cpus` above `-j` × `--job-cpus`. Nothing in the
+image needs the network. The worker's seccomp filter blocks Internet socket
+creation, and `--network none` isolates the whole container.
 
 To grade without cgroups instead, set `-e DP_WASM_CONFINE=auto`; then the
 container needs no extra privileges at all, and can even drop most of the

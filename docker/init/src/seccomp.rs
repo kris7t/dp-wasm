@@ -1,0 +1,182 @@
+//! Worker-only filter for socket creation and cross-process inspection.
+
+use std::io;
+use std::mem::offset_of;
+
+use linux_raw_sys::{general as sys, ptrace as abi};
+
+const ARCH: u32 = offset_of!(abi::seccomp_data, arch) as u32;
+const SYSCALL: u32 = offset_of!(abi::seccomp_data, nr) as u32;
+// Socket domains and socketcall operation numbers are C ints. Load the low
+// word of the first 64-bit argument on either byte order.
+const ARG0: u32 =
+    offset_of!(abi::seccomp_data, args) as u32 + if cfg!(target_endian = "big") { 4 } else { 0 };
+const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
+const UNSUPPORTED_FAMILY: u32 = libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32;
+const PROCESS_INSPECTION_SYSCALLS: [u32; 4] = [
+    sys::__NR_ptrace,
+    sys::__NR_process_vm_readv,
+    sys::__NR_process_vm_writev,
+    sys::__NR_pidfd_getfd,
+];
+
+pub fn restrict_worker() -> io::Result<()> {
+    let mut instructions = vec![
+        load(ARCH),
+        equal(native_arch()?, 1, 0),
+        ret(DENY),
+        load(SYSCALL),
+    ];
+
+    // On x86-64, x32 shares the audit architecture but has tagged syscalls.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    instructions.extend([
+        instruction(
+            libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K,
+            0,
+            1,
+            sys::__X32_SYSCALL_BIT,
+        ),
+        ret(DENY),
+    ]);
+
+    // io_uring can create sockets without the socket syscall. This filter
+    // applies before Node starts, with no inherited ring descriptors.
+    instructions.extend([equal(sys::__NR_io_uring_setup, 0, 1), ret(DENY)]);
+    for syscall in PROCESS_INSPECTION_SYSCALLS {
+        instructions.extend([equal(syscall, 0, 1), ret(DENY)]);
+    }
+
+    // The legacy multiplexer passes socket parameters by pointer, so seccomp
+    // can check the operation number only. Direct Unix socket calls work.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "s390x",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))]
+    {
+        use linux_raw_sys::net::{SYS_SOCKET, SYS_SOCKETPAIR};
+        instructions.extend([
+            equal(sys::__NR_socketcall, 0, 5),
+            load(ARG0),
+            equal(SYS_SOCKET, 2, 0),
+            equal(SYS_SOCKETPAIR, 1, 0),
+            ret(ALLOW),
+            ret(UNSUPPORTED_FAMILY),
+        ]);
+    }
+
+    // Both creation calls share the domain check. Other syscalls keep their
+    // existing behavior, including I/O on the inherited coordinator channel.
+    instructions.extend([
+        equal(sys::__NR_socket, 1, 0),
+        equal(sys::__NR_socketpair, 0, 3),
+        load(ARG0),
+        equal(libc::AF_UNIX as u32, 1, 0),
+        ret(UNSUPPORTED_FAMILY),
+        ret(ALLOW),
+    ]);
+    let program = libc::sock_fprog {
+        len: u16::try_from(instructions.len()).unwrap(),
+        filter: instructions.as_mut_ptr(),
+    };
+    // SAFETY: program points to the live instruction array with its exact
+    // length. The kernel copies the filter during the syscall.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0_u32,
+            &raw const program,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn native_arch() -> io::Result<u32> {
+    let little = cfg!(target_endian = "little");
+    Ok(match std::env::consts::ARCH {
+        "x86_64" => abi::AUDIT_ARCH_X86_64,
+        "x86" => abi::AUDIT_ARCH_I386,
+        "aarch64" => abi::AUDIT_ARCH_AARCH64,
+        "arm" if little => abi::AUDIT_ARCH_ARM,
+        "arm" => abi::AUDIT_ARCH_ARMEB,
+        "s390x" => abi::AUDIT_ARCH_S390X,
+        "powerpc" => abi::AUDIT_ARCH_PPC,
+        "powerpc64" if little => abi::AUDIT_ARCH_PPC64LE,
+        "powerpc64" => abi::AUDIT_ARCH_PPC64,
+        "riscv32" => abi::AUDIT_ARCH_RISCV32,
+        "riscv64" => abi::AUDIT_ARCH_RISCV64,
+        "loongarch64" => abi::AUDIT_ARCH_LOONGARCH64,
+        arch => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("unsupported seccomp architecture {arch}"),
+            ));
+        }
+    })
+}
+
+fn instruction(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    }
+}
+
+fn load(offset: u32) -> libc::sock_filter {
+    instruction(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, offset)
+}
+
+fn equal(value: u32, jt: u8, jf: u8) -> libc::sock_filter {
+    instruction(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, jt, jf, value)
+}
+
+fn ret(value: u32) -> libc::sock_filter {
+    instruction(libc::BPF_RET | libc::BPF_K, 0, 0, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denies_process_inspection() {
+        // The policy applies only to this new thread, so the test runner can
+        // continue without the worker restrictions.
+        std::thread::spawn(|| {
+            rustix::thread::set_no_new_privs(true).unwrap();
+            restrict_worker().unwrap();
+            for syscall in PROCESS_INSPECTION_SYSCALLS {
+                // SAFETY: arguments select no valid target for tracing or fd
+                // access and request a zero-length memory transfer.
+                let result = unsafe {
+                    libc::syscall(
+                        syscall as libc::c_long,
+                        -1_isize,
+                        0_usize,
+                        0_usize,
+                        0_usize,
+                        0_usize,
+                        0_usize,
+                    )
+                };
+                assert_eq!(result, -1, "syscall {syscall}");
+                assert_eq!(
+                    io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EPERM),
+                    "syscall {syscall}"
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
+}

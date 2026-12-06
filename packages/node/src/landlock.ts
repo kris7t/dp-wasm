@@ -16,16 +16,20 @@ export async function probeLandlock(): Promise<Landlock> {
   const parsed = LandlockMode.safeParse(configured === "" ? "auto" : (configured ?? "auto"));
   if (!parsed.success) throw new Error(`${LANDLOCK} must be auto, required or none`);
   const mode = parsed.data;
-  if (mode === "none") return { unavailable: "disabled" };
   const unavailable = (reason: string, helper?: string): Landlock => {
     if (mode === "required") throw new Error(`Landlock is not available: ${reason}`);
     return helper === undefined ? { unavailable: reason } : { helper, unavailable: reason };
   };
-  if (process.platform !== "linux") return unavailable(`unsupported on ${process.platform}`);
+  if (process.platform !== "linux") {
+    return unavailable(mode === "none" ? "disabled" : `unsupported on ${process.platform}`);
+  }
 
   const helper = process.env[HELPER];
-  if (helper === undefined || helper === "") return unavailable(`${HELPER} is unset`);
+  if (helper === undefined || helper === "") {
+    return unavailable(mode === "none" ? "disabled" : `${HELPER} is unset`);
+  }
   if (!isAbsolute(helper)) throw new Error(`${HELPER} must be an absolute path`);
+  if (mode === "none") return unavailable("disabled", helper);
   const run = promisify(execFile);
   const options = { env: {}, timeout: 10_000 };
   let stdout: string;

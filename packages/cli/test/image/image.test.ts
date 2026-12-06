@@ -207,4 +207,100 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     const confined = await docker([...common, "--read", "/app/packages", ...node, "confined"]);
     assert.equal(confined.code, 0, confined.stderr);
   });
+
+  void it("confines worker sockets, descriptors, and IPC across Landlock domains", async () => {
+    const helper = "/usr/local/bin/dp-wasm-init";
+    const worker = String.raw`
+      const assert = require('node:assert/strict');
+      const { fstatSync, readFileSync, writeSync } = require('node:fs');
+      const { createConnection, createServer } = require('node:net');
+      const { createSocket } = require('node:dgram');
+      const [mode, parent, socketName] = process.argv.slice(1);
+
+      async function check() {
+        assert.throws(() => fstatSync(100), { code: 'EBADF' });
+        writeSync(3, 'ipc');
+        for (const address of ['127.0.0.1', '::1']) {
+          await assert.rejects(new Promise((resolve, reject) => {
+            const server = createServer();
+            server.once('error', reject);
+            server.listen(0, address, () => server.close(resolve));
+          }), { code: 'EAFNOSUPPORT' });
+        }
+        await assert.rejects(new Promise((resolve, reject) => {
+          const socket = createSocket('udp4');
+          socket.once('error', reject);
+          socket.bind(0, '127.0.0.1', () => socket.close(resolve));
+        }), { code: 'EAFNOSUPPORT' });
+
+        const connect = () => new Promise((resolve, reject) => {
+          const socket = createConnection('\0' + socketName);
+          socket.once('error', reject);
+          socket.once('connect', () => { socket.destroy(); resolve(); });
+        });
+        if (mode === 'scoped') {
+          assert.throws(() => process.kill(Number(parent), 0), { code: 'EPERM' });
+          await assert.rejects(connect, { code: 'EPERM' });
+        } else {
+          assert.match(readFileSync('/proc/self/status', 'utf8'), /^NoNewPrivs:\s+1$/m);
+          assert.equal(process.kill(Number(parent), 0), true);
+          await connect();
+        }
+      }
+      check().catch(error => { console.error(error); process.exitCode = 1; });
+    `;
+    const harness = String.raw`
+      const assert = require('node:assert/strict');
+      const { execFileSync, spawn } = require('node:child_process');
+      const { once } = require('node:events');
+      const { closeSync, openSync } = require('node:fs');
+      const { createServer } = require('node:net');
+      const helper = ${JSON.stringify(helper)};
+      const socketName = 'dp-wasm-ipc-test';
+      const server = createServer(socket => socket.destroy());
+
+      async function check(landlockArgs, mode) {
+        const fd = openSync('/dev/null', 'r');
+        const child = spawn(helper, [
+          'sandbox-exec', ...landlockArgs, '--', process.execPath, '--eval',
+          ${JSON.stringify(worker)}, mode, String(process.pid), socketName,
+        ], { stdio: ['ignore', 'inherit', 'inherit', 'pipe', ...Array(96).fill('ignore'), fd], timeout: 10000 });
+        closeSync(fd);
+        let ipc = '';
+        child.stdio[3].setEncoding('utf8').on('data', chunk => { ipc += chunk; });
+        const [code] = await once(child, 'close');
+        assert.equal(code, 0);
+        assert.equal(ipc, 'ipc');
+      }
+
+      async function main() {
+        const abi = Number(execFileSync(helper, ['landlock-probe'], { encoding: 'utf8' }));
+        const loopback = createServer();
+        await once(loopback.listen(0, '127.0.0.1'), 'listening');
+        loopback.close();
+        await once(server.listen('\0' + socketName), 'listening');
+        try {
+          await check(['--no-landlock'], 'plain');
+          if (abi >= 6) await check([], 'scoped');
+        } finally {
+          server.close();
+        }
+      }
+      main().catch(error => { console.error(error); process.exitCode = 1; });
+    `;
+    const run = await docker([
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--user",
+      "2000000000:2000000000",
+      "--entrypoint",
+      "/nodejs/bin/node",
+      image ?? "",
+      "--eval",
+      harness,
+    ]);
+    assert.equal(run.code, 0, run.stderr);
+  });
 });

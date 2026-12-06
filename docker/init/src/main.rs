@@ -26,6 +26,7 @@ mod capabilities;
 mod cgroup;
 mod landlock;
 mod sandbox_exec;
+mod seccomp;
 
 use std::env;
 use std::ffi::OsString;

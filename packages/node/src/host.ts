@@ -200,12 +200,12 @@ export class HostProcess {
       fileURLForSibling("host-process"),
     ];
     const helper = landlock?.helper;
-    const mode = landlock !== undefined && "unavailable" in landlock ? "--no-landlock" : undefined;
+    const useLandlock = landlock !== undefined && "abi" in landlock;
     let child: ChildProcess;
     try {
       child = spawn(
         helper ?? process.execPath,
-        helper ? sandboxArgs(launch.readPaths, args, mode) : args,
+        helper ? sandboxArgs(launch.readPaths, args, useLandlock) : args,
         {
           // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
           stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
@@ -290,23 +290,23 @@ function notStarted(error: unknown): Error {
   return new Error(`the host process didn't start: ${message}`, { cause: error });
 }
 
-/** Checks that Node starts under the policy before launching hosts. */
+/** Checks that Node starts through the helper before launching hosts. */
 export async function checkHostLandlock(readPaths: string[]): Promise<Landlock> {
   const landlock = await probeLandlock();
-  if ("abi" in landlock) {
-    await promisify(execFile)(landlock.helper, sandboxArgs(readPaths, ["--eval", ""]), {
-      env: {},
-      timeout: 10_000,
-    });
+  if (landlock.helper !== undefined) {
+    await promisify(execFile)(
+      landlock.helper,
+      sandboxArgs(readPaths, ["--eval", ""], "abi" in landlock),
+      { env: {}, timeout: 10_000 },
+    );
   }
   return landlock;
 }
 
-function sandboxArgs(readPaths: string[], nodeArgs: string[], mode?: "--no-landlock"): string[] {
+function sandboxArgs(readPaths: string[], nodeArgs: string[], useLandlock: boolean): string[] {
   return [
     "sandbox-exec",
-    ...(mode === undefined ? [] : [mode]),
-    ...(mode === "--no-landlock" ? [] : readPaths.flatMap((path) => ["--read", path])),
+    ...(useLandlock ? readPaths.flatMap((path) => ["--read", path]) : ["--no-landlock"]),
     "--",
     process.execPath,
     ...nodeArgs,

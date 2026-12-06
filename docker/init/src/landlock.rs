@@ -5,7 +5,6 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
-use rustix::thread::set_no_new_privs;
 
 const EXECUTE: u64 = 1 << 0;
 const READ_FILE: u64 = 1 << 2;
@@ -16,6 +15,8 @@ const IOCTL_DEV: u64 = 1 << 15;
 const RESOLVE_UNIX: u64 = 1 << 16;
 const CREATE_RULESET_VERSION: u32 = 1;
 const RULE_PATH_BENEATH: u32 = 1;
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const SCOPE_SIGNAL: u64 = 1 << 1;
 
 // Node's loader and libuv use these Linux paths. Give system libraries read
 // access and keep execute permission limited to the program and ELF loaders.
@@ -49,6 +50,13 @@ const ELF_LOADERS: &[&str] = &[
 struct PathBeneath {
     allowed_access: u64,
     parent_fd: libc::c_int,
+}
+
+#[repr(C)]
+struct RulesetAttr {
+    handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
 }
 
 pub enum Availability {
@@ -88,13 +96,29 @@ pub fn restrict(abi: libc::c_long, program: &Path, paths: &[PathBuf]) -> io::Res
             handled |= access;
         }
     }
-    // SAFETY: the first field of landlock_ruleset_attr is a u64 filesystem mask.
-    // The syscall accepts its size alone to leave all subsequent fields zero.
+    let scoped = abi >= 6;
+    let attributes = RulesetAttr {
+        handled_access_fs: handled,
+        handled_access_net: 0,
+        scoped: if scoped {
+            SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+        } else {
+            0
+        },
+    };
+    // Older kernels only need the first field. The scope field arrived in ABI 6.
+    let size = if scoped {
+        size_of::<RulesetAttr>()
+    } else {
+        size_of::<u64>()
+    };
+    // SAFETY: attributes has the Linux landlock_ruleset_attr layout, and size
+    // covers the corresponding prefix supported by this kernel.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
-            &raw const handled,
-            size_of_val(&handled),
+            &raw const attributes,
+            size,
             0_u32,
         )
     };
@@ -116,7 +140,6 @@ pub fn restrict(abi: libc::c_long, program: &Path, paths: &[PathBuf]) -> io::Res
     let musl_loader = format!("/lib/ld-musl-{}.so.1", std::env::consts::ARCH);
     allow(&rules, Path::new(&musl_loader), READ_FILE | EXECUTE, true)?;
 
-    set_no_new_privs(true)?;
     // SAFETY: the fd refers to the populated ruleset and no flags are requested.
     let result =
         unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0_u32) };
