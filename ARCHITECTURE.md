@@ -158,6 +158,8 @@ The coordinator talks to each host process over a pair of pipes: it writes to th
 | Output and payloads                       | Truncated or rejected by the host process before they reach the coordinator (replies by `payloadSize`, output by `outputSize`, diagnostics and feedback to fixed counts and lengths). Artifacts never reach the coordinator; their size is checked against `payloadSize` all the same                                                                                                        |
 | Coordinator memory                        | The CLI reads at most `submission.maxSize` + 1 bytes of a submission. Messages from host processes are length-prefixed; one longer than the most a host process keeping to the limits sends is refused from its header, and that host process is killed. Requests from host processes and replies queued for them are bounded too (see [Coordinator–host channel](#coordinatorhost-channel)) |
 
+Popcorn's BEAM runs with `+Mea min`, allocating with `malloc`. Its own allocators would take large blocks, such as process heaps, from Emscripten's `mmap`, which never frees a block once shrunk: a VM reused for test after test would run out of linear memory.
+
 ### cgroup confinement
 
 The pool confines each sandbox host process in its own cgroup v2, written directly through the cgroup filesystem; there is no dependency on systemd or helper binaries.
@@ -540,7 +542,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 | `:gen_tcp.connect` to an IP address, `:socket.open`                   | `eprotonosupport`, invalid protocol                                                                        |
 | Emscripten `WebSocket` socket emulation                               | not reachable from Erlang; Node without `--permission` would open the connection, `--permission` blocks it |
 | Infinite loops, busy spawned processes                                | stopped by timeouts and `deinit()`                                                                         |
-| Unbounded allocation                                                  | `eheap_alloc` failure at the `maxMemory` cap; the VM exits                                                 |
+| Unbounded allocation                                                  | allocation failure at the `maxMemory` cap; the VM exits                                                    |
 | `System.halt/1`                                                       | the VM exits and is reported as crashed                                                                    |
 | Returning a pid, `&System.halt/0` or a new atom to the grader         | rejected by safe decoding                                                                                  |
 | Redefining the student-side stub to fake results                      | no gain beyond what a lookup table could do; skipping the time limit is caught by host-side timing         |

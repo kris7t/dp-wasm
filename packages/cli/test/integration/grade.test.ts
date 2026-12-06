@@ -87,7 +87,10 @@ void describe(
       );
       // System.halt and memory exhaustion end the VM, not the host process.
       assert.equal(test("evil", "fib(-1) raises ArgumentError").status, "crashed");
-      assert.match(test("evil", "fib(20)").detail ?? "", /eheap_alloc/);
+      assert.match(
+        test("evil", "fib(20)").detail ?? "",
+        /Cannot allocate \d+ bytes of memory \(of type "heap"\)/,
+      );
       // Asking the host to run JavaScript is refused.
       assert.match(test("evil", "square_all").feedback ?? "", /JavaScript interop is disabled/);
       const flood = test("evil", "greet returns :ok");
@@ -887,6 +890,47 @@ void describe(
           student,
         );
       }
+    });
+
+    void it("frees the heaps of a test's processes for the next test in the VM", async () => {
+      // Each test needs a third of the VM's memory, in heaps that grow, are
+      // shrunk and are freed: what BEAM's own allocators would leak.
+      const source = `
+      defmodule Solution do
+        def build(n), do: Task.await(Task.async(fn -> length(build(n, [])) end), :infinity)
+        defp build(0, acc), do: acc
+        defp build(n, acc), do: build(n - 1, [n | acc])
+      end
+      `;
+      const tests = Array.from(
+        { length: 6 },
+        (_, i) => `
+        Sandbox.test "round ${String(i + 1)}" do
+          t ->
+            assert 3_000_000 = Sandbox.call!(t, Solution.build(3_000_000))
+            :pass
+        end
+        `,
+      );
+      const spec = jobSpec(assignment, "heaps", source);
+      const result = await runJob(pool, {
+        ...spec,
+        limits: { ...spec.limits, testTimeoutMs: 20_000 },
+        graders: [
+          {
+            name: "heaps",
+            fileName: "heaps.exs",
+            include: [],
+            source: `import ExUnit.Assertions\nrequire Sandbox\n${tests.join("")}`,
+          },
+        ],
+        isolation: { student: "reset", grader: "reset" },
+      });
+      assert.equal(spec.limits.memoryBytes, 256 * 1024 * 1024);
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.feedback ?? t.detail]),
+        tests.map((_, i) => [`round ${String(i + 1)}`, "passed", undefined]),
+      );
     });
 
     void it("reports zero-point and required tests by the grader's verdict", async () => {

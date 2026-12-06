@@ -15,7 +15,11 @@ export interface PopcornOptions {
   onStdout: (chunk: string) => void;
   onStderr: (chunk: string) => void;
   onError: (event: OtpErrorPayload) => void;
-  beam: { maxMemory: { desktop: string; mobile: string } };
+  beam: {
+    maxMemory: { desktop: string; mobile: string };
+    /** Emulator flags, replacing Popcorn's default scheduler flags. */
+    emulatorArgs: readonly string[];
+  };
 }
 
 export interface PopcornInstance {

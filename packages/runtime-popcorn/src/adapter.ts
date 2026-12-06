@@ -80,6 +80,15 @@ function maxMemory(bytes: number): string {
   return `${String(bytes / MiB)}M`;
 }
 
+/**
+ * Popcorn's default (one scheduler of each kind), with every allocator that
+ * can be disabled (`+Mea min`) so that BEAM allocates with `malloc`. Its own
+ * allocators take large blocks (process heaps over 512 KiB, for example) from
+ * Emscripten's `mmap`, which never gives back a block that was once shrunk:
+ * a VM that runs tests one after another runs out of its linear memory.
+ */
+const EMULATOR_ARGS = ["-S", "1", "-SDcpu", "1", "-SDio", "1", "-Mea", "min"];
+
 /** Bridge timeouts are a backstop only; the host enforces deadlines by disposing. */
 const BRIDGE_SLACK_MS = 5_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -160,7 +169,7 @@ class PopcornVm implements Vm {
           false,
         );
       },
-      beam: { maxMemory: { desktop: memory, mobile: memory } },
+      beam: { maxMemory: { desktop: memory, mobile: memory }, emulatorArgs: EMULATOR_ARGS },
     });
     // `Popcorn.init()` would refuse to start without eval, which only the
     // (disabled) JS interop needs; `boot()` skips that check.
