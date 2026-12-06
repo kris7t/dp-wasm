@@ -428,6 +428,114 @@ void describe(
       );
     });
 
+    void it("defines tests in a compile-only function, as if it were a macro", async () => {
+      // The body compiles into the script with the function's alias, local
+      // import and module attribute; the module itself stays compile-only.
+      const tests = {
+        fileName: "lib/double_tests.ex",
+        source: `
+        defmodule DoubleTests do
+          require Sandbox
+          @factor 2
+
+          def test_all(name, inputs) do
+            import ExUnit.Assertions
+            alias Ref, as: R
+
+            for n <- inputs do
+              expected = R.double(n)
+
+              Sandbox.test "#{name}(#{n})" do
+                t ->
+                  assert {:ok, actual} = Sandbox.call(t, Solution.double(n))
+                  assert actual == @factor * n and actual == expected
+              end
+            end
+          end
+        end
+        `,
+      };
+      const reference = {
+        fileName: "lib/reference.ex",
+        source: "defmodule Ref do\n  def double(n), do: 2 * n\nend\n",
+      };
+      const grader = {
+        name: "function",
+        fileName: "function.exs",
+        include: [],
+        compileOnly: [reference, tests],
+        source: `
+        DoubleTests.test_all("double", [1, 2])
+        DoubleTests.test_all("again", [3])
+        `,
+      };
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.ok(compiled);
+      const spec = jobSpec(
+        assignment,
+        "function",
+        "defmodule Solution do\n  def double(n), do: n + n\nend\n",
+      );
+      const result = await runJob(pool, { ...spec, graders: [compiled] });
+      assert.equal(result.status, "graded");
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status]),
+        [
+          ["double(1)", "passed"],
+          ["double(2)", "passed"],
+          ["again(3)", "passed"],
+        ],
+      );
+    });
+
+    void it("registers tests from functions only while the grader compiles", async () => {
+      const late = {
+        fileName: "lib/late.ex",
+        source: `
+        defmodule Late do
+          require Sandbox
+
+          def register do
+            Sandbox.test "late" do
+              _t -> :pass
+            end
+          end
+        end
+        `,
+      };
+      const grader = {
+        name: "late",
+        fileName: "late.exs",
+        include: [late],
+        compileOnly: [],
+        source: `
+        require Sandbox
+
+        Sandbox.test "registers another test" do
+          _t -> Late.register()
+        end
+        `,
+      };
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.ok(compiled);
+      const spec = jobSpec(assignment, "late", "defmodule Solution do\nend\n");
+      const result = await runJob(pool, { ...spec, graders: [compiled] });
+      const [only] = result.tests;
+      assert.equal(result.tests.length, 1);
+      assert.equal(only?.status, "grader_error");
+      assert.match(only.detail ?? "", /Sandbox\.test in Late defines a test only when called/);
+    });
+
     void it("keeps compile-only modules out of compiled graders", async () => {
       const grader = {
         name: "leaky",

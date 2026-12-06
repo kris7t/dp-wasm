@@ -68,9 +68,35 @@ defmodule Sandbox do
   The name and the options are evaluated when the test is registered. The
   body can use the variables around it (`n` and `expected` above): their
   values are captured then, and must be plain data (no pids, references,
-  ports or funs). `Sandbox.test` can only be used at the top level of a
-  grader script, in loops and other expressions there, or in macros used
-  there.
+  ports or funs).
+
+  `Sandbox.test` can be used at the top level of a grader script, in loops
+  and other expressions there, and in macros and functions used there, e.g.
+  from a compile-only file:
+
+      defmodule FibTests do
+        import ExUnit.Assertions
+        require Sandbox
+
+        def test_all(inputs) do
+          for n <- inputs do
+            expected = FibReference.fib(n)
+
+            Sandbox.test "fib(\#{n})" do
+              t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.fib(n))
+            end
+          end
+        end
+      end
+
+      # In the grader script:
+      FibTests.test_all([0, 1, 20])
+
+  A test body in a function is compiled into the grader script, as if the
+  function were a macro: it can use the function's variables, aliases,
+  imports and module attributes, but not the functions of its module, which
+  run only while the grader is compiled. Such a function registers tests
+  only when called at the top level of a grader script.
 
   Each arrow clause receives the `Sandbox.Test`. A test scores only what its
   body explicitly awards:
@@ -111,12 +137,6 @@ defmodule Sandbox do
       raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
     end
 
-    if __CALLER__.function != nil do
-      raise ArgumentError,
-            "Sandbox.test defines a test at the top level of a grader script, " <>
-              "not inside a function (#{inspect(__CALLER__.module)})"
-    end
-
     clauses = Enum.map(clauses, &explicit_result/1)
 
     # The variables of the surrounding code the body uses: their values when
@@ -124,7 +144,33 @@ defmodule Sandbox do
     # not a map: a macro's hygienic variable may share a name with another.
     captured = Sandbox.Plan.captured(clauses, __CALLER__)
     values = Enum.map(captured, fn {name, _, _} = var -> {name, var} end)
-    callback = Macro.escape({:fn, [line: __CALLER__.line], clauses}, unquote: true)
+    callback = {:fn, [line: __CALLER__.line], clauses}
+
+    if __CALLER__.function == nil do
+      top_level_test(name, opts, values, callback)
+    else
+      # In a function called at the script's top level: the body is kept as
+      # code, and defined in the script's module when the function runs, as
+      # if the function were a macro. So the function's module may be
+      # compile-only, like a macro's.
+      caller = __CALLER__
+      site = {caller.module, Sandbox.Plan.next_body(caller.module), caller.file, caller.line}
+      definition = Sandbox.Plan.definition(caller, values, callback)
+
+      quote do
+        Sandbox.Plan.register(
+          unquote(Macro.escape(site)),
+          unquote(Macro.escape(definition)),
+          unquote(name),
+          unquote(opts),
+          unquote(values)
+        )
+      end
+    end
+  end
+
+  defp top_level_test(name, opts, values, callback) do
+    callback = Macro.escape(callback, unquote: true)
     pattern = Macro.escape(values)
 
     # Runs as the script's top level runs (once, when the grader is compiled):

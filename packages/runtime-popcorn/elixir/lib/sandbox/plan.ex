@@ -2,11 +2,15 @@ defmodule Sandbox.Plan do
   @moduledoc false
   # A compiled grader script's tests. The script becomes the body of a module,
   # so its top level runs once, when the grader is compiled; `Sandbox.test`
-  # registers each test there, with the values its body captures, and defines
-  # the body as a function of them. `__tests__/0` is the plan the host gets;
+  # registers each test then, with the values its body captures, and defines
+  # the body as a function of them in the script's module: directly at its
+  # top level, or when a function called there runs (see `register/5`), as if
+  # the function were a macro. `__tests__/0` is the plan the host gets;
   # `run_test/1` runs one test, in a grader VM reset after each test.
 
   @compiling {__MODULE__, :compiling}
+  # The environment of the grader module being compiled, at its top level.
+  @grader {__MODULE__, :grader}
   @modules {__MODULE__, :modules}
 
   @doc "Compiles a grader script into `module` (see `__before_compile__/1`)."
@@ -18,6 +22,7 @@ defmodule Sandbox.Plan do
           @moduledoc false
           @before_compile Sandbox.Plan
           Module.register_attribute(__MODULE__, :sandbox_tests, accumulate: true)
+          Sandbox.Plan.__grader__(__ENV__)
           unquote(script)
         end
       end
@@ -28,8 +33,12 @@ defmodule Sandbox.Plan do
       Code.compile_quoted(quoted, file)
     after
       Process.delete(@compiling)
+      Process.delete(@grader)
     end
   end
+
+  @doc false
+  def __grader__(env), do: Process.put(@grader, env)
 
   @doc """
   Records the modules of the grader loaded into this VM (its script and
@@ -72,17 +81,95 @@ defmodule Sandbox.Plan do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   @doc """
-  Registers a test of the script being compiled; returns the name of the
-  function its body is defined as.
+  A new name for a function of `module` that a test body is defined as.
+  """
+  @spec next_body(module()) :: atom()
+  def next_body(module) do
+    count = Module.get_attribute(module, :sandbox_body_count) || 0
+    Module.put_attribute(module, :sandbox_body_count, count + 1)
+    :"__sandbox_test_#{count}__"
+  end
+
+  @doc """
+  The definition of a test body in a function (see `register/5`): the pattern
+  of its captured values, and its arrow clauses, preceded by the aliases,
+  requires and imports of `env`, since it will be compiled in the grader. Its
+  module attributes are read now, as in the function.
+  """
+  @spec definition(Macro.Env.t(), [{atom(), Macro.t()}], Macro.t()) :: Macro.t()
+  def definition(env, values, callback) do
+    callback =
+      Macro.prewalk(callback, fn
+        {:@, _, [{name, _, context}]} when is_atom(name) and is_atom(context) ->
+          Macro.escape(Module.get_attribute(env.module, name))
+
+        node ->
+          node
+      end)
+
+    aliases =
+      for {as, module} <- env.aliases,
+          do: quote(do: alias(unquote(module), as: unquote(as), warn: false))
+
+    requires = for module <- env.requires, do: quote(do: require(unquote(module)))
+
+    imports =
+      for {module, imported} <- Enum.group_by(env.functions ++ env.macros, &elem(&1, 0)) do
+        only = Enum.flat_map(imported, &elem(&1, 1))
+        quote do: import(unquote(module), only: unquote(only), warn: false)
+      end
+
+    {values, {:__block__, [], aliases ++ requires ++ imports ++ [callback]}}
+  end
+
+  @doc """
+  Registers a test of the script being compiled, at its top level; returns
+  the name of the function its body is to be defined as.
   """
   @spec register(module(), term(), term(), [{atom(), term()}]) :: atom()
   def register(module, name, opts, values) do
     unless Module.has_attribute?(module, :sandbox_tests) do
       raise ArgumentError,
             "Sandbox.test defines a test at the top level of a grader script, " <>
-              "not in another module (#{inspect(module)})"
+              "or in a function or macro used there, not in another module's body " <>
+              "(#{inspect(module)})"
     end
 
+    body = next_body(module)
+    add(module, body, name, opts, values)
+    body
+  end
+
+  @doc """
+  Registers a test from a function (`site` is where in it `Sandbox.test`
+  is) called at the top level of the script being compiled, defining its body
+  in the script's module like a test at the top level, once per site.
+  """
+  @spec register(term(), {Macro.t(), Macro.t()}, term(), term(), [{atom(), term()}]) :: :ok
+  def register({module, _, file, line} = site, {pattern, block}, name, opts, values) do
+    grader = Process.get(@grader)
+
+    unless grader && Module.open?(grader.module) do
+      raise ArgumentError,
+            "Sandbox.test in #{inspect(module)} defines a test only when called at the " <>
+              "top level of a grader script, while it is compiled"
+    end
+
+    sites = Module.get_attribute(grader.module, :sandbox_sites) || %{}
+
+    body =
+      Map.get_lazy(sites, site, fn ->
+        body = next_body(grader.module)
+        Module.put_attribute(grader.module, :sandbox_sites, Map.put(sites, site, body))
+        definition = quote do: def(unquote(body)(unquote(pattern)), do: unquote(block))
+        Code.eval_quoted(definition, [], %{grader | file: file, line: line})
+        body
+      end)
+
+    add(grader.module, body, name, opts, values)
+  end
+
+  defp add(grader, body, name, opts, values) do
     unless is_binary(name) and name != "" and String.length(name) <= 500,
       do: raise(ArgumentError, "a test name must be a string of 1 to 500 characters")
 
@@ -103,9 +190,7 @@ defmodule Sandbox.Plan do
       data!(value, "variable #{var}, which test #{inspect(name)} uses,")
     end
 
-    body = :"__sandbox_test_#{length(Module.get_attribute(module, :sandbox_tests))}__"
-    Module.put_attribute(module, :sandbox_tests, {body, name, opts, values})
-    body
+    Module.put_attribute(grader, :sandbox_tests, {body, name, opts, values})
   end
 
   @doc """
