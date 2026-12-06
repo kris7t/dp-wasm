@@ -29,35 +29,35 @@ const byteSize = z.union([z.string(), z.number()]).transform((value, ctx) => {
 /** Resource limits for grading one submission. */
 export interface Limits {
   /** Compiling the submission (runs student compile-time code). */
-  compileTimeoutMs: number;
+  readonly compileTimeoutMs: number;
   /** Loading the compiled submission into a fresh VM for a test. */
-  loadTimeoutMs: number;
+  readonly loadTimeoutMs: number;
   /** Cumulative time budget for student VM requests in a test. */
-  testTimeoutMs: number;
+  readonly testTimeoutMs: number;
   /** Default wall-clock budget for one grader test case. */
-  graderTimeoutMs: number;
+  readonly graderTimeoutMs: number;
   /** Compiling a grader, once per assignment, including what it precomputes. */
-  graderCompileTimeoutMs: number;
+  readonly graderCompileTimeoutMs: number;
   /** Wall-clock deadline for grading one submission, all graders included. */
-  jobTimeoutMs: number;
+  readonly jobTimeoutMs: number;
   /** Maximum Wasm memory of a student VM. */
-  memoryBytes: number;
+  readonly memoryBytes: number;
   /** Maximum Wasm memory of a grader VM. */
-  graderMemoryBytes: number;
+  readonly graderMemoryBytes: number;
   /** Combined stdout and stderr a student VM may write during compilation or one test. */
-  outputBytes: number;
+  readonly outputBytes: number;
   /** Size of a call payload or reply, or a compiled submission. */
-  payloadBytes: number;
+  readonly payloadBytes: number;
   /**
    * Size of a compiled grader, which may embed what it precomputes, such as
    * expected answers from a compile-only reference solution. Checked when
    * the grader is compiled: a grader compiled ahead keeps that check, and
    * jobs don't check it again.
    */
-  graderArtifactBytes: number;
+  readonly graderArtifactBytes: number;
 }
 
-export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
+export const DEFAULT_LIMITS: Limits = Object.freeze({
   compileTimeoutMs: 10_000,
   loadTimeoutMs: 5_000,
   testTimeoutMs: 2_000,
@@ -112,11 +112,11 @@ export const IsolationMode = z.enum(["vm", "reset", "none"]);
 export type IsolationMode = z.infer<typeof IsolationMode>;
 
 export interface Isolation {
-  student: IsolationMode;
-  grader: IsolationMode;
+  readonly student: IsolationMode;
+  readonly grader: IsolationMode;
 }
 
-export const DEFAULT_ISOLATION: Readonly<Isolation> = Object.freeze({
+export const DEFAULT_ISOLATION: Isolation = Object.freeze({
   student: "vm",
   grader: "reset",
 });
@@ -158,7 +158,7 @@ export const MinScore = z.union([
     return { kind: "percent" as const, percent };
   }),
 ]);
-export type MinScore = z.output<typeof MinScore>;
+export type MinScore = Readonly<z.output<typeof MinScore>>;
 
 export const GraderSpec = z.strictObject({
   name: z.string().min(1),
@@ -183,7 +183,7 @@ export const GraderSpec = z.strictObject({
   /** Without it, and without required tests, the grader's verdict is `none`. */
   minScore: MinScore.optional(),
 });
-export type GraderSpec = z.infer<typeof GraderSpec>;
+export type GraderSpec = DeepReadonly<z.infer<typeof GraderSpec>>;
 
 export const AssignmentManifest = z.strictObject({
   $schema: z.string().optional(),
@@ -204,7 +204,8 @@ export const AssignmentManifest = z.strictObject({
       error: "grader names must be unique",
     }),
 });
-export type AssignmentManifest = z.infer<typeof AssignmentManifest>;
+/** A parsed manifest, frozen (see {@link parseAssignmentManifest}). */
+export type AssignmentManifest = DeepReadonly<z.infer<typeof AssignmentManifest>>;
 
 export class ManifestError extends Error {
   override name = "ManifestError";
@@ -222,10 +223,17 @@ export function parseAssignmentManifest(json: unknown): AssignmentManifest {
 }
 
 /** `value`, with every object and array in it frozen. */
-function deepFreeze<T>(value: T): T {
+function deepFreeze<T>(value: T): DeepReadonly<T> {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
     for (const field of Object.values(value)) deepFreeze(field);
     Object.freeze(value);
   }
-  return value;
+  return value as DeepReadonly<T>;
 }
+
+/** `T` with every object and array in it read-only, as a deeply frozen value's are. */
+export type DeepReadonly<T> = T extends readonly (infer E)[]
+  ? readonly DeepReadonly<E>[]
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;

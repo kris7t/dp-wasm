@@ -90,6 +90,14 @@ export interface ProcessPoolOptions {
 
 const MiB = 1024 * 1024;
 
+/** A pool's options, defaults filled in: frozen, with frozen copies of its sizes per role. */
+type PoolSettings = Readonly<
+  Required<Omit<ProcessPoolOptions, "user" | "vmMemoryBytes" | "maxMessageBytes">> & {
+    vmMemoryBytes: Readonly<Record<VmRole, number>>;
+    maxMessageBytes: Readonly<Record<VmRole, number>>;
+  }
+>;
+
 /** A frozen copy of a size per role. */
 function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<VmRole, number>> {
   return Object.freeze({ student, grader });
@@ -108,7 +116,7 @@ function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<V
  * its host process, or a reply does to a grader's, affects that job only.
  */
 export class ProcessPool implements VmProvider {
-  readonly #options: Required<Omit<ProcessPoolOptions, "user">>;
+  readonly #options: PoolSettings;
   readonly #confiner: Confiner;
   #landlock?: Promise<Landlock>;
   /** Host processes not released yet. */

@@ -64,7 +64,7 @@ export interface ConfinerOptions {
   confine: ConfineMode;
   user: SandboxUser;
   /** Maximum Wasm memory of one VM, per role. */
-  vmMemoryBytes: Record<VmRole, number>;
+  vmMemoryBytes: Readonly<Record<VmRole, number>>;
   /** Memory a VM needs besides its Wasm memory. */
   vmOverheadBytes: number;
   /** CPUs a job's host processes may use together. */

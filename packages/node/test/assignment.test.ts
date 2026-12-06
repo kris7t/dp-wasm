@@ -49,6 +49,18 @@ void describe("loadAssignment", () => {
     );
   });
 
+  void it("passes on the manifest's limits and isolation read-only", async () => {
+    const spec = jobSpec(await loadAssignment(await assignment()), "s.exs", "");
+    assert.throws(() => {
+      // @ts-expect-error The limits are read-only.
+      spec.limits.memoryBytes = 1;
+    }, TypeError);
+    assert.throws(() => {
+      // @ts-expect-error The isolation is read-only.
+      spec.isolation.student = "none";
+    }, TypeError);
+  });
+
   void it("refuses a runtime host processes don't run", async () => {
     await assert.rejects(loadAssignment(await assignment({ runtime: "swipl" })), {
       name: "ManifestError",

@@ -89,14 +89,24 @@ void describe("parseAssignmentManifest", () => {
       ...minimal,
       graders: [{ ...minimal.graders[0], minScore: 2 }],
     });
+    // Neither TypeScript nor the runtime lets them change.
     assert.throws(() => {
-      (manifest.limits as { memoryBytes: number }).memoryBytes = 1;
+      // @ts-expect-error The limits are read-only.
+      manifest.limits.memoryBytes = 1;
+    }, TypeError);
+    const minScore = manifest.graders[0]?.minScore;
+    assert.ok(minScore?.kind === "points");
+    assert.throws(() => {
+      // @ts-expect-error A minimum score is read-only.
+      minScore.points = 1;
     }, TypeError);
     assert.throws(() => {
-      (manifest.graders[0]?.minScore as { points: number }).points = 1;
+      // @ts-expect-error The isolation is read-only.
+      manifest.isolation.student = "none";
     }, TypeError);
     assert.throws(() => {
-      (manifest.isolation as { student: string }).student = "none";
+      // @ts-expect-error The graders are read-only.
+      manifest.graders.length = 0;
     }, TypeError);
   });
 

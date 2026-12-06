@@ -15,19 +15,19 @@ import type { Artifact } from "../vm.ts";
  * isn't one.
  */
 export class Plan {
-  readonly #tests: readonly Readonly<PlannedTest>[];
-  readonly #minScore: Readonly<MinScore> | undefined;
+  readonly #tests: readonly PlannedTest[];
+  readonly #minScore: MinScore | undefined;
 
   private constructor(tests: PlannedTest[], minScore: MinScore | undefined) {
     this.#tests = Object.freeze(tests.map((test) => Object.freeze(test)));
     this.#minScore = minScore === undefined ? undefined : Object.freeze(minScore);
   }
 
-  get tests(): readonly Readonly<PlannedTest>[] {
+  get tests(): readonly PlannedTest[] {
     return this.#tests;
   }
 
-  get minScore(): Readonly<MinScore> | undefined {
+  get minScore(): MinScore | undefined {
     return this.#minScore;
   }
 

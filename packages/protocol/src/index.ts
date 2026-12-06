@@ -12,6 +12,7 @@ export {
   parseByteSize,
   Visibility,
 } from "./assignment.ts";
+export type { DeepReadonly } from "./assignment.ts";
 export { Timeout } from "./duration.ts";
 export {
   BeginTestReply,

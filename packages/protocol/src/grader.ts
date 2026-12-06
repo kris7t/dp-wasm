@@ -56,7 +56,7 @@ export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 export const PlannedTest = z
   .strictObject(testFields)
   .refine(requiredScoreWithinMax, requiredScoreAboveMax);
-export type PlannedTest = z.infer<typeof PlannedTest>;
+export type PlannedTest = Readonly<z.infer<typeof PlannedTest>>;
 
 export const CallRequest = z.strictObject({
   type: z.literal("call"),
