@@ -16,6 +16,7 @@ import { HostLostError, type VmProvider } from "../vm.ts";
 import { compile } from "./compile.ts";
 import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
+import { buildProblem } from "./plan.ts";
 import type { JobSpec } from "./spec.ts";
 import { recordUnrunTests } from "./test-session.ts";
 import { plansOf, summarize } from "./verdict.ts";
@@ -111,6 +112,17 @@ async function attempt(
     jobDeadline,
   });
   try {
+    // Checked again, also before a submission that doesn't compile gets a
+    // verdict: a grader compiled ahead may come with another minimum score,
+    // or limits, than it was compiled with.
+    for (const grader of spec.graders) {
+      if (grader.build === undefined) continue;
+      const problem = buildProblem(grader.build, grader.minScore, spec.limits.graderArtifactBytes);
+      if (problem !== null) {
+        return { result: finish("grader_error", compileResult, `${grader.name}: ${problem}`) };
+      }
+    }
+
     // The caller may have read only the first `maxBytes + 1` bytes.
     if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
       return {

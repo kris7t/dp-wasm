@@ -1533,6 +1533,25 @@ void describe("verdicts", () => {
     }
   });
 
+  void it("checks the minimum score of a grader compiled ahead, before any verdict", async () => {
+    const { provider } = setup({ g: [ending("a", 1, fail)] });
+    const job = spec("S", ["g"]);
+    const [compiled] = await compileGraders(provider, "fake", job.graders, job.limits);
+    assert.ok(compiled);
+    for (const source of ["S", "SYNTAX ERROR"]) {
+      for (const [minScore, problem] of [
+        [points(1e-10), "invalid minimum score: 1e-10"],
+        [points(2), "the minimum score, 2, is above the grader's maximum, 1"],
+      ] as const) {
+        const graders = [{ ...compiled, minScore }];
+        const result = await runJob(provider, { ...job, source, graders });
+        assert.equal(result.status, "grader_error");
+        assert.ok((result.error ?? "").startsWith(`g: ${problem}`), result.error ?? "no error");
+        assert.equal(result.verdict.kind, "error");
+      }
+    }
+  });
+
   void it("refuses a minimum score the grader's tests can't reach, or that means nothing", async () => {
     const { provider } = setup({ g: [ending("a", 2, pass), ending("zero", 0, pass)] });
     const above = withMinScore("S", ["g"], points(3));
