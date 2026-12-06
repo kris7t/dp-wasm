@@ -496,6 +496,64 @@ void describe(
       assert.match(bug?.detail ?? "", /\n {4}results\.exs:\d+: /);
     });
 
+    void it("resets the grader VM between a grader's tests", async () => {
+      const spec = jobSpec(assignment, "reset", "defmodule Solution do\n  def id(x), do: x\nend\n");
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "reset",
+            fileName: "reset.exs",
+            include: [],
+            source: `
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "leaves state behind" do
+              _ ->
+                parent = self()
+                spawn(fn ->
+                  Process.register(self(), :leftover)
+                  IO.puts("output of a process the test started")
+                  send(parent, :registered)
+                  Process.sleep(:infinity)
+                end)
+                receive do
+                  :registered -> :ok
+                end
+                :ets.new(:leftover_table, [:named_table, :public])
+                Code.compile_string("defmodule Leftover do\n  def x, do: 1\nend\n")
+                Application.put_env(:elixir, :leftover, true)
+                # Not reset, so it shows that the next test runs in this VM.
+                :persistent_term.put(:leftover_vm, true)
+                IO.puts("output of the test")
+                :pass
+            end
+
+            Sandbox.test "finds none of it" do
+              _ ->
+                assert :persistent_term.get(:leftover_vm, false)
+                assert Process.whereis(:leftover) == nil
+                assert :ets.whereis(:leftover_table) == :undefined
+                refute Code.ensure_loaded?(Leftover)
+                assert Application.get_env(:elixir, :leftover) == nil
+                :pass
+            end
+            `,
+          },
+        ],
+      });
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.feedback ?? t.detail]),
+        [
+          ["leaves state behind", "passed", undefined],
+          ["finds none of it", "passed", undefined],
+        ],
+      );
+      assert.match(result.log ?? "", /output of a process the test started/);
+      assert.match(result.log ?? "", /output of the test/);
+    });
+
     void it("rejects a test's max_score outside the protocol's range", async () => {
       const grader = {
         name: "weights",

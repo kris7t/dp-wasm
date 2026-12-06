@@ -1,6 +1,7 @@
 /**
- * Running one grader: each test of its plan in a fresh grader VM, serving its
- * requests with a {@link TestSession}.
+ * Running one grader: each test of its plan, serving its requests with a
+ * {@link TestSession}, in a grader VM that the grader's tests share as long
+ * as it resets after each.
  */
 import type { TestResult } from "@dp-wasm/protocol";
 
@@ -20,9 +21,8 @@ export type GradeOutcome = { kind: "ok" } | { kind: "error" | "infrastructure"; 
 type Build = NonNullable<GraderSource["build"]>;
 
 /**
- * Runs the grader's tests in order, each in a fresh grader VM, and records
- * each: a test whose grader fails or times out is recorded as such, and the
- * next one still runs.
+ * Runs the grader's tests in order and records each: a test whose grader
+ * fails or times out is recorded as such, and the next one still runs.
  */
 export async function grade(
   leases: Leases,
@@ -35,90 +35,179 @@ export async function grade(
 ): Promise<GradeOutcome> {
   const build = grader.build ?? (await buildGrader(leases, spec, grader, jobDeadline));
   if (!("artifact" in build)) return build;
-  for (const [index, planned] of build.tests.entries()) {
-    const session = new TestSession({
-      leases,
-      spec,
-      grader: grader.name,
-      planned,
-      index,
-      artifact: compiled.artifact,
-      jobDeadline,
-      tests,
-    });
-    const outcome = await gradeTest(leases, spec, build, index, planned, session, jobDeadline, log);
-    if (outcome.kind !== "ok") return outcome;
+  const vms = new GraderVms(leases, spec, log);
+  try {
+    for (const [index, planned] of build.tests.entries()) {
+      const session = new TestSession({
+        leases,
+        spec,
+        grader: grader.name,
+        planned,
+        index,
+        artifact: compiled.artifact,
+        jobDeadline,
+        tests,
+      });
+      const outcome = await gradeTest(vms, spec, build, index, planned, session, jobDeadline);
+      if (outcome.kind !== "ok") return outcome;
+    }
+    return { kind: "ok" };
+  } finally {
+    await vms.close();
   }
-  return { kind: "ok" };
+}
+
+/**
+ * The grader VMs of one grader's tests: a VM that reset after a test runs the
+ * next one, which saves booting a VM per test. Their output goes to the job's
+ * log once they stop.
+ */
+class GraderVms {
+  readonly #leases: Leases;
+  readonly #spec: JobSpec;
+  readonly #log: string[];
+  #idle: Vm | undefined;
+
+  constructor(leases: Leases, spec: JobSpec, log: string[]) {
+    this.#leases = leases;
+    this.#spec = spec;
+    this.#log = log;
+  }
+
+  /** The VM of the previous test, if it reset, or a fresh one. */
+  async take(): Promise<{ vm: Vm; reused: boolean }> {
+    const vm = this.#idle;
+    this.#idle = undefined;
+    if (vm !== undefined) return { vm, reused: true };
+    return { vm: await this.#leases.lease(vmOptions("grader", this.#spec.limits)), reused: false };
+  }
+
+  /** Keeps `vm` for the next test. */
+  keep(vm: Vm): void {
+    this.#idle = vm;
+  }
+
+  /** Stops `vm`, and logs its output. */
+  async stop(vm: Vm): Promise<void> {
+    const exit = await stopVm(vm);
+    this.#log.push(exit?.output?.map(([, text]) => text).join("") ?? "");
+  }
+
+  async close(): Promise<void> {
+    const vm = this.#idle;
+    this.#idle = undefined;
+    if (vm !== undefined) await this.stop(vm);
+  }
 }
 
 async function gradeTest(
-  leases: Leases,
+  vms: GraderVms,
   spec: JobSpec,
   build: Build,
   index: number,
   planned: PlannedTest,
   session: TestSession,
   jobDeadline: Deadline,
-  log: string[],
 ): Promise<GradeOutcome> {
-  if (jobDeadline.expired) {
-    await session.close("Grading timed out.");
-    return { kind: "ok" };
-  }
-  let vm: Vm;
-  try {
-    vm = await leases.lease(vmOptions("grader", spec.limits));
-  } catch (error) {
-    if (!(error instanceof JobExpiredError)) throw error;
-    await session.close("Grading timed out.");
-    return { kind: "ok" };
-  }
-
-  // The test's grader deadline runs from beginTest; this one also covers
-  // loading the grader before it.
-  const graderTimeoutMs = planned.graderTimeoutMs ?? spec.limits.graderTimeoutMs;
-  const testDeadline = new Deadline(graderTimeoutMs + spec.limits.loadTimeoutMs);
-  try {
-    void vm.exited.then((exit) => {
-      if (exit.reason === "host_lost") session.loseHost(exit.detail);
-    });
-    const run = within(
-      vm.runGrader(build.artifact, index, session, jobDeadline.remaining()),
-      jobDeadline,
-      testDeadline,
-    );
-    const outcome = await Promise.race([run, session.graderTimedOut, session.hostLost]);
-    const exited = stopVm(vm);
-
-    let detail = "The grader did not end the test.";
-    if (outcome === EXPIRED) {
-      detail =
-        jobDeadline.remaining() === 0
-          ? "Grading timed out."
-          : `The grader did not run the test within ${String(graderTimeoutMs)} ms.`;
-    } else if (typeof outcome === "object" && !outcome.ok) {
-      if (outcome.failure.kind === "host_lost") session.loseHost(outcome.failure.detail);
-      detail = `The grader VM failed: ${describeFailure(outcome.failure)}.`;
-    } else if (typeof outcome === "object" && !outcome.value.ok) {
-      detail = `The grader failed: ${truncate(outcome.value.error, MAX_TEXT)}`;
+  for (;;) {
+    if (jobDeadline.expired) {
+      await session.close("Grading timed out.");
+      return { kind: "ok" };
     }
-    await session.close(detail);
-    log.push((await exited)?.output?.map(([, text]) => text).join("") ?? "");
+    let vm: Vm;
+    let reused: boolean;
+    try {
+      ({ vm, reused } = await vms.take());
+    } catch (error) {
+      if (!(error instanceof JobExpiredError)) throw error;
+      await session.close("Grading timed out.");
+      return { kind: "ok" };
+    }
 
-    const lost = session.lost;
-    if (lost !== undefined || outcome === HOST_LOST) {
-      throw new HostLostError(lost ?? "the host process exited");
+    // The test's grader deadline runs from beginTest; this one also covers
+    // loading the grader before it.
+    const graderTimeoutMs = planned.graderTimeoutMs ?? spec.limits.graderTimeoutMs;
+    const testDeadline = new Deadline(graderTimeoutMs + spec.limits.loadTimeoutMs);
+    let kept = false;
+    let retry = false;
+    try {
+      const unsubscribe = onHostLost(vm, session);
+      const run = within(
+        vm.runGrader(build.artifact, index, session, jobDeadline.remaining()),
+        jobDeadline,
+        testDeadline,
+      );
+      const outcome = await Promise.race([run, session.graderTimedOut, session.hostLost]);
+      unsubscribe();
+
+      // The VM of the previous test stopped since (e.g. its output exceeded
+      // the limit just then): the test gets a fresh one.
+      if (
+        reused &&
+        !session.begun &&
+        typeof outcome === "object" &&
+        !outcome.ok &&
+        outcome.failure.kind !== "host_lost"
+      ) {
+        retry = true;
+        await vms.stop(vm);
+        continue;
+      }
+
+      const keep =
+        typeof outcome === "object" &&
+        outcome.ok &&
+        outcome.value.reusable &&
+        session.lost === undefined &&
+        session.infrastructureError === undefined;
+      // Stopped before the test is closed, so that a grader that timed out
+      // can't send more requests.
+      const stopped = keep ? undefined : vms.stop(vm);
+
+      let detail = "The grader did not end the test.";
+      if (outcome === EXPIRED) {
+        detail =
+          jobDeadline.remaining() === 0
+            ? "Grading timed out."
+            : `The grader did not run the test within ${String(graderTimeoutMs)} ms.`;
+      } else if (typeof outcome === "object" && !outcome.ok) {
+        if (outcome.failure.kind === "host_lost") session.loseHost(outcome.failure.detail);
+        detail = `The grader VM failed: ${describeFailure(outcome.failure)}.`;
+      } else if (typeof outcome === "object" && !outcome.value.ok) {
+        detail = `The grader failed: ${truncate(outcome.value.error, MAX_TEXT)}`;
+      }
+      await session.close(detail);
+      await stopped;
+
+      const lost = session.lost;
+      if (lost !== undefined || outcome === HOST_LOST) {
+        throw new HostLostError(lost ?? "the host process exited");
+      }
+      if (session.infrastructureError !== undefined) {
+        return { kind: "infrastructure", error: session.infrastructureError };
+      }
+      if (keep) {
+        vms.keep(vm);
+        kept = true;
+      }
+      return { kind: "ok" };
+    } finally {
+      testDeadline.cancel();
+      if (!kept) vm.dispose();
+      if (!retry) await session.close("The grader stopped before ending the test.");
     }
-    if (session.infrastructureError !== undefined) {
-      return { kind: "infrastructure", error: session.infrastructureError };
-    }
-    return { kind: "ok" };
-  } finally {
-    testDeadline.cancel();
-    vm.dispose();
-    await session.close("The grader stopped before ending the test.");
   }
+}
+
+/** Reports the loss of `vm`'s host process to `session`, until unsubscribed. */
+function onHostLost(vm: Vm, session: TestSession): () => void {
+  let subscribed = true;
+  void vm.exited.then((exit) => {
+    if (subscribed && exit.reason === "host_lost") session.loseHost(exit.detail);
+  });
+  return () => {
+    subscribed = false;
+  };
 }
 
 /**

@@ -86,8 +86,8 @@ export const CallOutcome = z.union([
 ]);
 export const GraderRunOutcome = outcome(
   z.union([
-    z.strictObject({ ok: z.literal(true) }),
-    z.strictObject({ ok: z.literal(false), error: z.string() }),
+    z.strictObject({ ok: z.literal(true), reusable: z.boolean() }),
+    z.strictObject({ ok: z.literal(false), error: z.string(), reusable: z.boolean() }),
   ]),
 );
 export const GraderBuildOutcome = outcome(

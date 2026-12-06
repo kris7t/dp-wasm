@@ -9,7 +9,8 @@
  *   registered, doesn't compile. `graderBuilds` counts these.
  * - `runGrader`: runs one test of the grader (which does its own
  *   `beginTest` and `endTest`); the included files' names are recorded in
- *   `includes`.
+ *   `includes`. The VM then reports being reset, unless the test says
+ *   otherwise (`reset`), and stops if the test says so (`stop`).
  */
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -20,6 +21,7 @@ import {
   EXPIRED,
   type GraderBuild,
   type GraderCode,
+  type GraderRun,
   type Outcome,
   type RuntimeAdapter,
   type Vm,
@@ -35,6 +37,10 @@ export interface FakeTest {
   maxScore?: number;
   timeoutMs?: number;
   graderTimeoutMs?: number;
+  /** Whether the VM resets after the test (default true). */
+  reset?: boolean;
+  /** Stops the VM after the test, as if its output had exceeded the limit just then. */
+  stop?: boolean;
   run: (host: GraderHost) => Promise<void>;
 }
 
@@ -196,16 +202,23 @@ export class FakeVm implements Vm {
     artifact: Uint8Array,
     index: number,
     host: GraderHost,
-  ): Promise<Outcome<{ ok: true } | { ok: false; error: string }>> {
+  ): Promise<Outcome<GraderRun>> {
+    const dead = this.#dead<GraderRun>();
+    if (dead !== undefined) return dead;
     const build = JSON.parse(str(artifact)) as { source: string; include: string[] };
     this.#runtime.includes.push(build.include);
     const test = this.#runtime.graders.get(build.source)?.[index];
-    if (test === undefined) return { ok: true, value: { ok: false, error: "no such test" } };
+    if (test === undefined) {
+      return { ok: true, value: { ok: false, error: "no such test", reusable: false } };
+    }
+    const reusable = test.reset ?? true;
     try {
       await test.run(host);
-      return { ok: true, value: { ok: true } };
+      return { ok: true, value: { ok: true, reusable } };
     } catch (error) {
-      return { ok: true, value: { ok: false, error: String(error) } };
+      return { ok: true, value: { ok: false, error: String(error), reusable } };
+    } finally {
+      if (test.stop === true) this.#stop({ reason: "output_limit" });
     }
   }
 

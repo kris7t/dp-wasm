@@ -12,9 +12,11 @@ defmodule DpPopcorn.Server do
       (left out of the artifact), the included files in order, then the
       grader script, whose top level runs then and registers its tests, into
       an artifact (the modules' binaries)
-    * `["grade", artifact, index]` (grader VM): loads a compiled grader and
-      runs its test number `index`, in the order of the plan `compileGrader`
-      returns
+    * `["grade", artifact, index]` (grader VM): loads a compiled grader
+      (unless this VM already has it) and runs its test number `index`, in
+      the order of the plan `compileGrader` returns; then resets the VM (see
+      `DpPopcorn.Reset`), so that it can run another test of the grader, and
+      replies whether that worked as `reset`
 
   Compiling and grading run in separate processes so that the server can
   always reply. Calls are handled one at a time, in the session process. None
@@ -113,26 +115,56 @@ defmodule DpPopcorn.Server do
     |> Sandbox.Plan.compile(DpGrader.Script, file)
   end
 
+  @loaded_grader {__MODULE__, :loaded_grader}
+
   defp grade(artifact, index) do
-    {pid, ref} =
-      spawn_monitor(fn ->
-        # From the host, built from the assignment's code alone: trusted.
-        modules = artifact |> Base.decode64!() |> :erlang.binary_to_term()
+    case load_grader(artifact) do
+      :ok ->
+        scope = DpPopcorn.Reset.scope()
 
-        for {mod, binary} <- modules do
-          {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", binary)
-        end
+        {pid, ref} =
+          spawn_monitor(fn ->
+            DpPopcorn.Reset.enter(scope)
+            # Defined by the artifact, so not known when this module is compiled.
+            apply(DpGrader.Script, :run_test, [index])
+          end)
 
-        loaded = for {mod, _} <- modules, do: mod
-        Sandbox.Term.allow_structs(loaded)
-        Sandbox.Plan.loaded(loaded)
-        # Defined by the artifact, so not known when this module is compiled.
-        apply(DpGrader.Script, :run_test, [index])
-      end)
+        result =
+          receive do
+            {:DOWN, ^ref, :process, ^pid, :normal} ->
+              %{ok: true}
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, :normal} -> %{ok: true}
-      {:DOWN, ^ref, :process, ^pid, reason} -> %{ok: false, error: Exception.format_exit(reason)}
+            {:DOWN, ^ref, :process, ^pid, reason} ->
+              %{ok: false, error: Exception.format_exit(reason)}
+          end
+
+        Map.put(result, :reset, DpPopcorn.Reset.restore(scope) == :ok)
+
+      {:error, error} ->
+        %{ok: false, error: error, reset: false}
     end
+  end
+
+  # Once per VM: the tests of a grader share its VM, one after another.
+  defp load_grader(artifact) do
+    hash = :erlang.md5(artifact)
+
+    if :persistent_term.get(@loaded_grader, nil) != hash do
+      # From the host, built from the assignment's code alone: trusted.
+      modules = artifact |> Base.decode64!() |> :erlang.binary_to_term()
+
+      for {mod, binary} <- modules do
+        {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", binary)
+      end
+
+      loaded = for {mod, _} <- modules, do: mod
+      Sandbox.Term.allow_structs(loaded)
+      Sandbox.Plan.loaded(loaded)
+      :persistent_term.put(@loaded_grader, hash)
+    end
+
+    :ok
+  rescue
+    error -> {:error, Exception.message(error)}
   end
 end

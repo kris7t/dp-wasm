@@ -24,6 +24,6 @@ export interface JobSpec {
   maxBytes: number;
   runtime: string;
   limits: Limits;
-  /** Run in order; each test gets a fresh grader VM. */
+  /** Run in order, each in grader VMs of its own (see `grade`). */
   graders: GraderSource[];
 }

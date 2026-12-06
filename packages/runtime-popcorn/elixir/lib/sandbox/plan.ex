@@ -4,7 +4,7 @@ defmodule Sandbox.Plan do
   # so its top level runs once, when the grader is compiled; `Sandbox.test`
   # registers each test there, with the values its body captures, and defines
   # the body as a function of them. `__tests__/0` is the plan the host gets;
-  # `run_test/1` runs one test, each in a fresh grader VM.
+  # `run_test/1` runs one test, in a grader VM reset after each test.
 
   @compiling {__MODULE__, :compiling}
   @modules {__MODULE__, :modules}

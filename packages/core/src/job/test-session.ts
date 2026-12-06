@@ -102,6 +102,11 @@ export class TestSession implements GraderHost {
     });
   }
 
+  /** Whether the grader began the test. */
+  get begun(): boolean {
+    return this.#begun;
+  }
+
   loseHost(detail = "the host process exited"): void {
     this.lost ??= detail;
     this.#resolveHostLost(HOST_LOST);

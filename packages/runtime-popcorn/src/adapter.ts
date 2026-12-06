@@ -102,10 +102,12 @@ const CompileGraderReply = z.union([
   z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
-const GradeReply = z.union([
-  z.object({ ok: z.literal(true) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
-]);
+const GradeReply = z
+  .union([
+    z.object({ ok: z.literal(true), reset: z.boolean() }),
+    z.object({ ok: z.literal(false), error: z.string(), reset: z.boolean() }),
+  ])
+  .transform(({ reset, ...run }): GraderRun => ({ ...run, reusable: reset }));
 
 class PopcornVm implements Vm {
   readonly runtime = RUNTIME_ID;

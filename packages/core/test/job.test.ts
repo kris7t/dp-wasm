@@ -77,7 +77,7 @@ function setup(graders: Record<string, GraderScript>) {
 }
 
 void describe("runJob", () => {
-  void it("grades tests, each in a fresh VM with the compiled submission loaded", async () => {
+  void it("grades tests, each in a fresh student VM with the compiled submission loaded", async () => {
     const { runtime, provider } = setup({
       public: [
         test("echo", 2, async (host) => {
@@ -110,8 +110,9 @@ void describe("runJob", () => {
     );
     assert.equal(result.score, 4);
     assert.equal(result.maxScore, 7);
-    // Students: compile + 3 tests. Graders: compiling 2 graders + 3 tests.
-    assert.equal(runtime.boots, 9);
+    // Students: compile + 3 tests. Graders: compiling 2 graders + one VM
+    // for each grader's tests.
+    assert.equal(runtime.boots, 8);
     assert.equal(runtime.includes.length, 3);
     assert.ok(
       runtime.vms.every((vm) => !vm.alive),
@@ -385,6 +386,36 @@ void describe("runJob", () => {
     assert.ok((stalled.gradingWallMs ?? 0) >= 100);
     assert.equal(result.studentVmMs, longer.studentVmMs);
     assert.ok((result.gradingWallMs ?? 0) >= 250);
+    assert.ok(runtime.vms.every((vm) => !vm.alive));
+  });
+
+  void it("runs a grader's tests in its VM while it resets after each", async () => {
+    const pass = (name: string) => async (host: GraderHost) => {
+      await end(host, await begin(host, name), 1);
+    };
+    const { provider, runtime } = setup({
+      g: [
+        { ...test("no reset", 1, pass("no reset")), reset: false },
+        test("fresh", 1, pass("fresh")),
+        test("reused", 1, pass("reused")),
+        test("stalls", 1, async (host) => {
+          await begin(host, "stalls");
+          await new Promise(() => undefined);
+        }),
+        { ...test("stops after", 1, pass("stops after")), stop: true },
+        test("after a stopped VM", 1, pass("after a stopped VM")),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"], { graderTimeoutMs: 100 }));
+    assert.deepEqual(
+      result.tests.map((t) => t.status),
+      ["passed", "passed", "passed", "grader_timeout", "passed", "passed"],
+    );
+    const graders = runtime.vms.filter((vm) => vm.options.role === "grader");
+    // Compiling the grader; "no reset"; "fresh" and "reused" and "stalls";
+    // "stops after"; then a fresh VM for "after a stopped VM", whose reused
+    // VM had stopped.
+    assert.equal(graders.length, 5);
     assert.ok(runtime.vms.every((vm) => !vm.alive));
   });
 

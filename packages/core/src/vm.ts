@@ -55,7 +55,11 @@ export interface Artifact {
 export type CompileOutcome =
   { ok: true; artifact: Artifact; diagnostics: string[] } | { ok: false; diagnostics: string[] };
 
-export type GraderRun = { ok: true } | { ok: false; error: string };
+/**
+ * How a grader ran a test; `error` if it failed. `reusable` if the VM undid
+ * what the test left behind, so that it can run another test of the grader.
+ */
+export type GraderRun = ({ ok: true } | { ok: false; error: string }) & { reusable: boolean };
 
 export interface SourceFile {
   /** Name used in diagnostics, e.g. a path relative to the assignment. */
@@ -86,13 +90,16 @@ export type GraderBuild =
 
 /**
  * A test a grader defines, known once the grader is compiled: a job runs
- * each in a fresh grader VM, and records each, also if it couldn't run.
+ * each, in a grader VM of its own or one reset after the grader's previous
+ * test, and records each, also if it couldn't run.
  */
 export type { PlannedTest };
 
 /**
  * One running instance of a runtime. VMs are single-use: lease one, use it for
- * one compile, one test case or one grader run, then dispose of it.
+ * one compile, one test case or one grader's tests, then dispose of it. A
+ * grader VM runs the grader's next test only if it reported being reset
+ * ({@link GraderRun}).
  *
  * The caller enforces compile, load, and grader deadlines. The adapter enforces
  * the test's execution budget at its student runtime boundary.
@@ -114,9 +121,9 @@ export interface Vm {
   /** Compiles a grader: its compile-only files, its included files, then its script. */
   compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>>;
   /**
-   * Loads a compiled grader and runs its test number `test` (in the order of
-   * its plan). Requests the grader sends are passed to `host`; requests from
-   * VMs not running a grader are ignored.
+   * Loads a compiled grader (unless the VM already has it) and runs its test
+   * number `test` (in the order of its plan). Requests the grader sends are
+   * passed to `host`; requests from VMs not running a grader are ignored.
    */
   runGrader(
     artifact: Uint8Array,
