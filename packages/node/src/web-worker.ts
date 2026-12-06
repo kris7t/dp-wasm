@@ -11,7 +11,14 @@
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMainThread, parentPort, Worker as NodeWorker, workerData } from "node:worker_threads";
+import {
+  isMainThread,
+  MessageChannel,
+  MessagePort,
+  parentPort,
+  Worker as NodeWorker,
+  workerData,
+} from "node:worker_threads";
 
 const MIME_TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
@@ -23,6 +30,107 @@ const MIME_TYPES: Record<string, string> = {
 interface ShimWorkerData {
   url: string;
   name: string;
+  /** Where to ask for compiled Wasm modules: {@link compiledWasm}. */
+  wasmPort: MessagePort;
+}
+
+interface WasmRequest {
+  id: number;
+  href: string;
+}
+
+type WasmReply = { id: number; module: WebAssembly.Module } | { id: number; error: string };
+
+/** The `file:` URL each response of the `fetch` shim was read from. */
+const fileResponses = new WeakMap<Response, string>();
+
+/** Compiled modules by `file:` URL, on the main thread. */
+const wasmModules = new Map<string, Promise<WebAssembly.Module>>();
+
+/** This worker's channel to its parent's {@link compiledWasm}, or `null` on the main thread. */
+let wasmParent: {
+  port: MessagePort;
+  nextId: number;
+  pending: Map<number, PromiseWithResolvers<WebAssembly.Module>>;
+} | null = null;
+
+/**
+ * The compiled module of the `.wasm` file at `href`, compiled once per
+ * process and shared by every worker in it. Compiling a runtime takes more
+ * CPU than starting it: V8 compiles it in the background, and optimizes its
+ * hot functions again in each new module. A shared module keeps the
+ * optimized code, so each VM after the first starts with it. Compiled code is
+ * immutable; each instance still gets its own memory.
+ */
+function compiledWasm(href: string): Promise<WebAssembly.Module> {
+  if (wasmParent !== null) {
+    const id = wasmParent.nextId++;
+    const request = Promise.withResolvers<WebAssembly.Module>();
+    wasmParent.pending.set(id, request);
+    wasmParent.port.postMessage({ id, href } satisfies WasmRequest);
+    return request.promise;
+  }
+  let module = wasmModules.get(href);
+  if (module === undefined) {
+    module = readFile(fileURLToPath(href)).then((bytes) => WebAssembly.compile(bytes));
+    module.catch(() => wasmModules.delete(href));
+    wasmModules.set(href, module);
+  }
+  return module;
+}
+
+/** Answers a child worker's requests for compiled modules. */
+function serveWasm(port: MessagePort): void {
+  port.on("message", (request: WasmRequest) => {
+    compiledWasm(request.href).then(
+      (module) => {
+        port.postMessage({ id: request.id, module } satisfies WasmReply);
+      },
+      (error: unknown) => {
+        port.postMessage({ id: request.id, error: String(error) } satisfies WasmReply);
+      },
+    );
+  });
+  port.unref();
+}
+
+/** Lets the worker ask its parent, through `port`, for compiled modules. */
+function useParentWasm(port: MessagePort): void {
+  const parent = {
+    port,
+    nextId: 0,
+    pending: new Map<number, PromiseWithResolvers<WebAssembly.Module>>(),
+  };
+  port.on("message", (reply: WasmReply) => {
+    const request = parent.pending.get(reply.id);
+    parent.pending.delete(reply.id);
+    if ("module" in reply) request?.resolve(reply.module);
+    else request?.reject(new WebAssembly.CompileError(reply.error));
+  });
+  port.unref();
+  wasmParent = parent;
+}
+
+/**
+ * Makes `WebAssembly.instantiateStreaming` and `compileStreaming` use
+ * {@link compiledWasm} for responses of the `fetch` shim.
+ */
+function installWasmCache(): void {
+  const { instantiateStreaming, compileStreaming } = WebAssembly;
+  const fileHref = async (source: Response | PromiseLike<Response>) => {
+    const response = await source;
+    return { response, href: fileResponses.get(response) };
+  };
+  WebAssembly.compileStreaming = async (source) => {
+    const { response, href } = await fileHref(source);
+    return href === undefined ? compileStreaming(response) : compiledWasm(href);
+  };
+  WebAssembly.instantiateStreaming = async (source, imports) => {
+    const { response, href } = await fileHref(source);
+    if (href === undefined) return instantiateStreaming(response, imports);
+    const module = await compiledWasm(href);
+    return { module, instance: await WebAssembly.instantiate(module, imports) };
+  };
 }
 
 type Transfer = Transferable[] | StructuredSerializeOptions | undefined;
@@ -51,19 +159,41 @@ function baseHref(): string | undefined {
   return (globalThis as unknown as { location?: { href: string } }).location?.href;
 }
 
+/**
+ * The part of `MessageEvent` that workers use. Node's own `MessageEvent`
+ * loads undici on first use, which costs every new worker thread about as
+ * much CPU as starting it.
+ */
+class ShimMessageEvent extends Event {
+  readonly data: unknown;
+
+  constructor(data: unknown) {
+    super("message");
+    this.data = data;
+  }
+}
+
 /** A Web `Worker` backed by a worker thread. */
 export class ShimWorker extends EventTarget {
   readonly #worker: NodeWorker;
-  onmessage: ((event: MessageEvent) => void) | null = null;
+  onmessage: ((event: ShimMessageEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
 
   constructor(url: string | URL, options: { name?: string } = {}) {
     super();
     const href = new URL(url, baseHref()).href;
-    const data: ShimWorkerData = { url: href, name: options.name ?? "" };
-    this.#worker = new NodeWorker(new URL(import.meta.url), { workerData: data });
+    const wasm = new MessageChannel();
+    serveWasm(wasm.port1);
+    const data: ShimWorkerData = { url: href, name: options.name ?? "", wasmPort: wasm.port2 };
+    this.#worker = new NodeWorker(new URL(import.meta.url), {
+      workerData: data,
+      transferList: [wasm.port2],
+    });
+    this.#worker.once("exit", () => {
+      wasm.port1.close();
+    });
     this.#worker.on("message", (data: unknown) => {
-      const event = new MessageEvent("message", { data });
+      const event = new ShimMessageEvent(data);
       contain(() => this.onmessage?.(event));
       contain(() => this.dispatchEvent(event));
     });
@@ -94,7 +224,9 @@ function installFileFetch(): void {
     try {
       const body = await readFile(path);
       const type = MIME_TYPES[extname(path)] ?? "application/octet-stream";
-      return new Response(body, { status: 200, headers: { "Content-Type": type } });
+      const response = new Response(body, { status: 200, headers: { "Content-Type": type } });
+      fileResponses.set(response, url.href);
+      return response;
     } catch {
       return new Response(null, { status: 404 });
     }
@@ -112,6 +244,7 @@ function removeNetworkApis(): void {
 export function installWebWorkerGlobals(): void {
   (globalThis as { Worker?: unknown }).Worker = ShimWorker;
   installFileFetch();
+  installWasmCache();
   removeNetworkApis();
 }
 
@@ -140,14 +273,16 @@ async function runAsWorker(
   scope["close"] = () => process.exit(0);
   scope["onmessage"] = null;
   installFileFetch();
+  useParentWasm(data.wasmPort);
+  installWasmCache();
   removeNetworkApis();
 
   // Browsers deliver messages only after the worker script has evaluated.
   let queue: unknown[] | null = [];
   const deliver = (message: unknown) => {
-    const event = new MessageEvent("message", { data: message });
+    const event = new ShimMessageEvent(message);
     const handler = scope["onmessage"];
-    if (typeof handler === "function") (handler as (event: MessageEvent) => void)(event);
+    if (typeof handler === "function") (handler as (event: ShimMessageEvent) => void)(event);
     events.dispatchEvent(event);
   };
   port.on("message", (message: unknown) => {
@@ -172,7 +307,8 @@ function isShimWorkerData(value: unknown): value is ShimWorkerData {
     typeof value === "object" &&
     value !== null &&
     typeof (value as ShimWorkerData).url === "string" &&
-    typeof (value as ShimWorkerData).name === "string"
+    typeof (value as ShimWorkerData).name === "string" &&
+    (value as ShimWorkerData).wasmPort instanceof MessagePort
   );
 }
 

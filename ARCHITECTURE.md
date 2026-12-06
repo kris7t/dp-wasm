@@ -207,7 +207,7 @@ The [Dockerfile](Dockerfile) builds a distroless Node image (about 240 MB). It r
 - **What remains different from a default container:** only the helper's first steps run with `CAP_SYS_ADMIN` and without AppArmor, and the container's own cgroup subtree is writable by its root user (the coordinator). Student code runs as an unprivileged user and can't write it.
 - **Compared to running on the host:** the container adds a separate filesystem (the image plus read-only mounts), separate PID and network namespaces (`--network none` works, since nothing needs the network), seccomp, AppArmor, and container-wide limits. On the host, an escape from the Wasm sandbox and Node's permission model would act as the operator's user, with their files and network.
 
-Popcorn VMs take about 0.3 s to start. A job's sandbox host boots the next test's VM while a test runs, and the pool starts the next job's processes ahead, each booting its first VM, so leasing one usually costs only loading the artifact.
+Popcorn VMs take about 0.2 s and 0.6–0.75 CPU-seconds to start; the first in a host process also compiles the runtime, about 0.3 s and 1.1 CPU-seconds. Each VM is a Popcorn worker plus 8 Emscripten pthreads, each a Node worker thread with an isolate of its own, so the shim shares the compiled module among them: V8 would otherwise compile it and optimize its hot code again for every VM. A job's sandbox host boots the next test's VM while a test runs, and the pool starts the next job's processes ahead, each booting its first VM, so leasing one usually costs only loading the artifact.
 
 ## Browser mode
 
@@ -470,7 +470,10 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - **The JS package targets browsers only** (`-sENVIRONMENT=worker`). Under Node it works with a shim of about 120 lines on top of `worker_threads`, which provides:
   - `globalThis.Worker` and, inside workers, `WorkerGlobalScope`, `self`, `name`, `location`, `onmessage` and `postMessage`;
   - message queuing until the worker module has finished evaluating, because browsers only deliver messages after that point;
-  - `fetch()` for `file:` URLs.
+  - `fetch()` for `file:` URLs;
+  - a compiled module per `.wasm` file, shared by every worker in the process (`WebAssembly.instantiateStreaming` of a `fetch()` response).
+
+  Node's `MessageEvent` loads undici on first use, which costs a worker thread about as much CPU as starting it, so the shim delivers its own message events.
 
   Emscripten recognizes a pthread worker by `globalThis.name == "em-pthread"`, so the shim must pass the worker's `name` through.
 
@@ -522,7 +525,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
 - swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
-- Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads, sharing the compiled module across isolates).
+- Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads).
 - Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again (see `retried`), but the cause is unknown.
 - Telling an OOM kill of a job's sandbox host process (the submission's doing, now that the process is its own) apart from other host loss, to report it as exceeding the memory limit instead of retrying.
 - REST service: persistence, priorities (pre-submission vs. final), authentication, LTI. The server needs the network, but its host processes must not get it: run them in a network namespace without interfaces, e.g. in a separate grading container with `--network none` that the server talks to over a socket or a queue, with Node's network permission as the second layer.
