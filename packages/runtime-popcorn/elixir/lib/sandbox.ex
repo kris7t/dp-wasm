@@ -125,7 +125,11 @@ defmodule Sandbox do
       returns something else.
 
   A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` is a compile
-  error: it would award the score whatever the student VM returned.
+  error: it would award the score whatever the student VM returned. Its last
+  expression is resolved as the compiler would: an alias, an import, a pipe
+  or a helper macro that expands to such a call is caught too, and one that
+  expands to an assertion counts as an assertion. Only direct calls are
+  seen: a student call's result returned through a variable isn't.
 
   ## Options
 
@@ -147,7 +151,7 @@ defmodule Sandbox do
       raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
     end
 
-    clauses = Enum.map(clauses, &explicit_result/1)
+    clauses = Enum.map(clauses, &explicit_result(&1, __CALLER__))
 
     # The variables of the surrounding code the body uses: their values when
     # the test is registered become arguments of the body's function. A list,
@@ -279,46 +283,77 @@ defmodule Sandbox do
     :refute_received
   ]
 
-  defp explicit_result({:->, meta, [[arg], body]}) do
-    {:->, meta, [[arg], explicit_body(body)]}
+  @student_calls [:call, :fetch, :call!, :fetch!]
+
+  defp explicit_result({:->, meta, [[arg], body]}, env) do
+    {:->, meta, [[arg], explicit_body(body, env)]}
   end
 
-  defp explicit_body(body) do
-    last =
-      case body do
-        {:__block__, _, [_ | _] = exprs} -> List.last(exprs)
-        expr -> expr
-      end
-
-    cond do
-      student_call?(last) ->
+  defp explicit_body(body, env) do
+    case ending(body, env) do
+      :student_call ->
         raise ArgumentError,
-              "a test ending with #{Macro.to_string(last)} would award its score whatever " <>
-                "the student VM returns: assert on the result instead, e.g. " <>
+              "a test ending with #{Macro.to_string(last(body))} would award its score " <>
+                "whatever the student VM returns: assert on the result instead, e.g. " <>
                 "assert 55 = Sandbox.call!(t, Solution.fib(10))"
 
-      assertion?(last) ->
+      :assertion ->
         quote do
           unquote(body)
           :pass
         end
 
-      true ->
+      :other ->
         body
     end
   end
 
-  defp assertion?({name, _, args}) when name in @assertions and is_list(args), do: true
+  defp last({:__block__, _, [_ | _] = exprs}), do: List.last(exprs)
+  defp last(expr), do: expr
 
-  defp assertion?({{:., _, [{:__aliases__, _, [:ExUnit, :Assertions]}, name]}, _, _}),
-    do: name in @assertions
+  # What the body ends with, in the environment of the test: the last
+  # expression is resolved as the compiler would (aliases, imports), and
+  # macros such as `|>` or a helper's are expanded one level at a time until
+  # it is an assertion or a student call, or nothing expands any more. Only
+  # direct calls are seen: a student call's result returned through a
+  # variable isn't.
+  defp ending(body, env) do
+    expr = last(body)
 
-  defp assertion?(_), do: false
+    cond do
+      calls?(expr, env, Sandbox, @student_calls) ->
+        :student_call
 
-  defp student_call?({{:., _, [{:__aliases__, _, [:Sandbox]}, name]}, _, _}),
-    do: name in [:call, :fetch, :call!, :fetch!]
+      calls?(expr, env, ExUnit.Assertions, @assertions) ->
+        :assertion
 
-  defp student_call?(_), do: false
+      true ->
+        case Macro.expand_once(expr, env) do
+          ^expr -> :other
+          expanded -> ending(expanded, env)
+        end
+    end
+  end
+
+  # Whether `expr` calls one of `names` in `module`, by any name it has in `env`.
+  defp calls?({{:., _, [alias, name]}, _, args}, env, module, names)
+       when is_atom(name) and is_list(args),
+       do: name in names and Macro.expand(alias, env) == module
+
+  defp calls?({name, meta, args}, env, module, names) when is_atom(name) and is_list(args) do
+    name in names and module in imported_from(name, length(args), meta, env)
+  end
+
+  defp calls?(_, _, _, _), do: false
+
+  # The modules a local call may be imported from: in code a macro quoted,
+  # those imported where it was quoted, as the compiler resolves it.
+  defp imported_from(name, arity, meta, env) do
+    case {Keyword.fetch(meta, :imports), Keyword.has_key?(meta, :context)} do
+      {{:ok, imports}, true} -> for {^arity, module} <- imports, do: module
+      _ -> for {_, module} <- Macro.Env.lookup_import(env, {name, arity}), do: module
+    end
+  end
 
   @doc false
   @spec begin_test(String.t(), keyword()) :: Test.t()

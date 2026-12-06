@@ -935,17 +935,34 @@ void describe(
       );
     });
 
-    void it("rejects tests that end with a bare student call", async () => {
-      for (const call of ["Sandbox.call", "Sandbox.call!"]) {
+    void it("rejects tests that end with a bare student call, however it is written", async () => {
+      const helpers = {
+        fileName: "helpers.ex",
+        source: `
+        defmodule Helpers do
+          defmacro fib(t), do: quote(do: Sandbox.call(unquote(t), Solution.fib(10)))
+        end
+        `,
+      };
+      for (const [setup, call] of [
+        ["", "Sandbox.call(t, Solution.fib(10))"],
+        ["", "Sandbox.call!(t, Solution.fib(10))"],
+        ["require Sandbox, as: S", "S.call!(t, Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 2]", "call!(t, Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 4]", "call!(t, Solution, :fib, [0])"],
+        ["", "t |> Sandbox.call!(Solution.fib(10))"],
+        ["require Helpers", "Helpers.fib(t)"],
+      ] as const) {
         const grader = {
           name: "bare",
           fileName: "bare.exs",
-          include: [],
+          include: [helpers],
           source: `
           require Sandbox
+          ${setup}
 
           Sandbox.test "bare" do
-            t -> ${call}(t, Solution.fib(10))
+            t -> ${call}
           end
           `,
         };
@@ -953,11 +970,71 @@ void describe(
           compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
           {
             message: new RegExp(
-              `a test ending with ${call.replace(".", "\\.")}\\(t, Solution.fib\\(10\\)\\) would award its score whatever the student VM returns`,
+              `a test ending with ${call.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} would award its score whatever the student VM returns`,
             ),
           },
+          call,
         );
       }
+    });
+
+    void it("recognizes a test ending with an assertion, however it is written", async () => {
+      const spec = jobSpec(
+        assignment,
+        "assertions",
+        "defmodule Solution do\n  def id(x), do: x\nend\n",
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "assertions",
+            fileName: "assertions.exs",
+            include: [
+              {
+                fileName: "helpers.ex",
+                source: `
+                defmodule Helpers do
+                  import ExUnit.Assertions
+
+                  defmacro assert_id(t, x) do
+                    quote do
+                      assert unquote(x) == Sandbox.call!(unquote(t), Solution.id(unquote(x)))
+                    end
+                  end
+                end
+                `,
+              },
+            ],
+            source: `
+            require Sandbox
+            require ExUnit.Assertions, as: A
+            require Helpers
+
+            Sandbox.test "aliased" do
+              t -> A.assert 1 == Sandbox.call!(t, Solution.id(1))
+            end
+
+            Sandbox.test "piped" do
+              t -> Sandbox.call!(t, Solution.id(1)) |> A.assert()
+            end
+
+            Sandbox.test "in a helper" do
+              t -> Helpers.assert_id(t, 1)
+            end
+            `,
+          },
+        ],
+      });
+      // Each would otherwise return the assertion's value, which isn't a result.
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.score]),
+        [
+          ["aliased", "passed", 1],
+          ["piped", "passed", 1],
+          ["in a helper", "passed", 1],
+        ],
+      );
     });
 
     void it("refuses to pass funs to the student VM", async () => {
