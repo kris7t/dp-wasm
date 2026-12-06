@@ -1,5 +1,7 @@
 import * as z from "zod";
 
+import { IsolationMode } from "./assignment.ts";
+
 /**
  * Outcome of one test case. Decided by the host, not by the grader, except
  * `grader_error`: the grader reported that it failed in the test (e.g. an
@@ -79,6 +81,8 @@ export const JobResult = z.object({
    * used was lost. The result is that of the second run.
    */
   retried: z.string().optional(),
+  /** How the job's tests were kept apart (see `Isolation`). */
+  isolation: z.object({ student: IsolationMode, grader: IsolationMode }).optional(),
   compile: CompileResult,
   /** Output of the grader VMs (truncated); for assignment authors, not students. */
   log: z.string().optional(),

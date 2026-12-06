@@ -11,6 +11,7 @@ import {
   type GraderRun,
   type Outcome,
   type PlannedTest,
+  type Recycled,
   type RuntimeAdapter,
   type Vm,
   type VmCallOutcome,
@@ -102,12 +103,11 @@ const CompileGraderReply = z.union([
   z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
-const GradeReply = z
-  .union([
-    z.object({ ok: z.literal(true), reset: z.boolean() }),
-    z.object({ ok: z.literal(false), error: z.string(), reset: z.boolean() }),
-  ])
-  .transform(({ reset, ...run }): GraderRun => ({ ...run, reusable: reset }));
+const GradeReply: z.ZodType<GraderRun> = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+const ResetReply = z.object({ ok: z.boolean() });
 
 class PopcornVm implements Vm {
   readonly runtime = RUNTIME_ID;
@@ -115,6 +115,7 @@ class PopcornVm implements Vm {
   readonly booted: Promise<void>;
   readonly #popcorn: PopcornInstance;
   readonly #output: VmOutputChunk[] = [];
+  readonly #outputBytes: number;
   #outputRemaining: number;
   readonly #payloadBytes: number;
   #executionBudget: ExecutionBudget | undefined;
@@ -122,6 +123,7 @@ class PopcornVm implements Vm {
   #resolveExited!: (exit: VmExit) => void;
 
   constructor(Popcorn: PopcornClass, options: VmOptions) {
+    this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
     this.exited = new Promise((resolve) => {
@@ -266,6 +268,30 @@ class PopcornVm implements Vm {
     } finally {
       unsubscribe();
     }
+  }
+
+  async recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {
+    let reusable = true;
+    if (reset) {
+      // See DpPopcorn.Reset.
+      const reply = await this.#call(ResetReply, ["reset"], timeoutMs);
+      if (!reply.ok) return reply;
+      reusable = reply.value.ok;
+    } else if (this.#exit !== undefined) {
+      return exitFailure(this.#exit);
+    }
+    const studentVmMs = this.#executionBudget?.elapsedMs;
+    this.#executionBudget = undefined;
+    const output = this.#output.splice(0);
+    this.#outputRemaining = this.#outputBytes;
+    return {
+      ok: true,
+      value: {
+        reusable,
+        ...(output.length === 0 ? {} : { output }),
+        ...(studentVmMs === undefined ? {} : { studentVmMs }),
+      },
+    };
   }
 
   dispose(): void {

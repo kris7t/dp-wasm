@@ -1,7 +1,7 @@
 defmodule DpPopcorn.Reset do
   @moduledoc """
-  Lets a grader VM run another test of its grader: undoes what a test left
-  behind, so that the next one finds the VM as it was before.
+  Lets a VM run another test: undoes what tests left behind, so that the
+  next one finds the VM as it was before them.
 
     * Processes: the test runs under a group leader of its own, which the
       processes it starts inherit; all of them are killed afterwards (as OTP
@@ -13,8 +13,10 @@ defmodule DpPopcorn.Reset do
 
   Not undone: persistent terms, ETS tables handed to processes that were
   there before, applications started, files written to the in-memory file
-  system, and atoms. Graders are trusted code: these only matter to a grader
-  that keeps state on purpose.
+  system, and atoms. These only matter to code that keeps state on purpose.
+  A reset cleans up after code that is trusted (graders) or honest
+  (submissions); nothing stops a submission from keeping state on purpose, or
+  from redefining this module.
   """
 
   defstruct [:leader, :modules, :env]

@@ -1,7 +1,10 @@
 export {
   AssignmentManifest,
+  DEFAULT_ISOLATION,
   DEFAULT_LIMITS,
   GraderSpec,
+  Isolation,
+  IsolationMode,
   Limits,
   ManifestError,
   parseAssignmentManifest,

@@ -55,11 +55,19 @@ export interface Artifact {
 export type CompileOutcome =
   { ok: true; artifact: Artifact; diagnostics: string[] } | { ok: false; diagnostics: string[] };
 
+/** How a grader ran a test; `error` if it failed. */
+export type GraderRun = { ok: true } | { ok: false; error: string };
+
 /**
- * How a grader ran a test; `error` if it failed. `reusable` if the VM undid
- * what the test left behind, so that it can run another test of the grader.
+ * What a VM's last test left, once {@link Vm.recycle} ended it: the output
+ * it wrote and, in a student VM, its student VM time. `reusable` unless the
+ * VM couldn't undo what the test left behind.
  */
-export type GraderRun = ({ ok: true } | { ok: false; error: string }) & { reusable: boolean };
+export interface Recycled {
+  reusable: boolean;
+  output?: VmOutputChunk[] | undefined;
+  studentVmMs?: number | undefined;
+}
 
 export interface SourceFile {
   /** Name used in diagnostics, e.g. a path relative to the assignment. */
@@ -90,16 +98,16 @@ export type GraderBuild =
 
 /**
  * A test a grader defines, known once the grader is compiled: a job runs
- * each, in a grader VM of its own or one reset after the grader's previous
- * test, and records each, also if it couldn't run.
+ * each, in a grader VM of its own or that of the grader's previous test (see
+ * `Isolation`), and records each, also if it couldn't run.
  */
 export type { PlannedTest };
 
 /**
- * One running instance of a runtime. VMs are single-use: lease one, use it for
- * one compile, one test case or one grader's tests, then dispose of it. A
- * grader VM runs the grader's next test only if it reported being reset
- * ({@link GraderRun}).
+ * One running instance of a runtime. Lease one, use it for one compile, or
+ * for a test case and, after {@link recycle}, for the next ones, then dispose
+ * of it. A student VM runs one test for each {@link load}; a grader VM, one
+ * for each {@link runGrader}, of the same grader.
  *
  * The caller enforces compile, load, and grader deadlines. The adapter enforces
  * the test's execution budget at its student runtime boundary.
@@ -131,6 +139,17 @@ export interface Vm {
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>>;
+  /**
+   * Ends the VM's test, so that it can run another, and reports what the
+   * test left ({@link Recycled}); the output limit then starts over. With
+   * `reset`, the VM first undoes what the test left behind: a student VM
+   * returns to the state it had before it loaded the artifact (load it again
+   * for the next test), a grader VM to that before the grader's first test.
+   * A VM that can't reports not being `reusable`: dispose of it. Without
+   * `reset`, the next test finds the VM as this one left it; a student VM
+   * loading the same artifact again only starts the next test.
+   */
+  recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>>;
   /** Kills the VM immediately. Idempotent. */
   dispose(): void;
 }

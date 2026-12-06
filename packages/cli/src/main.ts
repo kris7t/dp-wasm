@@ -18,7 +18,7 @@ import {
   parseConfineMode,
   parseSandboxUser,
 } from "@dp-wasm/node";
-import type { JobResult } from "@dp-wasm/protocol";
+import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/protocol";
 
 import { gradeBatch } from "./batch.ts";
 import { details, needsReview, summary } from "./report.ts";
@@ -42,6 +42,14 @@ Options:
   -g, --grader <name>     Run this grader; repeat or separate names with commas.
                           Only the tests of the selected graders are scored.
                           Default: all graders of the assignment, in order
+      --student-isolation <mode>
+      --grader-isolation <mode>
+                          How tests are kept apart in student and grader VMs:
+                          vm (a VM of its own for each test), reset (the VM
+                          of the previous test, after undoing what that test
+                          left behind; vm where the runtime can't), none
+                          (that VM as it is). A VM that failed is never
+                          reused. Default: the assignment's isolation, or reset
       --glob              Treat submission arguments as glob patterns (quote
                           them), e.g. 'submissions/*/fib.ex', expanded by
                           dp-grade rather than the shell: no limit on the
@@ -97,6 +105,8 @@ async function main(): Promise<number> {
       concurrency: { type: "string", short: "j", default: "1" },
       "job-cpus": { type: "string", default: "2" },
       grader: { type: "string", short: "g", multiple: true },
+      "student-isolation": { type: "string" },
+      "grader-isolation": { type: "string" },
       glob: { type: "boolean", default: false },
       confine: { type: "string" },
       "sandbox-user": { type: "string" },
@@ -117,6 +127,15 @@ async function main(): Promise<number> {
   const jobCpus = Number(values["job-cpus"]);
   if (!(jobCpus > 0 && Number.isFinite(jobCpus))) {
     process.stderr.write("dp-grade: --job-cpus must be a positive number\n");
+    return 2;
+  }
+
+  const studentIsolation = parseIsolation(values["student-isolation"]);
+  const graderIsolation = parseIsolation(values["grader-isolation"]);
+  if (studentIsolation === null || graderIsolation === null) {
+    process.stderr.write(
+      "dp-grade: --student-isolation and --grader-isolation must be vm, reset or none\n",
+    );
     return 2;
   }
 
@@ -155,6 +174,10 @@ async function main(): Promise<number> {
 
   // Each job gets a student and a grader process of its own, sharing its CPUs.
   const { limits, runtime } = assignment.manifest;
+  const isolation: Isolation = {
+    student: studentIsolation ?? assignment.manifest.isolation.student,
+    grader: graderIsolation ?? assignment.manifest.isolation.grader,
+  };
   const pool = new ProcessPool({
     jobs: concurrency,
     jobCpus,
@@ -210,7 +233,8 @@ async function main(): Promise<number> {
       maxScore,
       read: (file) => readSubmission(file, assignment.manifest.submission.maxBytes),
       // Identified by its path as given: names alone may repeat across directories.
-      grade: (file, source) => runJob(pool, { ...jobSpec(assignment, file, source), graders }),
+      grade: (file, source) =>
+        runJob(pool, { ...jobSpec(assignment, file, source), graders, isolation }),
       signal: stop.signal,
       onResult: (result) => {
         process.stderr.write(`${summary(result, { width, plannedTests })}\n`);
@@ -237,6 +261,13 @@ async function main(): Promise<number> {
   }
   // The report is complete either way; 1 asks to review the grading itself.
   return results.some(needsReview) ? 1 : 0;
+}
+
+/** `undefined` if not given, `null` if invalid. */
+function parseIsolation(value: string | undefined): IsolationMode | undefined | null {
+  if (value === undefined) return undefined;
+  const mode = IsolationMode.safeParse(value);
+  return mode.success ? mode.data : null;
 }
 
 function describe(confinement: Confinement): string {

@@ -20,6 +20,7 @@ export type {
   GraderRun,
   Outcome,
   PlannedTest,
+  Recycled,
   RuntimeAdapter,
   SourceFile,
   Vm,

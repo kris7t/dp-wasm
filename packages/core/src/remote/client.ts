@@ -14,6 +14,7 @@ import {
   type GraderRun,
   HostLostError,
   type Outcome,
+  type Recycled,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -30,6 +31,7 @@ import {
   GraderRunOutcome,
   LeaseResult,
   LoadOutcome,
+  RecycleOutcome,
 } from "./wire.ts";
 
 const HOST_EXITED = "the host process exited";
@@ -186,6 +188,10 @@ class RemoteVm implements Vm {
     } finally {
       this.graderHost = undefined;
     }
+  }
+
+  recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {
+    return this.#request(RecycleOutcome, "recycle", { reset, timeoutMs });
   }
 
   dispose(): void {

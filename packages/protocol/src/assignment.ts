@@ -89,6 +89,32 @@ export const Limits = z
     payloadBytes: limits.payloadSize,
   }));
 
+/**
+ * How the tests of a job are kept apart, for its student and its grader VMs
+ * each: `vm` runs each test in a VM of its own; `reset` runs a test in the VM
+ * of the test before it, once that VM undid what the test left behind (or in
+ * a VM of its own, where the runtime can't); `none` runs it in that VM as it
+ * is. A VM that failed (e.g. crashed or timed out) is never reused, so tests
+ * can't count on what an earlier test left behind.
+ */
+export const IsolationMode = z.enum(["vm", "reset", "none"]);
+export type IsolationMode = z.infer<typeof IsolationMode>;
+
+export interface Isolation {
+  student: IsolationMode;
+  grader: IsolationMode;
+}
+
+export const DEFAULT_ISOLATION: Readonly<Isolation> = Object.freeze({
+  student: "reset",
+  grader: "reset",
+});
+
+export const Isolation = z.strictObject({
+  student: IsolationMode.default(DEFAULT_ISOLATION.student),
+  grader: IsolationMode.default(DEFAULT_ISOLATION.grader),
+});
+
 export const Visibility = z.enum(["public", "hidden"]);
 export type Visibility = z.infer<typeof Visibility>;
 
@@ -125,7 +151,8 @@ export const AssignmentManifest = z.strictObject({
     })
     .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
   limits: Limits.default(Limits.parse({})),
-  /** Run in order, each in grader VMs of its own, reset after each test. */
+  isolation: Isolation.default(Isolation.parse({})),
+  /** Run in order, each in grader VMs of its own. */
   graders: z
     .array(GraderSpec)
     .min(1)

@@ -40,7 +40,10 @@ them, e.g. `'submissions/*/fib.ex'`) that dp-grade expands itself, so
 there is no limit on the length of the command line. Options: `-j <n>` grades `n`
 submissions in parallel (default 1; each gets sandbox processes of its own, which may use `--job-cpus` CPUs together, default 2, when confined in cgroups; keep `-j` × `--job-cpus` below the CPUs available so that submissions don't slow down each other's code), `-g <name>` selects the graders to run
 (repeatable or comma-separated; default: all, in manifest order; only their
-tests are scored), and `--debug` shows the sandbox host processes' stderr.
+tests are scored), `--student-isolation <mode>` and `--grader-isolation <mode>`
+override how the assignment keeps tests apart (`vm`, `reset` or `none`; see
+[isolation](ARCHITECTURE.md#isolation)), and `--debug` shows the sandbox host
+processes' stderr.
 
 Ctrl+C (SIGINT) or SIGTERM, e.g. `docker stop`, stops grading: the sandbox
 processes are stopped and their cgroups removed, the results of the
@@ -51,9 +54,10 @@ without writing results.
 
 The JSON is for teachers only: it contains hidden test names, grader
 feedback and student output. It includes the student VM's `stdout` and
-`stderr` under `compile` and on each test result that produced output. Each
-VM has a combined output limit of 64 KiB by default. If it exceeds the limit, the host stops it and keeps
-the output collected up to that point.
+`stderr` under `compile` and on each test result that produced output. The
+compilation and each test have a combined output limit of 64 KiB by default. If one exceeds the limit, the host stops its VM and keeps
+the output collected up to that point. Each result records the `isolation`
+it was graded with.
 
 The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for
 the job. Job-level `studentVmMs` sums student VM request time across tests,

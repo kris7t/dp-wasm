@@ -2,15 +2,17 @@
  * A scriptable runtime for testing the job runner without Wasm.
  *
  * - `compile`: a source containing "SYNTAX ERROR" fails; the artifact is the source.
- * - `call`: the payload is a command: `echo:<text>`, `big:<bytes>` (a reply of that size), `delay:<ms>`, `hang`, `crash`, `print:<text>`.
+ * - `call`: the payload is a command: `echo:<text>`, `big:<bytes>` (a reply of that size), `delay:<ms>`, `hang`, `crash`, `print:<text>`, `put:<text>` (kept in the VM until it is reset), `get` (what was put).
  * - `compileGrader`: the grader source names the tests registered in
  *   `graders`, which make its plan; the artifact holds the source and the
  *   included files' names. A source containing "GRADER ERROR", or not
  *   registered, doesn't compile. `graderBuilds` counts these.
  * - `runGrader`: runs one test of the grader (which does its own
  *   `beginTest` and `endTest`); the included files' names are recorded in
- *   `includes`. The VM then reports being reset, unless the test says
- *   otherwise (`reset`), and stops if the test says so (`stop`).
+ *   `includes`. The VM stops after the test if it says so (`stop`).
+ * - `recycle`: a reset forgets what was put and loaded, and fails (the VM
+ *   isn't reusable) if the runtime can't reset (`canReset`), or if the
+ *   grader's test says so (`reset`).
  */
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -23,6 +25,7 @@ import {
   type GraderCode,
   type GraderRun,
   type Outcome,
+  type Recycled,
   type RuntimeAdapter,
   type Vm,
   type VmCallOutcome,
@@ -37,7 +40,7 @@ export interface FakeTest {
   maxScore?: number;
   timeoutMs?: number;
   graderTimeoutMs?: number;
-  /** Whether the VM resets after the test (default true). */
+  /** Whether the VM can reset after the test (default true). */
   reset?: boolean;
   /** Stops the VM after the test, as if its output had exceeded the limit just then. */
   stop?: boolean;
@@ -57,6 +60,8 @@ export class FakeRuntime implements RuntimeAdapter {
   readonly graders = new Map<string, GraderScript>();
   readonly includes: string[][] = [];
   graderBuilds = 0;
+  /** Whether VMs can reset (see `recycle`). */
+  canReset = true;
 
   boot(options: VmOptions): Promise<Vm> {
     this.boots++;
@@ -71,6 +76,12 @@ export class FakeVm implements Vm {
   readonly exited: Promise<VmExit>;
   readonly options: VmOptions;
   loaded: string | undefined;
+  /** Loads, tests ended by `recycle`, and resets. */
+  loads = 0;
+  recycles = 0;
+  resets = 0;
+  #memory = "";
+  #lastTestResets = true;
   #exit: ((exit: VmExit) => void) | undefined;
   #exitValue: VmExit | undefined;
   #executionBudget: ExecutionBudget | undefined;
@@ -128,7 +139,10 @@ export class FakeVm implements Vm {
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>> {
     if (!(artifact instanceof Uint8Array)) throw new Error("not a fake artifact");
+    const dead = this.#dead<undefined>();
+    if (dead !== undefined) return Promise.resolve(dead);
     this.loaded = str(artifact);
+    this.loads++;
     this.#executionBudget = new ExecutionBudget(executionBudgetMs);
     return Promise.resolve({ ok: true, value: undefined });
   }
@@ -171,6 +185,8 @@ export class FakeVm implements Vm {
       return Promise.resolve({ ok: false, failure: { kind: "crashed", detail: "halt" } });
     }
     if (command.startsWith("print:")) this.#output.push(["stdout", command.slice(6)]);
+    if (command.startsWith("put:")) this.#memory = command.slice(4);
+    if (command === "get") return Promise.resolve({ ok: true, value: bytes(this.#memory) });
     const reply = command.startsWith("echo:")
       ? command.slice(5)
       : command.startsWith("big:")
@@ -208,18 +224,33 @@ export class FakeVm implements Vm {
     const build = JSON.parse(str(artifact)) as { source: string; include: string[] };
     this.#runtime.includes.push(build.include);
     const test = this.#runtime.graders.get(build.source)?.[index];
-    if (test === undefined) {
-      return { ok: true, value: { ok: false, error: "no such test", reusable: false } };
-    }
-    const reusable = test.reset ?? true;
+    if (test === undefined) return { ok: true, value: { ok: false, error: "no such test" } };
+    this.#lastTestResets = test.reset ?? true;
     try {
       await test.run(host);
-      return { ok: true, value: { ok: true, reusable } };
+      return { ok: true, value: { ok: true } };
     } catch (error) {
-      return { ok: true, value: { ok: false, error: String(error), reusable } };
+      return { ok: true, value: { ok: false, error: String(error) } };
     } finally {
       if (test.stop === true) this.#stop({ reason: "output_limit" });
     }
+  }
+
+  recycle(reset: boolean): Promise<Outcome<Recycled>> {
+    const dead = this.#dead<Recycled>();
+    if (dead !== undefined) return Promise.resolve(dead);
+    this.recycles++;
+    let reusable = true;
+    if (reset) {
+      this.resets++;
+      this.#memory = "";
+      this.loaded = undefined;
+      reusable = this.#runtime.canReset && this.#lastTestResets;
+    }
+    const studentVmMs = this.#executionBudget?.elapsedMs;
+    this.#executionBudget = undefined;
+    const output = this.#output.splice(0);
+    return Promise.resolve({ ok: true, value: { reusable, output, studentVmMs } });
   }
 
   dispose(): void {

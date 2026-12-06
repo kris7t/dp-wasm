@@ -5,7 +5,8 @@ defmodule DpPopcorn.Server do
   base64 because the bridge has no byte type in Popcorn 1.0.2.
 
     * `["compile", source, file]` (student VM)
-    * `["load", artifact]` (student VM): also starts the test's session
+    * `["load", artifact]` (student VM): loads the submission, unless this
+      VM already has it, and starts the test's session
     * `["call", payload]` (student VM): a call, next or fetch request
     * `["compileGrader", source, file, include, compile_only]` (grader VM),
       with files as `[file, source]` pairs: compiles the compile-only files
@@ -14,30 +15,40 @@ defmodule DpPopcorn.Server do
       an artifact (the modules' binaries)
     * `["grade", artifact, index]` (grader VM): loads a compiled grader
       (unless this VM already has it) and runs its test number `index`, in
-      the order of the plan `compileGrader` returns; then resets the VM (see
-      `DpPopcorn.Reset`), so that it can run another test of the grader, and
-      replies whether that worked as `reset`
+      the order of the plan `compileGrader` returns
+    * `["reset"]`: undoes what the tests since the last reset left behind
+      (see `DpPopcorn.Reset`), so that the VM can run another test as if it
+      hadn't run them; replies whether that worked as `ok`. A student VM
+      returns to before it loaded the submission, a grader VM to after it
+      loaded the grader.
 
   Compiling and grading run in separate processes so that the server can
-  always reply. Calls are handled one at a time, in the session process. None
-  of this is trusted by the host: student code can redefine this module.
+  always reply. Calls are handled one at a time, in the session process.
+  Tests run in a `DpPopcorn.Reset` scope, from the first `load` or `grade`
+  after booting or resetting. None of this is trusted by the host: student
+  code can redefine this module.
   """
   use GenServer
 
-  alias DpPopcorn.Student
+  alias DpPopcorn.{Reset, Student}
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: :dp_runner)
 
   @impl true
-  def init(nil), do: {:ok, %{session: nil}}
+  def init(nil), do: {:ok, %{session: nil, scope: nil, loaded: nil}}
 
   @impl true
   def handle_call(["compile", source, file], from, state),
     do: async(from, fn -> Student.compile(source, file) end, state)
 
   def handle_call(["load", artifact], _from, state) do
-    case Student.load(artifact) do
-      {:ok, session} -> {:reply, %{ok: true}, %{state | session: session}}
+    # Before the submission loads, so that resetting unloads it.
+    scope = state.scope || Reset.scope()
+    hash = :erlang.md5(artifact)
+    state = %{state | scope: scope}
+
+    case Student.load(artifact, scope, state.loaded == hash) do
+      {:ok, session} -> {:reply, %{ok: true}, %{state | session: session, loaded: hash}}
       {:error, error} -> {:reply, %{ok: false, error: error}, state}
     end
   end
@@ -48,8 +59,22 @@ defmodule DpPopcorn.Server do
   def handle_call(["compileGrader", source, file, include, compile_only], from, state),
     do: async(from, fn -> compile_grader(source, file, include, compile_only) end, state)
 
-  def handle_call(["grade", artifact, index], from, state),
-    do: async(from, fn -> grade(artifact, index) end, state)
+  def handle_call(["grade", artifact, index], from, state) do
+    case load_grader(artifact) do
+      :ok ->
+        # After the grader loads, so that it stays loaded.
+        scope = state.scope || Reset.scope()
+        async(from, fn -> grade(scope, index) end, %{state | scope: scope})
+
+      {:error, error} ->
+        {:reply, %{ok: false, error: error}, state}
+    end
+  end
+
+  def handle_call(["reset"], _from, state) do
+    ok = is_nil(state.scope) or Reset.restore(state.scope) == :ok
+    {:reply, %{ok: ok}, %{state | session: nil, scope: nil, loaded: nil}}
+  end
 
   defp async(from, fun, state) do
     spawn(fn -> GenServer.reply(from, fun.()) end)
@@ -117,31 +142,20 @@ defmodule DpPopcorn.Server do
 
   @loaded_grader {__MODULE__, :loaded_grader}
 
-  defp grade(artifact, index) do
-    case load_grader(artifact) do
-      :ok ->
-        scope = DpPopcorn.Reset.scope()
+  defp grade(scope, index) do
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Reset.enter(scope)
+        # Defined by the artifact, so not known when this module is compiled.
+        apply(DpGrader.Script, :run_test, [index])
+      end)
 
-        {pid, ref} =
-          spawn_monitor(fn ->
-            DpPopcorn.Reset.enter(scope)
-            # Defined by the artifact, so not known when this module is compiled.
-            apply(DpGrader.Script, :run_test, [index])
-          end)
+    receive do
+      {:DOWN, ^ref, :process, ^pid, :normal} ->
+        %{ok: true}
 
-        result =
-          receive do
-            {:DOWN, ^ref, :process, ^pid, :normal} ->
-              %{ok: true}
-
-            {:DOWN, ^ref, :process, ^pid, reason} ->
-              %{ok: false, error: Exception.format_exit(reason)}
-          end
-
-        Map.put(result, :reset, DpPopcorn.Reset.restore(scope) == :ok)
-
-      {:error, error} ->
-        %{ok: false, error: error, reset: false}
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        %{ok: false, error: Exception.format_exit(reason)}
     end
   end
 

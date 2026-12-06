@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  DEFAULT_ISOLATION,
   DEFAULT_LIMITS,
   ManifestError,
   parseAssignmentManifest,
@@ -36,7 +37,17 @@ void describe("parseAssignmentManifest", () => {
   void it("fills in defaults", () => {
     const manifest = parseAssignmentManifest(minimal);
     assert.deepEqual(manifest.limits, DEFAULT_LIMITS);
+    assert.deepEqual(manifest.isolation, DEFAULT_ISOLATION);
     assert.equal(manifest.submission.maxBytes, 100_000);
+  });
+
+  void it("parses isolation", () => {
+    const manifest = parseAssignmentManifest({ ...minimal, isolation: { student: "vm" } });
+    assert.deepEqual(manifest.isolation, { student: "vm", grader: "reset" });
+    assert.throws(
+      () => parseAssignmentManifest({ ...minimal, isolation: { grader: "full" } }),
+      ManifestError,
+    );
   });
 
   void it("parses limits", () => {

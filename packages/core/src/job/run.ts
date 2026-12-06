@@ -11,6 +11,8 @@ import { compile } from "./compile.ts";
 import { grade } from "./grade.ts";
 import { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
+import { vmOptions } from "./vm-options.ts";
+import { VmPool } from "./vm-pool.ts";
 
 /**
  * Grades one submission. Never throws; failures are reported in the result.
@@ -65,6 +67,7 @@ async function attempt(
       status,
       ...(error === undefined ? {} : { error }),
       ...(retried === undefined ? {} : { retried }),
+      isolation: { ...spec.isolation },
       compile,
       ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
       tests,
@@ -77,6 +80,14 @@ async function attempt(
   };
 
   const leases = new Leases(provider, spec.runtime, jobDeadline);
+  // Compiling gets a VM of its own: tests don't run in it.
+  const students = new VmPool({
+    leases,
+    vmOptions: vmOptions("student", spec.limits),
+    mode: spec.isolation.student,
+    recycleTimeoutMs: spec.limits.loadTimeoutMs,
+    jobDeadline,
+  });
   try {
     // The caller may have read only the first `maxBytes + 1` bytes.
     if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
@@ -94,7 +105,16 @@ async function attempt(
 
     gradingStarted = performance.now();
     for (const grader of spec.graders) {
-      const outcome = await grade(leases, spec, grader, compiled, jobDeadline, tests, log);
+      const outcome = await grade(
+        leases,
+        spec,
+        grader,
+        compiled,
+        students,
+        jobDeadline,
+        tests,
+        log,
+      );
       if (outcome.kind === "infrastructure") {
         return { result: finish("infrastructure_error", compiled.result, outcome.error) };
       }
@@ -111,6 +131,7 @@ async function attempt(
     }
     return { result: finish("infrastructure_error", compileResult, String(error)) };
   } finally {
+    await students.close();
     jobDeadline.cancel();
   }
 }

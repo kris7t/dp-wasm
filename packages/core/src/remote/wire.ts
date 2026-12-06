@@ -45,12 +45,15 @@ export const RunGraderParams = VmParams.extend({
   test: z.int().nonnegative(),
   timeoutMs: z.int(),
 });
+export const RecycleParams = VmParams.extend({ reset: z.boolean(), timeoutMs: z.int() });
 export const GraderRequestParams = VmParams.extend({ request: z.unknown() });
+
+const Output = z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()]));
 
 export const VmExitSchema = z.strictObject({
   reason: z.enum(["disposed", "crashed", "output_limit", "timeout", "host_lost"]),
   detail: z.string().max(10_000).optional(),
-  output: z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()])).optional(),
+  output: Output.optional(),
   studentVmMs: z.number().nonnegative().optional(),
 });
 export const ExitedEvent = VmParams.extend({ exit: VmExitSchema });
@@ -86,9 +89,16 @@ export const CallOutcome = z.union([
 ]);
 export const GraderRunOutcome = outcome(
   z.union([
-    z.strictObject({ ok: z.literal(true), reusable: z.boolean() }),
-    z.strictObject({ ok: z.literal(false), error: z.string(), reusable: z.boolean() }),
+    z.strictObject({ ok: z.literal(true) }),
+    z.strictObject({ ok: z.literal(false), error: z.string() }),
   ]),
+);
+export const RecycleOutcome = outcome(
+  z.strictObject({
+    reusable: z.boolean(),
+    output: Output.optional(),
+    studentVmMs: z.number().nonnegative().optional(),
+  }),
 );
 export const GraderBuildOutcome = outcome(
   z.union([

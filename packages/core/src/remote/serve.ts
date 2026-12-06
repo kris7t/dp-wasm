@@ -17,6 +17,7 @@ import {
   CompileParams,
   LeaseParams,
   LoadParams,
+  RecycleParams,
   RunGraderParams,
   VmParams,
 } from "./wire.ts";
@@ -76,6 +77,10 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     const p = RunGraderParams.parse(params);
     const host = graderHostProxy(peer, p.vmId);
     return vm(p.vmId).runGrader(p.artifact, p.test, host, p.timeoutMs);
+  });
+  peer.handle("recycle", (params) => {
+    const p = RecycleParams.parse(params);
+    return vm(p.vmId).recycle(p.reset, p.timeoutMs);
   });
   peer.handle("dispose", async (params) => {
     const leased = vms.get(VmParams.parse(params).vmId);

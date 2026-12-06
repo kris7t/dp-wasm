@@ -1,18 +1,25 @@
 /**
  * Running one grader: each test of its plan, serving its requests with a
- * {@link TestSession}, in a grader VM that the grader's tests share as long
- * as it resets after each.
+ * {@link TestSession}, in grader VMs that its tests share as the job's
+ * isolation mode allows.
  */
 import type { TestResult } from "@dp-wasm/protocol";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { type Artifact, HostLostError, type PlannedTest, type Vm } from "../vm.ts";
+import {
+  type Artifact,
+  HostLostError,
+  type PlannedTest,
+  type Vm,
+  type VmOutputChunk,
+} from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
 import { planProblem } from "./plan.ts";
 import type { GraderSource, JobSpec } from "./spec.ts";
 import { HOST_LOST, TestSession } from "./test-session.ts";
 import { vmOptions } from "./vm-options.ts";
+import { VmPool } from "./vm-pool.ts";
 import { describeFailure, stopVm } from "./vm-results.ts";
 
 /** `error`: the grader doesn't compile. */
@@ -29,17 +36,27 @@ export async function grade(
   spec: JobSpec,
   grader: GraderSource,
   compiled: { artifact: Artifact },
+  students: VmPool,
   jobDeadline: Deadline,
   tests: TestResult[],
   log: string[],
 ): Promise<GradeOutcome> {
   const build = grader.build ?? (await buildGrader(leases, spec, grader, jobDeadline));
   if (!("artifact" in build)) return build;
-  const vms = new GraderVms(leases, spec, log);
+  const vms = new GraderVms(
+    new VmPool({
+      leases,
+      vmOptions: vmOptions("grader", spec.limits),
+      mode: spec.isolation.grader,
+      recycleTimeoutMs: spec.limits.loadTimeoutMs,
+      jobDeadline,
+    }),
+    log,
+  );
   try {
     for (const [index, planned] of build.tests.entries()) {
       const session = new TestSession({
-        leases,
+        students,
         spec,
         grader: grader.name,
         planned,
@@ -58,45 +75,39 @@ export async function grade(
 }
 
 /**
- * The grader VMs of one grader's tests: a VM that reset after a test runs the
- * next one, which saves booting a VM per test. Their output goes to the job's
- * log once they stop.
+ * The grader VMs of one grader's tests (see {@link VmPool}); reusing one
+ * saves booting a VM per test. What they write goes to the job's log after
+ * each test.
  */
 class GraderVms {
-  readonly #leases: Leases;
-  readonly #spec: JobSpec;
+  readonly #pool: VmPool;
   readonly #log: string[];
-  #idle: Vm | undefined;
 
-  constructor(leases: Leases, spec: JobSpec, log: string[]) {
-    this.#leases = leases;
-    this.#spec = spec;
+  constructor(pool: VmPool, log: string[]) {
+    this.#pool = pool;
     this.#log = log;
   }
 
-  /** The VM of the previous test, if it reset, or a fresh one. */
-  async take(): Promise<{ vm: Vm; reused: boolean }> {
-    const vm = this.#idle;
-    this.#idle = undefined;
-    if (vm !== undefined) return { vm, reused: true };
-    return { vm: await this.#leases.lease(vmOptions("grader", this.#spec.limits)), reused: false };
+  take(): Promise<{ vm: Vm; reused: boolean }> {
+    return this.#pool.take();
   }
 
-  /** Keeps `vm` for the next test. */
-  keep(vm: Vm): void {
-    this.#idle = vm;
-  }
-
-  /** Stops `vm`, and logs its output. */
-  async stop(vm: Vm): Promise<void> {
-    const exit = await stopVm(vm);
-    this.#log.push(exit?.output?.map(([, text]) => text).join("") ?? "");
+  /**
+   * Ends `vm`'s test (see {@link VmPool.release}), and logs its output.
+   * Throws {@link HostLostError} if its host process was lost.
+   */
+  async release(vm: Vm, clean: boolean): Promise<void> {
+    const released = await this.#pool.release(vm, clean);
+    this.#write(released.output);
+    if (released.lost !== undefined) throw new HostLostError(released.lost);
   }
 
   async close(): Promise<void> {
-    const vm = this.#idle;
-    this.#idle = undefined;
-    if (vm !== undefined) await this.stop(vm);
+    this.#write((await this.#pool.close())?.output ?? []);
+  }
+
+  #write(output: VmOutputChunk[]): void {
+    this.#log.push(output.map(([, text]) => text).join(""));
   }
 }
 
@@ -150,19 +161,18 @@ async function gradeTest(
         outcome.failure.kind !== "host_lost"
       ) {
         retry = true;
-        await vms.stop(vm);
+        await vms.release(vm, false);
         continue;
       }
 
-      const keep =
+      const clean =
         typeof outcome === "object" &&
         outcome.ok &&
-        outcome.value.reusable &&
         session.lost === undefined &&
         session.infrastructureError === undefined;
       // Stopped before the test is closed, so that a grader that timed out
       // can't send more requests.
-      const stopped = keep ? undefined : vms.stop(vm);
+      const stopped = clean ? undefined : vms.release(vm, false);
 
       let detail = "The grader did not end the test.";
       if (outcome === EXPIRED) {
@@ -186,9 +196,10 @@ async function gradeTest(
       if (session.infrastructureError !== undefined) {
         return { kind: "infrastructure", error: session.infrastructureError };
       }
-      if (keep) {
-        vms.keep(vm);
+      if (clean) {
+        // Kept for the next test, if it can be.
         kept = true;
+        await vms.release(vm, true);
       }
       return { kind: "ok" };
     } finally {

@@ -80,6 +80,7 @@ export function jobSpec(assignment: Assignment, submission: string, source: stri
     maxBytes: manifest.submission.maxBytes,
     runtime: manifest.runtime,
     limits: manifest.limits,
+    isolation: manifest.isolation,
     graders: assignment.graders,
   };
 }

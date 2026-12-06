@@ -9,8 +9,14 @@ defmodule DpPopcorn.Session do
 
   alias DpPopcorn.{Cursor, Transfer}
 
-  @spec start() :: pid()
-  def start, do: spawn(fn -> loop(Transfer.new_table()) end)
+  @doc "Starts a session in `scope`, so that resetting the VM ends it, and what it started."
+  @spec start(DpPopcorn.Reset.t()) :: pid()
+  def start(scope) do
+    spawn(fn ->
+      DpPopcorn.Reset.enter(scope)
+      loop(Transfer.new_table())
+    end)
+  end
 
   @doc "Runs a request in the session and returns the encoded result."
   @spec request(pid(), tuple()) :: {:ok | :error, term()}

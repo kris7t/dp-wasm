@@ -1,7 +1,7 @@
 /**
  * What a job grades: the submission, its limits and the graders to run.
  */
-import type { Limits } from "@dp-wasm/protocol";
+import type { Isolation, Limits } from "@dp-wasm/protocol";
 
 import type { GraderCode, PlannedTest } from "../vm.ts";
 
@@ -24,6 +24,7 @@ export interface JobSpec {
   maxBytes: number;
   runtime: string;
   limits: Limits;
+  isolation: Isolation;
   /** Run in order, each in grader VMs of its own (see `grade`). */
   graders: GraderSource[];
 }

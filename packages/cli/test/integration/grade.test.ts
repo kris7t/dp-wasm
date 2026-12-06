@@ -782,6 +782,66 @@ void describe(
       assert.match(result.log ?? "", /output of the test/);
     });
 
+    void it("runs a job's tests in student VMs as its isolation allows", async () => {
+      const source = `
+      defmodule Solution do
+        def leave do
+          Process.register(spawn(fn -> Process.sleep(:infinity) end), :leftover)
+          # Not reset, so it shows whether the next test runs in this VM.
+          :persistent_term.put(:leftover_vm, true)
+          IO.puts("first")
+          :ok
+        end
+
+        def found do
+          IO.puts("second")
+          {:persistent_term.get(:leftover_vm, false), Process.whereis(:leftover) != nil}
+        end
+      end
+      `;
+      const grader = (expected: string) => ({
+        name: "isolation",
+        fileName: "isolation.exs",
+        include: [],
+        source: `
+        import ExUnit.Assertions
+        require Sandbox
+
+        Sandbox.test "leaves state behind" do
+          t ->
+            assert :ok = Sandbox.call!(t, Solution.leave())
+            :pass
+        end
+
+        Sandbox.test "looks for it" do
+          t ->
+            assert ${expected} = Sandbox.call!(t, Solution.found())
+            :pass
+        end
+        `,
+      });
+      const modes = [
+        ["vm", "{false, false}"],
+        ["reset", "{true, false}"],
+        ["none", "{true, true}"],
+      ] as const;
+      for (const [student, expected] of modes) {
+        const result = await runJob(pool, {
+          ...jobSpec(assignment, student, source),
+          graders: [grader(expected)],
+          isolation: { student, grader: "reset" },
+        });
+        assert.deepEqual(
+          result.tests.map((t) => [t.status, t.feedback ?? t.detail, t.stdout]),
+          [
+            ["passed", undefined, "first\n"],
+            ["passed", undefined, "second\n"],
+          ],
+          student,
+        );
+      }
+    });
+
     void it("rejects a test's max_score outside the protocol's range", async () => {
       const grader = {
         name: "weights",

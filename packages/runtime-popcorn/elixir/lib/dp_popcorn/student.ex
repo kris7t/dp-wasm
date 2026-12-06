@@ -1,14 +1,14 @@
 defmodule DpPopcorn.Student do
   @moduledoc """
   Student-VM side: compiles the submission once (in its own VM), loads the
-  compiled modules into each test's fresh VM and starts the test's session,
+  compiled modules into the VM of each test and starts the test's session,
   and passes calls to the session.
 
   Requests and replies are ETF; replies use `DpPopcorn.Transfer`'s encoding,
   so graders can decode them without creating atoms.
   """
 
-  alias DpPopcorn.{Diagnostics, Isolate, Session, Transfer}
+  alias DpPopcorn.{Diagnostics, Isolate, Reset, Session, Transfer}
 
   def compile(source, file) do
     # Modules the VM knows before the submission's: it may not redefine them.
@@ -65,14 +65,18 @@ defmodule DpPopcorn.Student do
   end
 
   @doc """
-  Loads the compiled modules into this (fresh) VM; returns the test's session.
-  Modules the VM already knows are refused: this runs before any of the
-  submission's code does, so unlike the check when compiling, it can't have
-  been tampered with.
+  Loads the compiled modules into this VM, unless it has them (`loaded?`),
+  and returns the test's session, in `scope` (see `DpPopcorn.Reset`), as is
+  the code the modules run when loaded. Modules the VM already knows are
+  refused: in a fresh VM, this runs before any of the submission's code does,
+  so unlike the check when compiling, it can't have been tampered with.
   """
-  def load(artifact) do
+  def load(_artifact, scope, true), do: {:ok, Session.start(scope)}
+
+  def load(artifact, scope, false) do
     result =
       Isolate.run(fn ->
+        Reset.enter(scope)
         modules = decode(artifact)
 
         case Enum.filter(modules, fn {mod, _} -> reserved?(mod, &known?/1) end) do
@@ -86,7 +90,7 @@ defmodule DpPopcorn.Student do
       end)
 
     case result do
-      {:ok, _} -> {:ok, Session.start()}
+      {:ok, _} -> {:ok, Session.start(scope)}
       {:error, reason} -> {:error, inspect(reason)}
     end
   end

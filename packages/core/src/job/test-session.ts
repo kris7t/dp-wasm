@@ -1,6 +1,6 @@
 /**
  * The host side of the grader protocol for one grader run: opens tests in
- * fresh student VMs, forwards calls, enforces the deadlines, and records the
+ * student VMs, forwards calls, enforces the deadlines, and records the
  * results.
  */
 import {
@@ -18,11 +18,18 @@ import {
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { type Artifact, HostLostError, type PlannedTest, type Vm, type VmExit } from "../vm.ts";
-import { JobExpiredError, type Leases } from "./leases.ts";
+import {
+  type Artifact,
+  HostLostError,
+  type Outcome,
+  type PlannedTest,
+  type Vm,
+  type VmExit,
+} from "../vm.ts";
+import { JobExpiredError } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
-import { vmOptions } from "./vm-options.ts";
-import { describeFailure, stopVm, studentOutput } from "./vm-results.ts";
+import type { VmPool } from "./vm-pool.ts";
+import { describeFailure, studentOutput } from "./vm-results.ts";
 
 export const HOST_LOST: unique symbol = Symbol("host lost");
 /** Only seen in a result if grading it again isn't possible. */
@@ -34,6 +41,8 @@ interface OpenTest {
   maxScore: number;
   started: number;
   calls: number;
+  /** Calls sent to the student VM and not yet answered. */
+  inFlight: number;
   vm: Vm | null;
   ready: boolean;
   executionBudgetMs: number;
@@ -46,7 +55,8 @@ interface OpenTest {
 }
 
 interface TestSessionOptions {
-  leases: Leases;
+  /** The job's student VMs, kept from one test to the next as its isolation allows. */
+  students: VmPool;
   spec: JobSpec;
   grader: string;
   /** The one test this session serves, and its place in the grader's plan. */
@@ -66,7 +76,7 @@ export class TestSession implements GraderHost {
   readonly graderTimedOut: Promise<string>;
   /** Resolves when a host process this run uses is lost; the run is then abandoned. */
   readonly hostLost: Promise<typeof HOST_LOST>;
-  readonly #leases: Leases;
+  readonly #students: VmPool;
   readonly #spec: JobSpec;
   readonly #grader: string;
   readonly #planned: PlannedTest;
@@ -86,7 +96,7 @@ export class TestSession implements GraderHost {
   lost: string | undefined;
 
   constructor(options: TestSessionOptions) {
-    this.#leases = options.leases;
+    this.#students = options.students;
     this.#spec = options.spec;
     this.#grader = options.grader;
     this.#planned = options.planned;
@@ -130,6 +140,7 @@ export class TestSession implements GraderHost {
       maxScore: request.maxScore,
       started: performance.now(),
       calls: 0,
+      inFlight: 0,
       vm: null,
       ready: false,
       executionBudgetMs: Math.min(request.timeoutMs ?? limits.testTimeoutMs, limits.testTimeoutMs),
@@ -143,43 +154,55 @@ export class TestSession implements GraderHost {
     };
     this.#open = test;
 
-    let vm: Vm;
-    try {
-      vm = await this.#leases.lease(vmOptions("student", limits));
-    } catch (error) {
-      if (error instanceof JobExpiredError || this.#jobDeadline.remaining() === 0) {
-        return { ok: false, error: "grading timed out" };
+    let loaded: Outcome<undefined> | typeof EXPIRED;
+    for (;;) {
+      let vm: Vm;
+      let reused: boolean;
+      try {
+        ({ vm, reused } = await this.#students.take());
+      } catch (error) {
+        if (error instanceof JobExpiredError || this.#jobDeadline.remaining() === 0) {
+          return { ok: false, error: "grading timed out" };
+        }
+        if (error instanceof HostLostError) {
+          this.loseHost(error.message);
+          this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
+          return { ok: false, error: "the sandbox host process was lost" };
+        }
+        this.infrastructureError ??= `leasing a VM failed: ${String(error)}`;
+        this.#fail(test, "error", { outcome: "crashed" }, "No VM was available.");
+        return { ok: true, testId: test.id };
       }
-      if (error instanceof HostLostError) {
-        this.loseHost(error.message);
-        this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
-        return { ok: false, error: "the sandbox host process was lost" };
+      if (this.#open !== test || this.#jobDeadline.remaining() === 0) {
+        vm.dispose();
+        return { ok: false, error: "test closed while leasing a VM" };
       }
-      this.infrastructureError ??= `leasing a VM failed: ${String(error)}`;
-      this.#fail(test, "error", { outcome: "crashed" }, "No VM was available.");
-      return { ok: true, testId: test.id };
-    }
-    if (this.#open !== test || this.#jobDeadline.remaining() === 0) {
-      vm.dispose();
-      return { ok: false, error: "test closed while leasing a VM" };
-    }
-    test.vm = vm;
-    void vm.exited.then((exit) => {
-      if (this.#open === test) this.#onExit(test, exit);
-    });
+      test.vm = vm;
+      void vm.exited.then((exit) => {
+        // A reused VM that stopped before the test could use it is replaced (below).
+        if (this.#open === test && test.vm === vm && (test.ready || !reused)) {
+          this.#onExit(test, exit);
+        }
+      });
 
-    const loadDeadline = new Deadline(limits.loadTimeoutMs);
-    const loaded = await within(
-      vm.load(
-        this.#artifact,
-        Math.min(loadDeadline.remaining(), this.#jobDeadline.remaining()),
-        test.executionBudgetMs,
-      ),
-      loadDeadline,
-      this.#jobDeadline,
-    ).finally(() => {
-      loadDeadline.cancel();
-    });
+      loaded = await this.#load(test, vm);
+      // The VM of the previous test stopped since, or couldn't start this
+      // one: the test gets a fresh VM.
+      if (
+        reused &&
+        loaded !== EXPIRED &&
+        !loaded.ok &&
+        loaded.failure.kind !== "host_lost" &&
+        this.#open === test &&
+        this.#jobDeadline.remaining() > 0
+      ) {
+        test.vm = null;
+        vm.dispose();
+        continue;
+      }
+      break;
+    }
+
     if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
     if (this.#open !== test) return { ok: false, error: "test closed while loading" };
     if (loaded === EXPIRED) {
@@ -200,13 +223,34 @@ export class TestSession implements GraderHost {
     return { ok: true, testId: test.id };
   }
 
+  /** Loads the submission into `vm` for `test`, under the load deadline. */
+  #load(test: OpenTest, vm: Vm): Promise<Outcome<undefined> | typeof EXPIRED> {
+    const loadDeadline = new Deadline(this.#spec.limits.loadTimeoutMs);
+    return within(
+      vm.load(
+        this.#artifact,
+        Math.min(loadDeadline.remaining(), this.#jobDeadline.remaining()),
+        test.executionBudgetMs,
+      ),
+      loadDeadline,
+      this.#jobDeadline,
+    ).finally(() => {
+      loadDeadline.cancel();
+    });
+  }
+
   async call(request: CallRequest): Promise<CallReply> {
     const test = this.#open;
     if (test?.id !== request.testId) return { outcome: "invalid", error: "no such open test" };
     if (request.payload.byteLength > this.#spec.limits.payloadBytes) {
       return { outcome: "invalid", error: "payload too large" };
     }
-    const reply = test.pendingCalls.then(() => this.#callStudent(test, request.payload));
+    test.inFlight++;
+    const reply = test.pendingCalls
+      .then(() => this.#callStudent(test, request.payload))
+      .finally(() => {
+        test.inFlight--;
+      });
     test.pendingCalls = reply.then(
       () => undefined,
       () => undefined,
@@ -336,8 +380,12 @@ export class TestSession implements GraderHost {
     feedback: string | undefined,
     gradingWallMs: number,
   ): Promise<void> {
-    const exit = test.vm === null ? undefined : await stopVm(test.vm);
-    if (exit !== undefined) this.#onExit(test, exit);
+    // Kept for the next test only if this one ended normally, with no call
+    // still running in it.
+    const clean = test.failure === null && test.ready && test.inFlight === 0;
+    const released = test.vm === null ? undefined : await this.#students.release(test.vm, clean);
+    if (released?.exit !== undefined) this.#onExit(test, released.exit);
+    if (released?.lost !== undefined) this.loseHost(released.lost);
 
     const failure = test.failure;
     const clamped = failure === null ? clampScore(score, test.maxScore) : 0;
@@ -350,9 +398,9 @@ export class TestSession implements GraderHost {
       maxScore: test.maxScore,
       ...(feedback === undefined ? {} : { feedback: truncate(feedback, MAX_TEXT) }),
       ...(failure === null ? {} : { detail: failure.detail }),
-      ...studentOutput(exit?.output, this.#spec.limits.outputBytes),
+      ...studentOutput(released?.output, this.#spec.limits.outputBytes),
       calls: test.calls,
-      studentVmMs: Math.round(Math.max(test.studentVmMs, exit?.studentVmMs ?? 0)),
+      studentVmMs: Math.round(Math.max(test.studentVmMs, released?.studentVmMs ?? 0)),
       gradingWallMs,
       durationMs: Math.round(performance.now() - test.started),
     });

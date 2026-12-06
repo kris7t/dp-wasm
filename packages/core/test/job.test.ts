@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { type GraderHost, DEFAULT_LIMITS, type JobResult, type Limits } from "@dp-wasm/protocol";
+import {
+  DEFAULT_ISOLATION,
+  DEFAULT_LIMITS,
+  type GraderHost,
+  type Isolation,
+  type IsolationMode,
+  type JobResult,
+  type Limits,
+} from "@dp-wasm/protocol";
 
 import {
   abortable,
@@ -22,7 +30,12 @@ import {
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
 
-function spec(source: string, graders: string[], limits: Partial<Limits> = {}): JobSpec {
+function spec(
+  source: string,
+  graders: string[],
+  limits: Partial<Limits> = {},
+  isolation: Partial<Isolation> = {},
+): JobSpec {
   return {
     submission: "student.exs",
     source,
@@ -30,6 +43,7 @@ function spec(source: string, graders: string[], limits: Partial<Limits> = {}): 
     maxBytes: 10_000,
     runtime: "fake",
     limits: { ...DEFAULT_LIMITS, testTimeoutMs: 200, jobTimeoutMs: 5_000, ...limits },
+    isolation: { ...DEFAULT_ISOLATION, ...isolation },
     graders: graders.map((name) => ({
       name,
       fileName: `${name}.exs`,
@@ -96,9 +110,13 @@ void describe("runJob", () => {
         }),
       ],
     });
-    const result = await runJob(provider, spec("SOURCE", ["public", "hidden"]));
+    const result = await runJob(
+      provider,
+      spec("SOURCE", ["public", "hidden"], {}, { student: "vm" }),
+    );
 
     assert.equal(result.status, "graded");
+    assert.deepEqual(result.isolation, { student: "vm", grader: "reset" });
     assert.deepEqual(result.compile, { ok: true, diagnostics: ["warning"] });
     assert.deepEqual(
       result.tests.map((t) => [t.grader, t.name, t.status, t.score, t.maxScore, t.calls]),
@@ -419,6 +437,138 @@ void describe("runJob", () => {
     assert.ok(runtime.vms.every((vm) => !vm.alive));
   });
 
+  void it("keeps a student VM for the job's next test as its isolation allows", async () => {
+    const remember = (name: string, put: string) => async (host: GraderHost) => {
+      const id = await begin(host, name);
+      const got = await call(host, id, "get");
+      await call(host, id, `put:${put}`);
+      await call(host, id, `print:${name}`);
+      await end(host, id, 1, `got=${got}`);
+    };
+    const graders = {
+      a: [test("one", 1, remember("one", "1")), test("two", 1, remember("two", "2"))],
+      b: [test("three", 1, remember("three", "3"))],
+    };
+    const run = async (student: IsolationMode, canReset = true) => {
+      const { provider, runtime } = setup(graders);
+      runtime.canReset = canReset;
+      const result = await runJob(provider, spec("S", ["a", "b"], {}, { student }));
+      assert.deepEqual(
+        result.tests.map((t) => [t.status, t.stdout]),
+        [
+          ["passed", "one"],
+          ["passed", "two"],
+          ["passed", "three"],
+        ],
+      );
+      assert.ok(runtime.vms.every((vm) => !vm.alive));
+      const students = runtime.vms.filter((vm) => vm.options.role === "student");
+      return {
+        got: result.tests.map((t) => t.feedback),
+        // The first student VM compiles.
+        vms: students.slice(1).map(({ loads, recycles, resets }) => ({ loads, recycles, resets })),
+      };
+    };
+
+    assert.deepEqual(await run("vm"), {
+      got: ["got=", "got=", "got="],
+      vms: Array.from({ length: 3 }, () => ({ loads: 1, recycles: 0, resets: 0 })),
+    });
+    assert.deepEqual(await run("reset"), {
+      got: ["got=", "got=", "got="],
+      vms: [{ loads: 3, recycles: 3, resets: 3 }],
+    });
+    assert.deepEqual(await run("none"), {
+      got: ["got=", "got=1", "got=2"],
+      vms: [{ loads: 3, recycles: 3, resets: 0 }],
+    });
+    // A runtime that can't reset gets a VM for each test.
+    assert.deepEqual(await run("reset", false), {
+      got: ["got=", "got=", "got="],
+      vms: Array.from({ length: 3 }, () => ({ loads: 1, recycles: 1, resets: 1 })),
+    });
+  });
+
+  void it("never reuses a student VM after a failed or unfinished test", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("crashes", 1, async (host) => {
+          const id = await begin(host, "crashes");
+          await call(host, id, "put:x");
+          await call(host, id, "crash");
+          await end(host, id, 1);
+        }),
+        test("times out", 1, async (host) => {
+          const id = await begin(host, "times out");
+          await call(host, id, "put:x");
+          await call(host, id, "delay:1000");
+          await end(host, id, 1);
+        }),
+        test("leaves a call running", 1, async (host) => {
+          const id = await begin(host, "leaves a call running");
+          await call(host, id, "put:x");
+          void call(host, id, "hang");
+          await end(host, id, 1);
+        }),
+        test("passes", 1, async (host) => {
+          const id = await begin(host, "passes");
+          const got = await call(host, id, "get");
+          await call(host, id, "put:x");
+          await end(host, id, 1, `got=${got}`);
+        }),
+        test("its VM stopped since", 1, async (host) => {
+          // The VM kept from the previous test.
+          runtime.vms
+            .filter((vm) => vm.options.role === "student")
+            .at(-1)
+            ?.dispose();
+          const id = await begin(host, "its VM stopped since");
+          const got = await call(host, id, "get");
+          await end(host, id, 1, `got=${got}`);
+        }),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "none" }));
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.feedback]),
+      [
+        ["crashed", undefined],
+        ["timeout", undefined],
+        ["passed", undefined],
+        ["passed", "got="],
+        ["passed", "got="],
+      ],
+    );
+    // Compiling, then a VM for each test.
+    assert.equal(runtime.vms.filter((vm) => vm.options.role === "student").length, 6);
+    assert.ok(runtime.vms.every((vm) => !vm.alive));
+  });
+
+  void it("runs a grader's tests as its isolation allows", async () => {
+    const pass = (name: string) => async (host: GraderHost) => {
+      await end(host, await begin(host, name), 1);
+    };
+    const run = async (grader: IsolationMode) => {
+      const { provider, runtime } = setup({
+        g: [test("a", 1, pass("a")), test("b", 1, pass("b")), test("c", 1, pass("c"))],
+      });
+      const result = await runJob(provider, spec("S", ["g"], {}, { grader }));
+      assert.ok(result.tests.every((t) => t.status === "passed"));
+      // The first grader VM compiles the grader.
+      return runtime.vms
+        .filter((vm) => vm.options.role === "grader")
+        .slice(1)
+        .map(({ recycles, resets }) => ({ recycles, resets }));
+    };
+    assert.deepEqual(await run("vm"), [
+      { recycles: 0, resets: 0 },
+      { recycles: 0, resets: 0 },
+      { recycles: 0, resets: 0 },
+    ]);
+    assert.deepEqual(await run("reset"), [{ recycles: 3, resets: 3 }]);
+    assert.deepEqual(await run("none"), [{ recycles: 3, resets: 0 }]);
+  });
+
   void it("rejects protocol misuse by the grader", async () => {
     const { provider } = setup({
       g: [
@@ -641,6 +791,7 @@ function lostVm(vm: Vm): Vm {
     call: () => Promise.resolve(failure),
     compileGrader: () => Promise.resolve(failure),
     runGrader: () => Promise.resolve(failure),
+    recycle: () => Promise.resolve(failure),
     dispose: () => undefined,
   };
 }
