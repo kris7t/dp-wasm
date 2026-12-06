@@ -27,6 +27,7 @@ import {
   runJob,
   serveVmProvider,
   type Vm,
+  type VmExit,
   type VmOptions,
   type VmProvider,
 } from "@dp-wasm/core";
@@ -840,6 +841,21 @@ function lostVm(vm: Vm): Vm {
   };
 }
 
+/** `vm`, exiting as `exited` says. */
+function withExited(vm: Vm, exited: Promise<VmExit>): Vm {
+  return {
+    runtime: vm.runtime,
+    exited,
+    compile: vm.compile.bind(vm),
+    load: vm.load.bind(vm),
+    call: vm.call.bind(vm),
+    compileGrader: vm.compileGrader.bind(vm),
+    runGrader: vm.runGrader.bind(vm),
+    recycle: vm.recycle.bind(vm),
+    dispose: vm.dispose.bind(vm),
+  };
+}
+
 /** Wraps a provider; `trouble` decides, per lease, whether its host is lost, stalls or refuses. */
 class TroubledProvider implements VmProvider {
   leases: VmOptions["role"][] = [];
@@ -1010,6 +1026,50 @@ void describe("runJob after losing a host process", () => {
       ],
     );
     assert.equal(result.maxScore, 3);
+  });
+
+  void it("records a test once when its grader's host is lost while its student VM stops", async () => {
+    let loseGrader = (): void => undefined;
+    const scripts = {
+      g: [
+        test("t", 1, async (host: GraderHost) => {
+          const t = await begin(host, "t");
+          assert.equal(await call(host, t, "echo:hi"), "hi");
+          loseGrader();
+          // The host is gone: the grader never ends the test.
+          await new Promise(() => undefined);
+        }),
+      ],
+    };
+    const job = spec("S", ["g"]);
+    const graders = await compileGraders(setup(scripts).provider, "fake", job.graders, job.limits);
+    /** Grader VMs whose host can be lost, and student VMs slow to stop, so that recording waits. */
+    const attempt = (): VmProvider => {
+      const inner = setup(scripts).provider;
+      return {
+        lease: async (runtime, options, signal) => {
+          const vm = await inner.lease(runtime, options, signal);
+          if (options.role === "student") {
+            return withExited(
+              vm,
+              vm.exited.then(async (exit) => delay(50, exit)),
+            );
+          }
+          const lost = Promise.withResolvers<VmExit>();
+          loseGrader = () => {
+            lost.resolve({ reason: "host_lost", detail: "host died" });
+          };
+          return withExited(vm, Promise.race([vm.exited, lost.promise]));
+        },
+        close: () => inner.close(),
+      };
+    };
+    const result = await runJob(new JobProviders(attempt(), attempt()), { ...job, graders });
+    assert.equal(result.status, "infrastructure_error");
+    assert.deepEqual(
+      result.tests.map((t) => [t.name, t.status, t.detail]),
+      [["t", "error", "The grader host process was lost."]],
+    );
   });
 
   void it("grades the job again when a lease reports its host lost", async () => {

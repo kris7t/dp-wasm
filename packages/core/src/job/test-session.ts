@@ -497,6 +497,7 @@ export class TestSession implements GraderHost {
         await this.#record(phase.test, { kind: "closed", detail });
         return;
       case "ended":
+      case "host_failed":
         await phase.recorded;
         return;
     }
