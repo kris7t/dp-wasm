@@ -1,7 +1,7 @@
 /**
  * What a job grades: the submission, its limits and the graders to run.
  */
-import type { Isolation, Limits } from "@dp-wasm/protocol";
+import type { Isolation, Limits, MinScore } from "@dp-wasm/protocol";
 
 import type { GraderCode, PlannedTest } from "../vm.ts";
 
@@ -12,6 +12,8 @@ export interface GraderSource extends GraderCode {
    * it, each job compiles it in a grader VM first.
    */
   build?: { artifact: Uint8Array; tests: PlannedTest[] } | undefined;
+  /** What its tests must score together for it to pass (see `summarize`). */
+  minScore?: MinScore | undefined;
 }
 
 /** Everything needed to grade one submission. */

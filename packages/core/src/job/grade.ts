@@ -274,7 +274,7 @@ async function buildGrader(
         error: `compiling the grader failed: ${truncate(build.value.error, MAX_TEXT)}`,
       };
     }
-    const problem = planProblem(build.value.tests);
+    const problem = planProblem(build.value.tests, grader.minScore);
     if (problem !== null)
       return { kind: "error", error: `compiling the grader failed: ${problem}` };
     return { artifact: build.value.artifact, tests: build.value.tests };

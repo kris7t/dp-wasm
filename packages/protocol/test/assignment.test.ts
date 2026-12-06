@@ -41,6 +41,23 @@ void describe("parseAssignmentManifest", () => {
     assert.equal(manifest.submission.maxBytes, 100_000);
   });
 
+  void it("parses a grader's minimum score, in points or as a percentage", () => {
+    const minScore = (value: unknown) =>
+      parseAssignmentManifest({
+        ...minimal,
+        graders: [{ ...minimal.graders[0], minScore: value }],
+      }).graders[0]?.minScore;
+    assert.equal(minScore(undefined), undefined);
+    assert.deepEqual(minScore(10), { kind: "points", points: 10 });
+    assert.deepEqual(minScore(2.5), { kind: "points", points: 2.5 });
+    assert.deepEqual(minScore("40%"), { kind: "percent", percent: 40 });
+    assert.deepEqual(minScore(" 33.3 % "), { kind: "percent", percent: 33.3 });
+    assert.deepEqual(minScore("100%"), { kind: "percent", percent: 100 });
+    for (const invalid of [0, -1, 2e6, "0%", "101%", "40", "40 points", "%", ".5%", "1e2%"]) {
+      assert.throws(() => minScore(invalid), ManifestError, String(invalid));
+    }
+  });
+
   void it("parses isolation", () => {
     const manifest = parseAssignmentManifest({ ...minimal, isolation: { student: "vm" } });
     assert.deepEqual(manifest.isolation, { student: "vm", grader: "reset" });

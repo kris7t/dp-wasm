@@ -38,6 +38,7 @@ export async function loadAssignment(
       compileOnly: await Promise.all(
         grader.compileOnly.map((file) => readSourceFile(root, file, grader.name)),
       ),
+      ...(grader.minScore === undefined ? {} : { minScore: grader.minScore }),
     })),
   );
   return { dir: root, manifest, graders };

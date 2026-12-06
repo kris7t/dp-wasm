@@ -271,6 +271,8 @@ examples/fib/
     // `include`: support files compiled in order, before the grader script, into the compiled grader.
     // `compileOnly`: files compiled first and used only while the grader compiles (e.g. a reference
     // solution computing expected answers); not part of the compiled grader, which must not call them.
+    // `minScore`: what the grader's tests must score together for it to pass (see Verdicts), in points
+    // or as a percentage of the grader's maximum, e.g. "40%".
     {
       "name": "public",
       "file": "public.exs",
@@ -284,6 +286,7 @@ examples/fib/
       "visibility": "hidden",
       "include": ["lib/fib_checks.ex"],
       "compileOnly": ["lib/fib_reference.ex"],
+      "minScore": "40%",
     },
   ],
 }
@@ -341,12 +344,12 @@ where
 ```ts
 type Verdict =
   | { kind: "passed" } // every criterion is met
-  | { kind: "failed"; reasons: string[] } // a required test wasn't cleared
+  | { kind: "failed"; reasons: string[] } // a required test wasn't cleared, or the minimum score not reached
   | { kind: "error"; reasons: string[] } // no verdict: something went wrong that wasn't the submission's doing
   | { kind: "none" }; // no criteria
 ```
 
-**Verdicts gate on required tests.** A grader's criteria are its required tests. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every required test. A grader without required tests is `none`. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
+**Verdicts gate on required tests and minimum scores.** A grader's criteria are its required tests and its manifest `minScore`. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and its tests together reached the minimum score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every criterion. A grader with neither is `none`. A minimum is points, or a percentage of the grader's maximum, compared as `score * 100` against `percent * maxScore`; all comparisons allow for floating-point rounding, so no one fails on it. A points minimum above the grader's maximum, or a percentage of a grader whose tests score no points, is refused once the grader is compiled, as a grader that doesn't compile. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
 
 **The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
 

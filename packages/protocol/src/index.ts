@@ -7,6 +7,7 @@ export {
   IsolationMode,
   Limits,
   ManifestError,
+  MinScore,
   parseAssignmentManifest,
   parseByteSize,
   Visibility,

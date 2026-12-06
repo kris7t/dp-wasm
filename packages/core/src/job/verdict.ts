@@ -1,10 +1,12 @@
 /**
  * Whether a submission meets its graders' criteria: each grader's verdict
- * on its required tests, and the job's from all of them.
+ * on its required tests and its minimum score, and the job's from all of
+ * them.
  */
 import {
   type GraderSummary,
   type JobStatus,
+  type MinScore,
   reaches,
   type Required,
   type TestResult,
@@ -100,14 +102,44 @@ function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
   if (missing > 0) errors.push(`${String(missing)} of its tests didn't run`);
   if (errors.length > 0) return summary({ kind: "error", reasons: errors });
 
-  const required = plan.filter((test) => test.required !== undefined);
-  if (required.length === 0) return summary({ kind: "none" });
+  const { minScore } = grader;
+  if (minScore === undefined && !plan.some((test) => test.required !== undefined)) {
+    return summary({ kind: "none" });
+  }
   if (!compiled) return summary({ kind: "failed", reasons: ["the submission didn't compile"] });
   const failures = results.flatMap((test) => {
     const failure = requirementFailure(test);
     return failure === undefined ? [] : [failure];
   });
+  const short = minScore === undefined ? undefined : minScoreFailure(score, maxScore, minScore);
+  if (short !== undefined) failures.push(short);
   return summary(failures.length > 0 ? { kind: "failed", reasons: failures } : { kind: "passed" });
+}
+
+/**
+ * Why a grader's score doesn't reach its minimum, if it doesn't. A
+ * percentage is compared as `score * 100` against `percent * maxScore`,
+ * without dividing.
+ */
+function minScoreFailure(score: number, maxScore: number, minScore: MinScore): string | undefined {
+  switch (minScore.kind) {
+    case "points":
+      if (reaches(score, minScore.points)) return undefined;
+      return `scored ${points(score)}, below the minimum of ${points(minScore.points)}`;
+    case "percent": {
+      if (reaches(score * 100, minScore.percent * maxScore)) return undefined;
+      const percent = points((score * 100) / maxScore);
+      return (
+        `scored ${percent}% (${points(score)} of ${points(maxScore)}), ` +
+        `below the minimum of ${points(minScore.percent)}%`
+      );
+    }
+  }
+}
+
+/** A score for people to read, without floating-point noise such as `0.30000000000000004`. */
+function points(score: number): string {
+  return String(Number(score.toPrecision(10)));
 }
 
 /** Why a test the submission decided doesn't meet its requirement, if it doesn't. */
@@ -119,5 +151,5 @@ function requirementFailure(test: TestResult): string | undefined {
     return `required test "${test.name}" ${NOT_PASSED[test.status] ?? test.status}`;
   }
   if (reaches(test.score, required)) return undefined;
-  return `required test "${test.name}" scored ${String(test.score)} of the ${String(required)} required`;
+  return `required test "${test.name}" scored ${points(test.score)} of the ${points(required)} required`;
 }

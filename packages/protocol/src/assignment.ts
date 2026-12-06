@@ -118,6 +118,33 @@ export const Isolation = z.strictObject({
 export const Visibility = z.enum(["public", "hidden"]);
 export type Visibility = z.infer<typeof Visibility>;
 
+/**
+ * The least a grader's tests must score together for it to pass (see
+ * `Verdict`): points, or a percentage of the grader's maximum, e.g. `"40%"`.
+ * Points must be at most the maximum, and a percentage needs tests that
+ * score: both are checked against the grader's plan once it is compiled.
+ */
+export const MinScore = z.union([
+  z
+    .number()
+    .positive()
+    .max(1e6)
+    .transform((points) => ({ kind: "points" as const, points })),
+  z.string().transform((value, ctx) => {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*%\s*$/.exec(value);
+    const percent = match === null ? NaN : Number(match[1]);
+    if (!(percent > 0 && percent <= 100)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `invalid minimum score: ${value} (a percentage above 0% and at most 100%)`,
+      });
+      return z.NEVER;
+    }
+    return { kind: "percent" as const, percent };
+  }),
+]);
+export type MinScore = z.output<typeof MinScore>;
+
 export const GraderSpec = z.strictObject({
   name: z.string().min(1),
   /** Path relative to the assignment directory. */
@@ -138,6 +165,8 @@ export const GraderSpec = z.strictObject({
    * run time.
    */
   compileOnly: z.array(z.string().min(1)).default([]),
+  /** Without it, and without required tests, the grader's verdict is `none`. */
+  minScore: MinScore.optional(),
 });
 export type GraderSpec = z.infer<typeof GraderSpec>;
 

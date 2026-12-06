@@ -39,7 +39,7 @@ export async function compileGraders(
         if (!build.ok) throw new Error(`the grader VM failed: ${describeFailure(build.failure)}`);
         if (!build.value.ok) throw new Error(truncate(build.value.error, MAX_TEXT));
         const { artifact, tests } = build.value;
-        const problem = planProblem(tests);
+        const problem = planProblem(tests, grader.minScore);
         if (problem !== null) throw new Error(problem);
         compiled.push({ ...grader, build: { artifact, tests } });
       } finally {

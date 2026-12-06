@@ -75,9 +75,11 @@ to a pipe, omit `-o` and redirect stdout; its permissions are then up to you.
 
 Each result also has a verdict, for the job and for each grader, with the
 grader's score: `passed`, `failed` (a test with the `required` option didn't
-pass or reach its required score; reasons say which), `error` (no verdict,
-since a test's outcome wasn't the submission's doing, or the job failed), or
-`none` (no required tests). The summary line shows it, and for a single
+pass or reach its required score, or the grader's tests didn't reach its
+`minScore` in the manifest, in points or as a percentage such as `"40%"`;
+reasons say which), `error` (no verdict, since a test's outcome wasn't the
+submission's doing, or the job failed), or `none` (no required tests and no
+`minScore`). The summary line shows it, and for a single
 submission, why it failed. Scores are left as they are: what a failed verdict
 means for the grade is up to you. See
 [the results](ARCHITECTURE.md#assignments-and-results).

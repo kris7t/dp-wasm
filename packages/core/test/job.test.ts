@@ -10,6 +10,7 @@ import {
   type IsolationMode,
   type JobResult,
   type Limits,
+  type MinScore,
   type Required,
   type TestOutcome,
 } from "@dp-wasm/protocol";
@@ -1277,6 +1278,100 @@ void describe("verdicts", () => {
     const job = spec("S", ["g"]);
     await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
       message: /test "t" is invalid: .*a required score must be at most the maximum score/s,
+    });
+  });
+
+  /** The job for graders `names`, `g` with a minimum score. */
+  function withMinScore(source: string, names: string[], minScore: MinScore): JobSpec {
+    const job = spec(source, names);
+    return {
+      ...job,
+      graders: job.graders.map((g) => (g.name === "g" ? { ...g, minScore } : g)),
+    };
+  }
+
+  const points = (n: number): MinScore => ({ kind: "points", points: n });
+  const percent = (n: number): MinScore => ({ kind: "percent", percent: n });
+
+  void it("requires a grader's minimum score, in points or as a percentage", async () => {
+    const { provider } = setup({
+      g: [ending("a", 4, score(3)), ending("b", 6, score(3))],
+    });
+    const verdict = async (minScore: MinScore) =>
+      (await runJob(provider, withMinScore("S", ["g"], minScore))).verdict;
+    assert.deepEqual(await verdict(points(6)), { kind: "passed" });
+    assert.deepEqual(await verdict(points(7)), {
+      kind: "failed",
+      reasons: ["g: scored 6, below the minimum of 7"],
+    });
+    assert.deepEqual(await verdict(percent(60)), { kind: "passed" });
+    assert.deepEqual(await verdict(percent(60.5)), {
+      kind: "failed",
+      reasons: ["g: scored 60% (6 of 10), below the minimum of 60.5%"],
+    });
+  });
+
+  void it("fails no one on rounding in a minimum score either", async () => {
+    // 1 - 0.9 is 0.09999999999999998: below 0.1, and below 10% of 1.
+    const { provider } = setup({ g: [ending("a", 1, score(1 - 0.9))] });
+    for (const minScore of [points(0.1), percent(10)]) {
+      const result = await runJob(provider, withMinScore("S", ["g"], minScore));
+      assert.deepEqual(result.verdict, { kind: "passed" }, JSON.stringify(minScore));
+    }
+    // Shown without the rounding error.
+    const short = await runJob(provider, withMinScore("S", ["g"], points(0.11)));
+    assert.deepEqual(short.verdict, {
+      kind: "failed",
+      reasons: ["g: scored 0.1, below the minimum of 0.11"],
+    });
+  });
+
+  void it("gives every reason a grader failed, and fails a submission that doesn't compile", async () => {
+    const { provider } = setup({
+      g: [ending("gate", 1, fail, true), ending("rest", 4, score(1))],
+      other: [ending("t", 1, pass)],
+    });
+    const result = await runJob(provider, withMinScore("S", ["g", "other"], points(3)));
+    assert.deepEqual(
+      result.graders.map((g) => [g.name, g.verdict]),
+      [
+        [
+          "g",
+          {
+            kind: "failed",
+            reasons: ['required test "gate" failed', "scored 1, below the minimum of 3"],
+          },
+        ],
+        ["other", { kind: "none" }],
+      ],
+    );
+    const job = withMinScore("SYNTAX ERROR", ["g"], percent(10));
+    const graders = await compileGraders(provider, "fake", job.graders, job.limits);
+    const broken = await runJob(provider, { ...job, graders });
+    assert.deepEqual(broken.verdict, {
+      kind: "failed",
+      reasons: ["g: the submission didn't compile"],
+    });
+  });
+
+  void it("refuses a minimum score the grader's tests can't reach, or that means nothing", async () => {
+    const { provider } = setup({ g: [ending("a", 2, pass), ending("zero", 0, pass)] });
+    const above = withMinScore("S", ["g"], points(3));
+    await assert.rejects(compileGraders(provider, "fake", above.graders, above.limits), {
+      message: "grader g does not compile: the minimum score, 3, is above the grader's maximum, 2",
+    });
+    // Compiled in the job, it is the job's grader error.
+    const result = await runJob(provider, above);
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /the minimum score, 3, is above the grader's maximum, 2/);
+    assert.equal(result.verdict.kind, "error");
+
+    const { provider: zero } = setup({ g: [ending("zero", 0, pass)] });
+    const meaningless = withMinScore("S", ["g"], percent(50));
+    await assert.rejects(compileGraders(zero, "fake", meaningless.graders, meaningless.limits), {
+      message:
+        "grader g does not compile: a minimum score of 50% means nothing: " +
+        "the grader's tests score no points",
     });
   });
 });
