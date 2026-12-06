@@ -49,7 +49,8 @@ Options:
                           of the previous test, after undoing what that test
                           left behind; vm where the runtime can't), none
                           (that VM as it is). A VM that failed is never
-                          reused. Default: the assignment's isolation, or reset
+                          reused. Default: the assignment's isolation, or
+                          vm for students and reset for graders
       --glob              Treat submission arguments as glob patterns (quote
                           them), e.g. 'submissions/*/fib.ex', expanded by
                           dp-grade rather than the shell: no limit on the

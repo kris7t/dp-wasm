@@ -106,7 +106,7 @@ export interface Isolation {
 }
 
 export const DEFAULT_ISOLATION: Readonly<Isolation> = Object.freeze({
-  student: "reset",
+  student: "vm",
   grader: "reset",
 });
 
