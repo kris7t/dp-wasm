@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import type { GraderSource, JobSpec, SourceFile } from "@dp-wasm/core";
-import { type AssignmentManifest, parseAssignmentManifest } from "@dp-wasm/protocol";
+import { type GraderSource, type JobSpec, memoryProblem, type SourceFile } from "@dp-wasm/core";
+import { type AssignmentManifest, ManifestError, parseAssignmentManifest } from "@dp-wasm/protocol";
+
+import { RUNTIMES } from "./runtimes.ts";
 
 export interface Assignment {
   dir: string;
@@ -18,7 +20,11 @@ export interface LoadAssignmentOptions {
   graders?: readonly string[];
 }
 
-/** Reads `assignment.json` and the grader scripts it lists from `dir`. */
+/**
+ * Reads `assignment.json` and the grader scripts it lists from `dir`. Its
+ * runtime must be one host processes run, and its limits ones the runtime
+ * enforces as they are.
+ */
 export async function loadAssignment(
   dir: string,
   options: LoadAssignmentOptions = {},
@@ -27,6 +33,7 @@ export async function loadAssignment(
   const manifest = parseAssignmentManifest(
     JSON.parse(await readFile(join(root, "assignment.json"), "utf8")) as unknown,
   );
+  checkRuntime(manifest);
   const specs = selectGraders(manifest, options.graders);
   const graders = await Promise.all(
     specs.map(async (grader) => ({
@@ -42,6 +49,24 @@ export async function loadAssignment(
     })),
   );
   return { dir: root, manifest, graders };
+}
+
+function checkRuntime(manifest: AssignmentManifest): void {
+  const runtime = RUNTIMES.find((r) => r.id === manifest.runtime);
+  if (runtime === undefined) {
+    const known = RUNTIMES.map((r) => r.id).join(", ");
+    throw new ManifestError(`unknown runtime: ${manifest.runtime} (dp-wasm has: ${known})`);
+  }
+  const { memoryBytes, graderMemoryBytes } = manifest.limits;
+  const memory: readonly [field: string, bytes: number][] = [
+    ["limits.memory", memoryBytes],
+    ["limits.graderMemory", graderMemoryBytes],
+  ];
+  const problems = memory.flatMap(([field, bytes]) => {
+    const problem = memoryProblem(runtime, bytes);
+    return problem === undefined ? [] : [`${field}: ${problem}`];
+  });
+  if (problems.length > 0) throw new ManifestError(problems.join("\n"));
 }
 
 /** Reads a file of the assignment; its name in diagnostics is its relative path. */

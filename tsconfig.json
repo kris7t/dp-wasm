@@ -17,6 +17,9 @@
       "path": "packages/runtime-popcorn"
     },
     {
+      "path": "packages/runtime-popcorn/test"
+    },
+    {
       "path": "packages/node"
     },
     {

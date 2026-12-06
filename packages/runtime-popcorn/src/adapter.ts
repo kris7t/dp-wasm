@@ -8,11 +8,13 @@ import {
   type GraderCode,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
+  memoryProblem,
   type GraderRun,
   type Outcome,
   type PlannedTest,
   type Recycled,
   type RuntimeAdapter,
+  type RuntimeInfo,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -34,6 +36,14 @@ import {
 
 export const RUNTIME_ID = "popcorn";
 
+const MiB = 1024 * 1024;
+
+/** Popcorn takes a VM's maximum memory in whole MiB, from 64 MiB to 2 GiB. */
+export const POPCORN_RUNTIME: RuntimeInfo = Object.freeze({
+  id: RUNTIME_ID,
+  memoryBytes: Object.freeze({ min: 64 * MiB, max: 2048 * MiB, step: MiB }),
+});
+
 /** The cooked bundle shipped with this package (`npm run build:bundle`). */
 export const defaultBundleUrl = new URL("../bundle/", import.meta.url);
 
@@ -54,7 +64,10 @@ export class PopcornRuntime implements RuntimeAdapter {
     this.#bundleUrl = options.bundleUrl ?? defaultBundleUrl;
   }
 
+  /** Rejects memory Popcorn can't enforce exactly, which the assignment should have refused. */
   async boot(options: VmOptions): Promise<Vm> {
+    const problem = memoryProblem(POPCORN_RUNTIME, options.memoryBytes);
+    if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const Popcorn = await loadPopcorn(this.#bundleUrl);
     const vm = new PopcornVm(Popcorn, options);
     await vm.booted;
@@ -62,10 +75,9 @@ export class PopcornRuntime implements RuntimeAdapter {
   }
 }
 
-const MiB = 1024 * 1024;
-/** Popcorn accepts 64 MiB to 2 GiB. */
+/** Popcorn's `maxMemory`, for memory {@link POPCORN_RUNTIME} takes. */
 function maxMemory(bytes: number): string {
-  return `${String(Math.min(2048, Math.max(64, Math.floor(bytes / MiB))))}M`;
+  return `${String(bytes / MiB)}M`;
 }
 
 /** Bridge timeouts are a backstop only; the host enforces deadlines by disposing. */

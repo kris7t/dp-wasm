@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -7,9 +7,19 @@ import { after, before, describe, it } from "node:test";
 import { jobSpec, loadAssignment } from "../src/assignment.ts";
 
 void describe("loadAssignment", () => {
-  let dir: string;
+  let root: string;
   before(async () => {
-    dir = await mkdtemp(join(tmpdir(), "dp-wasm-assignment-"));
+    root = await mkdtemp(join(tmpdir(), "dp-wasm-assignment-"));
+  });
+  after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  let n = 0;
+  /** An assignment directory with `manifest`, merged into a minimal one, and its graders. */
+  const assignment = async (manifest: Record<string, unknown> = {}): Promise<string> => {
+    const dir = join(root, String(n++));
+    await mkdir(dir);
     await writeFile(
       join(dir, "assignment.json"),
       JSON.stringify({
@@ -19,18 +29,17 @@ void describe("loadAssignment", () => {
           { name: "public", file: "public.exs", visibility: "public" },
           { name: "hidden", file: "hidden.exs", visibility: "hidden", minScore: "40%" },
         ],
+        ...manifest,
       }),
     );
     await writeFile(join(dir, "public.exs"), "# public");
     await writeFile(join(dir, "hidden.exs"), "# hidden");
-  });
-  after(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
+    return dir;
+  };
 
   void it("gives each selected grader its source and minimum score", async () => {
-    const assignment = await loadAssignment(dir, { graders: ["hidden", "public"] });
-    const { graders } = jobSpec(assignment, "s.exs", "");
+    const loaded = await loadAssignment(await assignment(), { graders: ["hidden", "public"] });
+    const { graders } = jobSpec(loaded, "s.exs", "");
     assert.deepEqual(
       graders.map((g) => [g.name, g.source, g.minScore]),
       [
@@ -38,5 +47,39 @@ void describe("loadAssignment", () => {
         ["public", "# public", undefined],
       ],
     );
+  });
+
+  void it("refuses a runtime host processes don't run", async () => {
+    await assert.rejects(loadAssignment(await assignment({ runtime: "swipl" })), {
+      name: "ManifestError",
+      message: "unknown runtime: swipl (dp-wasm has: popcorn)",
+    });
+  });
+
+  void it("refuses memory the runtime wouldn't enforce as configured", async () => {
+    const takes = "popcorn takes 64 MiB to 2 GiB, in multiples of 1 MiB";
+    for (const [limits, message] of [
+      [{ memory: "32 MiB" }, `limits.memory: ${takes}, not 32 MiB`],
+      [{ graderMemory: "3 GiB" }, `limits.graderMemory: ${takes}, not 3 GiB`],
+      [{ memory: "100 MB" }, `limits.memory: ${takes}, not 100000000 bytes`],
+      [
+        { memory: "1 GB", graderMemory: 1 },
+        `limits.memory: ${takes}, not 1000000000 bytes\n` +
+          `limits.graderMemory: ${takes}, not 1 bytes`,
+      ],
+    ] as const) {
+      await assert.rejects(loadAssignment(await assignment({ limits })), {
+        name: "ManifestError",
+        message,
+      });
+    }
+  });
+
+  void it("accepts the runtime's least and most memory", async () => {
+    const loaded = await loadAssignment(
+      await assignment({ limits: { memory: "64 MiB", graderMemory: "2 GiB" } }),
+    );
+    assert.equal(loaded.manifest.limits.memoryBytes, 64 * 1024 * 1024);
+    assert.equal(loaded.manifest.limits.graderMemoryBytes, 2 * 1024 * 1024 * 1024);
   });
 });
