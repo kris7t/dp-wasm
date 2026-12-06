@@ -6,8 +6,10 @@
 import {
   type GraderSummary,
   type JobStatus,
+  micropoints,
   type MinScore,
-  reaches,
+  pointsOf,
+  sumMicropoints,
   type TestResult,
   type TestStatus,
   type Verdict,
@@ -90,13 +92,13 @@ const NOT_PASSED: Readonly<Partial<Record<TestStatus, string>>> = {
 function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
   const results = job.tests.filter((test) => test.grader === grader.name);
   const plan = job.plans.get(grader.name);
-  const score = results.reduce((sum, test) => sum + test.score, 0);
+  const score = sumMicropoints(results.map((test) => test.score));
   // Out of all of its planned points, also if not all of its tests ran.
-  const maxScore = (plan ?? results).reduce((sum, test) => sum + test.maxScore, 0);
+  const maxScore = sumMicropoints((plan ?? results).map((test) => test.maxScore));
   const summary = (verdict: Verdict): GraderSummary => ({
     name: grader.name,
-    score,
-    maxScore,
+    score: pointsOf(score),
+    maxScore: pointsOf(maxScore),
     verdict,
   });
 
@@ -130,29 +132,26 @@ function summarizeGrader(grader: GraderSource, job: JobOutcome): GraderSummary {
 }
 
 /**
- * Why a grader's score doesn't reach its minimum, if it doesn't. A
- * percentage is compared as `score * 100` against `percent * maxScore`,
- * without dividing.
+ * Why a grader's score doesn't reach its minimum, if it doesn't; scores in
+ * micropoints. A percentage is as exact as a score, so `score / maxScore >=
+ * percent / 100` is compared exactly, as `score * 100 >= percent * maxScore`
+ * in micropoints.
  */
-function minScoreFailure(score: number, maxScore: number, minScore: MinScore): string | undefined {
+function minScoreFailure(score: bigint, maxScore: bigint, minScore: MinScore): string | undefined {
   switch (minScore.kind) {
     case "points":
-      if (reaches(score, minScore.points)) return undefined;
-      return `scored ${points(score)}, below the minimum of ${points(minScore.points)}`;
+      if (score >= micropoints(minScore.points)) return undefined;
+      return `scored ${String(pointsOf(score))}, below the minimum of ${String(minScore.points)}`;
     case "percent": {
-      if (reaches(score * 100, minScore.percent * maxScore)) return undefined;
-      const percent = points((score * 100) / maxScore);
+      if (score * micropoints(100) >= micropoints(minScore.percent) * maxScore) return undefined;
+      // Only for people to read, without floating-point noise such as `0.30000000000000004`.
+      const percent = Number(((Number(score) * 100) / Number(maxScore)).toPrecision(10));
       return (
-        `scored ${percent}% (${points(score)} of ${points(maxScore)}), ` +
-        `below the minimum of ${points(minScore.percent)}%`
+        `scored ${String(percent)}% (${String(pointsOf(score))} of ${String(pointsOf(maxScore))}), ` +
+        `below the minimum of ${String(minScore.percent)}%`
       );
     }
   }
-}
-
-/** A score for people to read, without floating-point noise such as `0.30000000000000004`. */
-function points(score: number): string {
-  return String(Number(score.toPrecision(10)));
 }
 
 /** Why a test the submission decided doesn't meet its requirement, if it doesn't. */
@@ -163,6 +162,6 @@ function requirementFailure(test: TestResult): string | undefined {
     if (test.status === "passed") return undefined;
     return `required test "${test.name}" ${NOT_PASSED[test.status] ?? test.status}`;
   }
-  if (reaches(test.score, required)) return undefined;
-  return `required test "${test.name}" scored ${points(test.score)} of the ${points(required)} required`;
+  if (micropoints(test.score) >= micropoints(required)) return undefined;
+  return `required test "${test.name}" scored ${String(test.score)} of the ${String(required)} required`;
 }

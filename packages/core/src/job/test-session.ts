@@ -8,10 +8,10 @@ import {
   type BeginTestRequest,
   type CallReply,
   type CallRequest,
-  clampScore,
   type EndTestReply,
   type EndTestRequest,
   type GraderHost,
+  roundScore,
   type TestOutcome,
   type TestResult,
   type TestStatus,
@@ -669,7 +669,8 @@ function mergeHostFailures(first: HostFailure, second: HostFailure): HostFailure
 
 /**
  * The status and score of a test the grader ended, by its verdict: a score
- * passes if it reaches the maximum, so on a zero-point test any score does.
+ * passes if it is the maximum once rounded to a micropoint (see
+ * `roundScore`), so on a zero-point test any score does.
  */
 function verdictOf(
   outcome: Exclude<TestOutcome, { kind: "grader_error" }>,
@@ -681,8 +682,7 @@ function verdictOf(
     case "fail":
       return { status: "failed", score: 0 };
     case "score": {
-      // Clamped to the maximum if it reaches it, rounding errors allowed.
-      const score = clampScore(outcome.score, maxScore);
+      const score = roundScore(outcome.score, maxScore);
       return { status: score === maxScore ? "passed" : "failed", score };
     }
   }

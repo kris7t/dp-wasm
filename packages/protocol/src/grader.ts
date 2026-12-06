@@ -8,6 +8,8 @@
  */
 import * as z from "zod";
 
+import { ExactScore } from "./score.ts";
+
 /** Serialization of call payloads, chosen per assignment. */
 export const Codec = z.enum(["etf", "prolog-text", "json"]);
 export type Codec = z.infer<typeof Codec>;
@@ -21,12 +23,12 @@ export type Bytes = z.infer<typeof Bytes>;
  * What a test must achieve for its grader to pass (see `Verdict`): `true`
  * to pass, or a score to reach, at most the test's maximum.
  */
-export const Required = z.union([z.literal(true), z.number().positive().max(1e6)]);
+export const Required = z.union([z.literal(true), ExactScore.positive().max(1e6)]);
 export type Required = z.infer<typeof Required>;
 
 const testFields = {
   name: z.string().min(1).max(500),
-  maxScore: z.number().nonnegative().max(1e6),
+  maxScore: ExactScore.nonnegative().max(1e6),
   required: Required.optional(),
   /** May only lower the assignment's cumulative student VM budget. */
   timeoutMs: z.int().positive().optional(),
@@ -72,7 +74,10 @@ export const TestOutcome = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("pass") }),
   /** Failed, with no score. */
   z.strictObject({ kind: z.literal("fail") }),
-  /** A score, clamped to `[0, maxScore]`: a pass if it reaches the maximum. */
+  /**
+   * A score, clamped to `[0, maxScore]` and rounded to a micropoint (see
+   * `roundScore`): a pass if it is the maximum.
+   */
   z.strictObject({ kind: z.literal("score"), score: z.number() }),
   /**
    * The grader failed in the test: an exception other than a failed

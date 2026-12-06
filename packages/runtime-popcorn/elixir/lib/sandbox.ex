@@ -109,12 +109,14 @@ defmodule Sandbox do
     * Otherwise, the body returns `:pass` to pass with the full score,
       `{:score, score}` or `{:score, score, feedback}` for partial credit,
       and `:fail` or `{:fail, feedback}` to fail with none, with a string as
-      the feedback. A score passes the test if it reaches `:max_score`,
-      allowing for floating-point rounding. The verdict isn't inferred from
-      the score: a test with a `:max_score` of 0 passes or fails as well,
-      e.g. as a gate (see `:required`). Any other
-      value, `true` and `false` included, is a grader error (see below): a test that returns, say, a
-      student call's result or a comparison by mistake never awards credit.
+      the feedback. Scores are exact to a millionth of a point: a score is
+      clamped to `0..max_score` and rounded to one, so `1 - 0.9` scores
+      0.1, and passes the test if it is then `:max_score`. The verdict isn't
+      inferred from the score: a test with a `:max_score` of 0 passes or
+      fails as well, e.g. as a gate (see `:required`). Any other value,
+      `true` and `false` included, is a grader error (see below): a test
+      that returns, say, a student call's result or a comparison by mistake
+      never awards credit.
     * A failed assertion scores zero, with its message as the feedback; so
       does a student stream that fails (`Sandbox.StreamError`).
     * Any other exception, throw or exit in the body is a mistake of the
@@ -135,11 +137,12 @@ defmodule Sandbox do
 
   ## Options
 
-    * `:max_score` - from 0 to 1000000; defaults to 1.
+    * `:max_score` - from 0 to 1000000, with at most 6 decimal places;
+      defaults to 1.
     * `:required` - what the test must achieve for its grader to pass (the
       grader's verdict in the report, besides its score): `true` to pass,
-      or a score above 0 and at most `:max_score`, which partial credit can
-      reach.
+      or a score above 0 and at most `:max_score`, with at most 6 decimal
+      places, which partial credit can reach.
     * `:timeout` - cumulative time for student VM requests in the test, such as
       `"500ms"` or `"2s"`. It can only lower the assignment's budget.
     * `:grader_timeout` - overrides the wall-clock budget for this test, such as

@@ -199,19 +199,22 @@ defmodule Sandbox.Plan do
 
     max_score = Keyword.get(opts, :max_score, 1)
 
-    unless is_number(max_score) and max_score >= 0 and max_score <= 1_000_000 do
+    unless is_number(max_score) and max_score >= 0 and max_score <= 1_000_000 and
+             exact?(max_score) do
       raise ArgumentError,
             "the max_score of test #{inspect(name)} must be a number from 0 to 1000000, " <>
-              "got: #{inspect(max_score)}"
+              "with at most 6 decimal places, got: #{inspect(max_score)}"
     end
 
     required = Keyword.get(opts, :required)
 
     unless required in [nil, true] or
-             (is_number(required) and required > 0 and required <= max_score) do
+             (is_number(required) and required > 0 and required <= max_score and
+                exact?(required)) do
       raise ArgumentError,
             "the required option of test #{inspect(name)} must be true, or a score above 0 " <>
-              "and at most its max_score (#{inspect(max_score)}), got: #{inspect(required)}"
+              "and at most its max_score (#{inspect(max_score)}), with at most 6 decimal " <>
+              "places, got: #{inspect(required)}"
     end
 
     data!(opts, "the options of test #{inspect(name)}")
@@ -222,6 +225,12 @@ defmodule Sandbox.Plan do
 
     Module.put_attribute(grader, :sandbox_tests, {body, name, opts, values})
   end
+
+  # Scores are exact to a micropoint, a millionth of a point (see the
+  # coordinator's `ExactScore`): one with more decimal places, such as 1.0e-10,
+  # could be met with no points.
+  defp exact?(score) when is_integer(score), do: true
+  defp exact?(score), do: round(score * 1_000_000) / 1_000_000 == score
 
   @doc """
   The variables of the surrounding code (where the macro is expanded) that

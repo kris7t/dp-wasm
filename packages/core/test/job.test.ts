@@ -1160,14 +1160,30 @@ void describe("verdicts", () => {
       ],
     });
     const result = await runJob(provider, spec("S", ["g"]));
+    // Rounded to a micropoint, and reported so.
     assert.deepEqual(
       result.tests.map((t) => [t.status, t.score]),
       [
         ["passed", 0.1],
-        ["failed", 1 - 0.9],
+        ["failed", 0.1],
       ],
     );
+    assert.equal(result.score, 0.2);
     assert.deepEqual(result.verdict, { kind: "passed" });
+  });
+
+  void it("sums scores exactly", async () => {
+    const { provider } = setup({
+      g: Array.from({ length: 3 }, (_, i) => ending(`t${String(i)}`, 0.1, pass)),
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    // Not 0.30000000000000004.
+    assert.equal(result.score, 0.3);
+    assert.equal(result.maxScore, 0.3);
+    assert.deepEqual(
+      result.graders.map((g) => [g.score, g.maxScore]),
+      [[0.3, 0.3]],
+    );
   });
 
   /** A required test whose student VM times out: the submission's doing. */
@@ -1397,6 +1413,27 @@ void describe("verdicts", () => {
     assert.deepEqual(short.verdict, {
       kind: "failed",
       reasons: ["g: scored 0.1, below the minimum of 0.11"],
+    });
+  });
+
+  void it("never meets a positive minimum with no points", async () => {
+    const { provider } = setup({ g: [ending("a", 1, fail), ending("b", 1, score(1e-7))] });
+    const result = await runJob(provider, withMinScore("S", ["g"], points(0.000001)));
+    assert.deepEqual(result.verdict, {
+      kind: "failed",
+      reasons: ["g: scored 0, below the minimum of 0.000001"],
+    });
+  });
+
+  void it("compares a percentage exactly", async () => {
+    // 1 of 3 is 33.333...%.
+    const { provider } = setup({ g: [ending("a", 1, pass), ending("b", 2, fail)] });
+    const verdict = async (minScore: MinScore) =>
+      (await runJob(provider, withMinScore("S", ["g"], minScore))).verdict;
+    assert.deepEqual(await verdict(percent(33.333333)), { kind: "passed" });
+    assert.deepEqual(await verdict(percent(33.333334)), {
+      kind: "failed",
+      reasons: ["g: scored 33.33333333% (1 of 3), below the minimum of 33.333334%"],
     });
   });
 

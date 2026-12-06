@@ -73,7 +73,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 3. **Run a test case.** In its grader VM, the test:
    - sends `beginTest`, and the host leases a student VM (or reuses that of the job's previous test) and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
-   - sends `endTest` with its verdict and feedback, and the host discards the VM. Unless the host already decided the outcome, the verdict decides: `pass` is `passed` with the full score, `fail` is `failed` with none, and `score` is clamped to `[0, maxScore]` and `passed` only if it reaches the maximum. The verdict isn't inferred from the score, so a zero-point test passes or fails too. Scores are compared allowing for floating-point rounding (e.g. `1 - 0.9` reaches `0.1`), so that no one fails on it.
+   - sends `endTest` with its verdict and feedback, and the host discards the VM. Unless the host already decided the outcome, the verdict decides: `pass` is `passed` with the full score, `fail` is `failed` with none, and `score` is clamped to `[0, maxScore]`, rounded to a micropoint and `passed` only if it is then the maximum. The verdict isn't inferred from the score, so a zero-point test passes or fails too. Scores are exact to a micropoint, a millionth of a point: declared ones (`max_score`, a required score, `minScore`) may have at most 6 decimal places, computed ones are rounded to one (so `1 - 0.9` scores `0.1`), and the report shows them so. Scores are summed and compared as integers of micropoints, so floating-point rounding never decides a verdict.
    - or sends `endTest` with a `grader_error` outcome: the grader failed in the test, e.g. with an exception other than a failed assertion (see Elixir below). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
 4. **Timeouts.**
    - If the student execution budget runs out, the adapter kills the student VM. The pending call and any later calls in that test return `timeout`. The grader can still attach feedback.
@@ -272,7 +272,7 @@ examples/fib/
     // `compileOnly`: files compiled first and used only while the grader compiles (e.g. a reference
     // solution computing expected answers); not part of the compiled grader, which must not call them.
     // `minScore`: what the grader's tests must score together for it to pass (see Verdicts), in points
-    // or as a percentage of the grader's maximum, e.g. "40%".
+    // or as a percentage of the grader's maximum, e.g. "40%", with at most 6 decimal places.
     {
       "name": "public",
       "file": "public.exs",
@@ -317,7 +317,7 @@ interface JobResult {
       | "crashed" // the student VM crashed, or exceeded its output limit or sent an oversized or invalid reply
       | "grader_error" // the grader failed in the test; detail says how and where
       | "error"; // the test couldn't run, e.g. a host process was lost
-    score: number; // clamped to [0, maxScore]; 0 unless the grader ended the test normally
+    score: number; // clamped to [0, maxScore], to a micropoint; 0 unless the grader ended the test normally
     maxScore: number;
     required?: true | number; // must pass, or reach this score, for its grader to pass
     feedback?: string; // from the grader
@@ -349,7 +349,7 @@ type Verdict =
   | { kind: "none" }; // no criteria
 ```
 
-**Verdicts gate on required tests and minimum scores.** A grader's criteria are its required tests and its manifest `minScore`. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and its tests together reached the minimum score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every criterion. A grader with neither is `none`. A minimum is points, or a percentage of the grader's maximum, compared as `score * 100` against `percent * maxScore`; all comparisons allow for floating-point rounding, so no one fails on it. A points minimum above the grader's maximum, or a percentage of a grader whose tests score no points, is refused once the grader is compiled, as a grader that doesn't compile. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
+**Verdicts gate on required tests and minimum scores.** A grader's criteria are its required tests and its manifest `minScore`. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and its tests together reached the minimum score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every criterion. A grader with neither is `none`. A minimum is points, or a percentage of the grader's maximum, compared exactly as `score * 100` against `percent * maxScore`, since a percentage may have at most 6 decimal places too. Comparisons are exact (see `endTest` above): a positive minimum is at least a micropoint, which zero points never reach. A points minimum above the grader's maximum, or a percentage of a grader whose tests score no points, is refused once the grader is compiled, as a grader that doesn't compile. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
 
 **The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
 

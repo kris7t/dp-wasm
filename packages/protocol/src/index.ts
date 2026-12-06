@@ -32,13 +32,21 @@ export {
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";
 export {
-  clampScore,
   CompileResult,
   GraderSummary,
   JobResult,
   JobStatus,
-  reaches,
   TestResult,
   TestStatus,
   Verdict,
 } from "./results.ts";
+export {
+  ExactScore,
+  isExactScore,
+  micropoints,
+  pointsOf,
+  roundScore,
+  SCORE_DECIMALS,
+  sumMicropoints,
+  sumScores,
+} from "./score.ts";

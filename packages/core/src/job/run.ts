@@ -2,7 +2,13 @@
  * Running a job: one attempt, and one more if a host process the first
  * attempt used was lost.
  */
-import type { CompileResult, JobResult, JobStatus, TestResult } from "@dp-wasm/protocol";
+import {
+  type CompileResult,
+  type JobResult,
+  type JobStatus,
+  sumScores,
+  type TestResult,
+} from "@dp-wasm/protocol";
 
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
@@ -83,10 +89,10 @@ async function attempt(
       compile,
       ...(log.length === 0 ? {} : { log: truncate(log.join(""), MAX_LOG) }),
       tests,
-      score: tests.reduce((sum, t) => sum + t.score, 0),
+      score: sumScores(tests.map((t) => t.score)),
       // From the graders' plans, so that a submission that doesn't compile,
       // or a job that ends early, is still out of all of their points.
-      maxScore: graders.reduce((sum, g) => sum + g.maxScore, 0),
+      maxScore: sumScores(graders.map((g) => g.maxScore)),
       graders,
       verdict,
       studentVmMs: tests.reduce((sum, t) => sum + (t.studentVmMs ?? 0), 0),

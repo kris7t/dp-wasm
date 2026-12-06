@@ -131,29 +131,3 @@ export const JobResult = z.object({
   durationMs: z.number(),
 });
 export type JobResult = z.infer<typeof JobResult>;
-
-/**
- * Relative slack for comparing scores. Graders compute scores in floating
- * point, where e.g. `1 - 0.9` is `0.09999999999999998`: such rounding errors
- * stay many orders of magnitude below this, also summed over many tests,
- * and no meaningful difference in points is this small.
- */
-const SCORE_TOLERANCE = 1e-9;
-
-/**
- * Whether `score` reaches `target`, allowing for floating-point rounding, so
- * that no one fails a test or a requirement on rounding errors.
- */
-export function reaches(score: number, target: number): boolean {
-  return score >= target - SCORE_TOLERANCE * Math.max(1, Math.abs(target));
-}
-
-/**
- * Clamps a grader-reported score into `[0, maxScore]`, a score that
- * {@link reaches} the maximum being the maximum; a non-finite score counts
- * as 0.
- */
-export function clampScore(score: number, maxScore: number): number {
-  if (!Number.isFinite(score)) return 0;
-  return reaches(score, maxScore) ? maxScore : Math.max(score, 0);
-}

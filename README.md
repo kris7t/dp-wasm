@@ -79,9 +79,11 @@ pass or reach its required score, or the grader's tests didn't reach its
 `minScore` in the manifest, in points or as a percentage such as `"40%"`;
 reasons say which), `error` (no verdict, since a test's outcome wasn't the
 submission's doing, or the job failed), or `none` (no required tests and no
-`minScore`). The summary line shows it, and for a single
-submission, why it failed. Scores are left as they are: what a failed verdict
-means for the grade is up to you. See
+`minScore`). The summary line shows it, and for a single submission, why it
+failed. A verdict doesn't change the scores: what a failed verdict means for
+the grade is up to you. Scores are exact to a millionth of a point: declared
+ones have at most 6 decimal places, and computed ones are rounded to one, so
+floating-point rounding never decides a verdict. See
 [the results](ARCHITECTURE.md#assignments-and-results).
 
 The JSON also reports `studentVmMs` and `gradingWallMs` for each test and for

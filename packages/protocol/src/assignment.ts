@@ -2,6 +2,7 @@ import bytes from "bytes-iec";
 import * as z from "zod";
 
 import { Timeout } from "./duration.ts";
+import { ExactScore, SCORE_DECIMALS } from "./score.ts";
 
 const MiB = 1024 * 1024;
 
@@ -123,20 +124,24 @@ export type Visibility = z.infer<typeof Visibility>;
  * `Verdict`): points, or a percentage of the grader's maximum, e.g. `"40%"`.
  * Points must be at most the maximum, and a percentage needs tests that
  * score: both are checked against the grader's plan once it is compiled.
+ * Both are exact (see `ExactScore`), with at most 6 decimal places.
  */
+/** A percentage, e.g. `"40%"` or `"62.5 %"`, as exact as scores. */
+const PERCENT = new RegExp(`^\\s*(\\d+(?:\\.\\d{1,${String(SCORE_DECIMALS)}})?)\\s*%\\s*$`);
+
 export const MinScore = z.union([
-  z
-    .number()
-    .positive()
+  ExactScore.positive()
     .max(1e6)
     .transform((points) => ({ kind: "points" as const, points })),
   z.string().transform((value, ctx) => {
-    const match = /^\s*(\d+(?:\.\d+)?)\s*%\s*$/.exec(value);
+    const match = PERCENT.exec(value);
     const percent = match === null ? NaN : Number(match[1]);
     if (!(percent > 0 && percent <= 100)) {
       ctx.addIssue({
         code: "custom",
-        message: `invalid minimum score: ${value} (a percentage above 0% and at most 100%)`,
+        message:
+          `invalid minimum score: ${value} (a percentage above 0% and at most 100%, ` +
+          `with at most ${String(SCORE_DECIMALS)} decimal places)`,
       });
       return z.NEVER;
     }

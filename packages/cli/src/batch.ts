@@ -5,7 +5,7 @@
  * only stopping the batch leaves submissions out.
  */
 import { type GraderSource, plansOf, summarize } from "@dp-wasm/core";
-import type { JobResult } from "@dp-wasm/protocol";
+import { type JobResult, sumScores } from "@dp-wasm/protocol";
 
 export interface Batch {
   /** The submissions, identified by their paths. */
@@ -72,7 +72,7 @@ function unreadable(file: string, error: unknown, graders: readonly GraderSource
     compile: { ok: false, diagnostics: [] },
     tests: [],
     score: 0,
-    maxScore: summary.graders.reduce((sum, g) => sum + g.maxScore, 0),
+    maxScore: sumScores(summary.graders.map((g) => g.maxScore)),
     ...summary,
     durationMs: 0,
   };

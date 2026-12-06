@@ -53,7 +53,24 @@ void describe("parseAssignmentManifest", () => {
     assert.deepEqual(minScore("40%"), { kind: "percent", percent: 40 });
     assert.deepEqual(minScore(" 33.3 % "), { kind: "percent", percent: 33.3 });
     assert.deepEqual(minScore("100%"), { kind: "percent", percent: 100 });
-    for (const invalid of [0, -1, 2e6, "0%", "101%", "40", "40 points", "%", ".5%", "1e2%"]) {
+    // As exact as scores: to a micropoint, or a millionth of a percent.
+    assert.deepEqual(minScore(0.000001), { kind: "points", points: 0.000001 });
+    assert.deepEqual(minScore("12.345678%"), { kind: "percent", percent: 12.345678 });
+    for (const invalid of [
+      0,
+      -1,
+      2e6,
+      1e-10,
+      1 / 3,
+      "0%",
+      "101%",
+      "40",
+      "40 points",
+      "%",
+      ".5%",
+      "1e2%",
+      "12.3456789%",
+    ]) {
       assert.throws(() => minScore(invalid), ManifestError, String(invalid));
     }
   });

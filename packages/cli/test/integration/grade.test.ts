@@ -935,45 +935,56 @@ void describe(
       );
     });
 
-    void it("rejects a required score above a test's max_score", async () => {
-      const grader = {
-        name: "gates",
-        fileName: "gates.exs",
-        include: [],
-        source: `
-        require Sandbox
+    void it("rejects a required score above a test's max_score, or finer than a micropoint", async () => {
+      for (const required of ["2", "1.0e-10"]) {
+        const grader = {
+          name: "required",
+          fileName: "required.exs",
+          include: [],
+          source: `
+          require Sandbox
 
-        Sandbox.test "too much", max_score: 1, required: 2 do
-          _ -> :pass
-        end
-        `,
-      };
-      await assert.rejects(
-        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
-        {
-          message:
-            /the required option of test "too much" must be true, or a score above 0 and at most its max_score \(1\), got: 2/,
-        },
-      );
+          Sandbox.test "too much", max_score: 1, required: ${required} do
+            _ -> :pass
+          end
+          `,
+        };
+        await assert.rejects(
+          compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+          {
+            message: new RegExp(
+              `the required option of test "too much" must be true, or a score above 0 and at most its max_score \\(1\\), with at most 6 decimal places, got: ${required.replace(".", "\\.")}`,
+            ),
+          },
+          required,
+        );
+      }
     });
 
-    void it("rejects a test's max_score outside the protocol's range", async () => {
-      const grader = {
-        name: "weights",
-        fileName: "weights.exs",
-        include: [],
-        source: `
-        require Sandbox
+    void it("rejects a test's max_score outside the protocol's range, or finer than a micropoint", async () => {
+      for (const maxScore of ["-1", "0.1234567"]) {
+        const grader = {
+          name: "weights",
+          fileName: "weights.exs",
+          include: [],
+          source: `
+          require Sandbox
 
-        Sandbox.test "typo", max_score: -1 do
-          _ -> :pass
-        end
-        `,
-      };
-      await assert.rejects(
-        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
-        { message: /the max_score of test "typo" must be a number from 0 to 1000000, got: -1/ },
-      );
+          Sandbox.test "typo", max_score: ${maxScore} do
+            _ -> :pass
+          end
+          `,
+        };
+        await assert.rejects(
+          compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+          {
+            message: new RegExp(
+              `the max_score of test "typo" must be a number from 0 to 1000000, with at most 6 decimal places, got: ${maxScore.replace(".", "\\.")}`,
+            ),
+          },
+          maxScore,
+        );
+      }
     });
 
     void it("rejects tests that end with a bare student call, however it is written", async () => {
