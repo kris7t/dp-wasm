@@ -298,7 +298,9 @@ export class ProcessPool implements VmProvider {
     const timeout = new AbortController();
     const timer = setTimeout(() => {
       timeout.abort(
-        new HostLostError(`no VM became available within ${String(leaseTimeoutMs)} ms`),
+        new HostLostError({
+          [options.role]: `no VM became available within ${String(leaseTimeoutMs)} ms`,
+        }),
       );
     }, leaseTimeoutMs);
     const bounded =
@@ -312,7 +314,7 @@ export class ProcessPool implements VmProvider {
       if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
         const reason = `no VM within ${String(leaseTimeoutMs)} ms`;
         this.#options.log(`killed a ${host.role} host process: ${reason}`);
-        host.kill(`the host process was killed: ${reason}`);
+        host.kill(`killed: ${reason}`);
       }
       throw error;
     } finally {

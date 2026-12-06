@@ -20,11 +20,16 @@ import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
 import {
   type Artifact,
+  HOST_EXITED,
+  type HostLosses,
   HostLostError,
+  hostName,
   type Outcome,
   type PlannedTest,
   type Vm,
   type VmExit,
+  type VmFailure,
+  type VmRole,
 } from "../vm.ts";
 import { JobExpiredError } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
@@ -32,8 +37,50 @@ import type { VmPool } from "./vm-pool.ts";
 import { describeFailure, studentOutput } from "./vm-results.ts";
 
 export const HOST_LOST: unique symbol = Symbol("host lost");
-/** Only seen in a result if grading it again isn't possible. */
-const HOST_LOST_DETAIL = "The sandbox host process was lost.";
+
+/** A failure of the host rather than of the student or the grader. */
+type HostFailure =
+  /** Host processes were lost: the job is graded again. */
+  | { kind: "host_lost"; losses: HostLosses }
+  /** Anything else, e.g. leasing a VM failed: the job fails. */
+  | { kind: "infrastructure"; detail: string };
+
+/** What a test's session means for the job, once the test is recorded. */
+export type Conclusion = { kind: "recorded" } | HostFailure;
+
+/** How running the grader in a test's VM ended. */
+export type GraderEnd =
+  /** The grader returned. */
+  | { kind: "returned" }
+  /** The grader failed outside its test. */
+  | { kind: "grader_failed"; error: string }
+  /** The grader VM failed, other than by losing its host process. */
+  | { kind: "vm_failed"; failure: VmFailure }
+  /** The job's deadline, or the test's, expired. */
+  | { kind: "expired" }
+  /** The grader timed out in its test. */
+  | { kind: "grader_timed_out" }
+  /**
+   * A host process of the test's VMs was lost. The session was told which
+   * and why ({@link TestSession.loseHosts}): it alone keeps host failures.
+   */
+  | { kind: "host_lost" };
+
+/** An outcome the host decided (timeout, crash, ...), whatever the grader then reports. */
+interface StudentFailure {
+  status: TestStatus;
+  /** The reply to this and any later call in the test. */
+  reply: CallReply;
+  detail: string;
+}
+
+/** The student VM of an open test. */
+type Student =
+  /** Getting a VM with the submission loaded; `vm` once there is one. */
+  | { state: "loading"; vm: Vm | null }
+  | { state: "ready"; vm: Vm }
+  /** The host decided the outcome; the VM, if any, is stopped. */
+  | { state: "failed"; vm: Vm | null; failure: StudentFailure };
 
 interface OpenTest {
   id: string;
@@ -43,16 +90,38 @@ interface OpenTest {
   calls: number;
   /** Calls sent to the student VM and not yet answered. */
   inFlight: number;
-  vm: Vm | null;
-  ready: boolean;
+  student: Student;
   executionBudgetMs: number;
   studentVmMs: number;
   graderDeadline: Deadline;
   graderTimeoutMs: number;
   pendingCalls: Promise<void>;
-  /** Set when the host decided the outcome (timeout, crash, ...). */
-  failure: { status: TestStatus; reply: CallReply; detail: string } | null;
 }
+
+/** How a test ended. */
+type Ending =
+  /** The grader ended it, with a score. */
+  | { kind: "grader"; score: number; feedback?: string | undefined }
+  /** The grader ended it, reporting an error of its own. */
+  | { kind: "grader_error"; error: string; feedback?: string | undefined }
+  /** The host closed it: the grader left it open, e.g. because it timed out. */
+  | { kind: "closed"; detail: string }
+  /** The host failed, which abandons the test. */
+  | { kind: "host_failed"; detail: string }
+  /** The grader never began it. */
+  | { kind: "unrun"; detail: string };
+
+/**
+ * Where the session's test is in its life. A host failure can come in any
+ * phase, and ends the session in `host_failed`: the test is recorded as it
+ * stands, and the job can't use its result.
+ */
+type Phase =
+  | { kind: "waiting" }
+  | { kind: "open"; test: OpenTest }
+  /** `recorded` resolves once the test's result is. */
+  | { kind: "ended"; ending: Ending["kind"]; recorded: Promise<void> }
+  | { kind: "host_failed"; failure: HostFailure; recorded: Promise<void> };
 
 interface TestSessionOptions {
   /** The job's student VMs, kept from one test to the next as its isolation allows. */
@@ -82,18 +151,12 @@ export class TestSession implements GraderHost {
   readonly #planned: PlannedTest;
   readonly #index: number;
   readonly #started = performance.now();
-  #begun = false;
   readonly #artifact: Artifact;
   readonly #jobDeadline: Deadline;
   readonly #tests: TestResult[];
-  #open: OpenTest | null = null;
-  #recording: Promise<void> | null = null;
+  #phase: Phase = { kind: "waiting" };
   #resolveGraderTimeout!: (detail: string) => void;
   #resolveHostLost!: (lost: typeof HOST_LOST) => void;
-  /** Set when the host failed (not the student or the grader); fails the job. */
-  infrastructureError: string | undefined;
-  /** Why a host process was lost, if one was; the job is then graded again. */
-  lost: string | undefined;
 
   constructor(options: TestSessionOptions) {
     this.#students = options.students;
@@ -112,26 +175,110 @@ export class TestSession implements GraderHost {
     });
   }
 
-  /** Whether the grader began the test. */
+  /** Whether the test is past waiting for the grader to begin it. */
   get begun(): boolean {
-    return this.#begun;
+    return this.#phase.kind !== "waiting";
   }
 
-  loseHost(detail = "the host process exited"): void {
-    this.lost ??= detail;
-    this.#resolveHostLost(HOST_LOST);
+  /**
+   * Whether the grader VM may run the next test, once running the grader
+   * ended so: only if it returned after ending the test normally (see
+   * `reusable`), and no host failed.
+   */
+  keepsGraderVm(end: GraderEnd): boolean {
+    switch (end.kind) {
+      case "returned": {
+        const phase = this.#phase;
+        return phase.kind === "ended" && reusable(phase.ending);
+      }
+      case "grader_failed":
+      case "vm_failed":
+      case "expired":
+      case "grader_timed_out":
+      case "host_lost":
+        return false;
+    }
+  }
+
+  /**
+   * Records the test once running the grader ended so (an error if the
+   * grader left it open), and tells what it means for the job.
+   */
+  async conclude(end: GraderEnd): Promise<Conclusion> {
+    await this.close(this.#unendedDetail(end));
+    const phase = this.#phase;
+    return phase.kind === "host_failed" ? phase.failure : { kind: "recorded" };
+  }
+
+  /** Why the test is an error if the grader didn't end it, given how running the grader ended. */
+  #unendedDetail(end: GraderEnd): string {
+    switch (end.kind) {
+      case "expired":
+        return this.#jobDeadline.remaining() === 0
+          ? "Grading timed out."
+          : `The grader did not run the test within ${String(this.#planned.graderTimeoutMs ?? this.#spec.limits.graderTimeoutMs)} ms.`;
+      case "vm_failed":
+        return `The grader VM failed: ${describeFailure(end.failure)}.`;
+      case "grader_failed":
+        return `The grader failed: ${truncate(end.error, MAX_TEXT)}`;
+      // On a lost host, the session recorded the test already.
+      case "returned":
+      case "grader_timed_out":
+      case "host_lost":
+        return "The grader did not end the test.";
+    }
+  }
+
+  /** The open test, if any (read anew after an await). */
+  #openTest(): OpenTest | null {
+    return this.#phase.kind === "open" ? this.#phase.test : null;
+  }
+
+  #isOpen(test: OpenTest): boolean {
+    return this.#openTest() === test;
+  }
+
+  /** Abandons the test because host processes of its VMs were lost. */
+  loseHosts(losses: HostLosses): void {
+    const [role = "student"] = Object.keys(losses) as VmRole[];
+    this.#failHost({ kind: "host_lost", losses }, `The ${hostName(role)} host process was lost.`);
+  }
+
+  /**
+   * Ends the session in `host_failed`, recording the test with `detail` if
+   * it isn't recorded yet; in `host_failed` already, adds to the failure.
+   */
+  #failHost(failure: HostFailure, detail: string): void {
+    const phase = this.#phase;
+    let recorded: Promise<void>;
+    switch (phase.kind) {
+      case "waiting":
+        this.#recordUnrun(detail);
+        recorded = Promise.resolve();
+        break;
+      case "open":
+        recorded = this.#record(phase.test, { kind: "host_failed", detail });
+        break;
+      case "ended":
+        ({ recorded } = phase);
+        break;
+      case "host_failed":
+        ({ recorded } = phase);
+        failure = mergeHostFailures(phase.failure, failure);
+        break;
+    }
+    this.#phase = { kind: "host_failed", failure, recorded };
+    if (failure.kind === "host_lost") this.#resolveHostLost(HOST_LOST);
   }
 
   async beginTest(request: BeginTestRequest): Promise<BeginTestReply> {
     if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
-    if (this.#begun) {
+    if (this.#phase.kind !== "waiting") {
       return { ok: false, error: `this grader VM runs only test "${this.#planned.name}"` };
     }
     if (request.name !== this.#planned.name || request.maxScore !== this.#planned.maxScore) {
       return { ok: false, error: `expected test "${this.#planned.name}"` };
     }
-    this.#begun = true;
-
     const { limits } = this.#spec;
     const graderTimeoutMs = request.graderTimeoutMs ?? limits.graderTimeoutMs;
     const test: OpenTest = {
@@ -141,8 +288,7 @@ export class TestSession implements GraderHost {
       started: performance.now(),
       calls: 0,
       inFlight: 0,
-      vm: null,
-      ready: false,
+      student: { state: "loading", vm: null },
       executionBudgetMs: Math.min(request.timeoutMs ?? limits.testTimeoutMs, limits.testTimeoutMs),
       studentVmMs: 0,
       graderDeadline: new Deadline(graderTimeoutMs, () => {
@@ -150,9 +296,8 @@ export class TestSession implements GraderHost {
       }),
       graderTimeoutMs,
       pendingCalls: Promise.resolve(),
-      failure: null,
     };
-    this.#open = test;
+    this.#phase = { kind: "open", test };
 
     let loaded: Outcome<undefined> | typeof EXPIRED;
     for (;;) {
@@ -165,22 +310,24 @@ export class TestSession implements GraderHost {
           return { ok: false, error: "grading timed out" };
         }
         if (error instanceof HostLostError) {
-          this.loseHost(error.message);
-          this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
+          this.loseHosts(error.losses);
           return { ok: false, error: "the sandbox host process was lost" };
         }
-        this.infrastructureError ??= `leasing a VM failed: ${String(error)}`;
-        this.#fail(test, "error", { outcome: "crashed" }, "No VM was available.");
-        return { ok: true, testId: test.id };
+        this.#failHost(
+          { kind: "infrastructure", detail: `leasing a VM failed: ${String(error)}` },
+          "No VM was available.",
+        );
+        return { ok: false, error: "no VM was available" };
       }
-      if (this.#open !== test || this.#jobDeadline.remaining() === 0) {
+      if (!this.#isOpen(test) || this.#jobDeadline.remaining() === 0) {
         vm.dispose();
         return { ok: false, error: "test closed while leasing a VM" };
       }
-      test.vm = vm;
+      if (test.student.state === "loading") test.student = { state: "loading", vm };
       void vm.exited.then((exit) => {
         // A reused VM that stopped before the test could use it is replaced (below).
-        if (this.#open === test && test.vm === vm && (test.ready || !reused)) {
+        const { student } = test;
+        if (this.#isOpen(test) && student.vm === vm && (student.state !== "loading" || !reused)) {
           this.#onExit(test, exit);
         }
       });
@@ -193,10 +340,10 @@ export class TestSession implements GraderHost {
         loaded !== EXPIRED &&
         !loaded.ok &&
         loaded.failure.kind !== "host_lost" &&
-        this.#open === test &&
+        this.#isOpen(test) &&
         this.#jobDeadline.remaining() > 0
       ) {
-        test.vm = null;
+        if (test.student.state === "loading") test.student = { state: "loading", vm: null };
         vm.dispose();
         continue;
       }
@@ -204,12 +351,12 @@ export class TestSession implements GraderHost {
     }
 
     if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
-    if (this.#open !== test) return { ok: false, error: "test closed while loading" };
+    if (!this.#isOpen(test)) return { ok: false, error: "test closed while loading" };
     if (loaded === EXPIRED) {
       this.#fail(test, "timeout", { outcome: "timeout" }, "Loading the submission timed out.");
     } else if (!loaded.ok && loaded.failure.kind === "host_lost") {
-      this.loseHost(loaded.failure.detail);
-      this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
+      this.loseHosts({ student: loaded.failure.detail ?? HOST_EXITED });
+      return { ok: false, error: "the sandbox host process was lost" };
     } else if (!loaded.ok) {
       this.#fail(
         test,
@@ -217,8 +364,8 @@ export class TestSession implements GraderHost {
         { outcome: "crashed" },
         `Loading the submission failed: ${describeFailure(loaded.failure)}.`,
       );
-    } else {
-      test.ready = true;
+    } else if (test.student.state === "loading" && test.student.vm !== null) {
+      test.student = { state: "ready", vm: test.student.vm };
     }
     return { ok: true, testId: test.id };
   }
@@ -240,7 +387,7 @@ export class TestSession implements GraderHost {
   }
 
   async call(request: CallRequest): Promise<CallReply> {
-    const test = this.#open;
+    const test = this.#openTest();
     if (test?.id !== request.testId) return { outcome: "invalid", error: "no such open test" };
     if (request.payload.byteLength > this.#spec.limits.payloadBytes) {
       return { outcome: "invalid", error: "payload too large" };
@@ -259,18 +406,18 @@ export class TestSession implements GraderHost {
   }
 
   async #callStudent(test: OpenTest, payload: Uint8Array): Promise<CallReply> {
-    if (this.#open !== test || this.#jobDeadline.remaining() === 0) return { outcome: "crashed" };
-    if (test.failure !== null) return test.failure.reply;
-    const { vm } = test;
-    if (vm === null || !test.ready) return { outcome: "crashed" };
+    if (!this.#isOpen(test) || this.#jobDeadline.remaining() === 0) return { outcome: "crashed" };
+    const { student } = test;
+    if (student.state === "failed") return student.failure.reply;
+    if (student.state !== "ready") return { outcome: "crashed" };
 
     test.calls++;
-    const result = await vm.call(payload);
+    const result = await student.vm.call(payload);
     test.studentVmMs = Math.max(test.studentVmMs, result.studentVmMs ?? 0);
     // A VM exit or job closure may have decided the outcome while we waited.
-    const decided = hostFailure(test);
-    if (decided !== null) return decided.reply;
-    if (this.#open !== test || this.#jobDeadline.expired) return { outcome: "crashed" };
+    const decided = test.student;
+    if (decided.state === "failed") return decided.failure.reply;
+    if (!this.#isOpen(test) || this.#jobDeadline.expired) return { outcome: "crashed" };
     if (!result.ok) {
       const { failure } = result;
       switch (failure.kind) {
@@ -294,8 +441,8 @@ export class TestSession implements GraderHost {
             `The VM crashed: ${failure.detail ?? "unknown"}.`,
           );
         case "host_lost":
-          this.loseHost(failure.detail);
-          return this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
+          this.loseHosts({ student: failure.detail ?? HOST_EXITED });
+          return { outcome: "crashed" };
       }
     }
     if (result.value.byteLength > this.#spec.limits.payloadBytes) {
@@ -310,94 +457,85 @@ export class TestSession implements GraderHost {
   }
 
   async endTest(request: EndTestRequest): Promise<EndTestReply> {
-    const test = this.#open;
+    const test = this.#openTest();
     if (test?.id !== request.testId) return { ok: false, error: "no such open test" };
     if (test.graderDeadline.remaining() === 0) {
       this.#expireGrader(test);
       return { ok: false, error: "grader timed out" };
     }
-    // What the host decided, e.g. that the student VM timed out, comes first:
-    // a grader that then fails on the missing result didn't make a mistake.
-    if (request.graderError !== undefined) {
-      test.failure ??= {
-        status: "grader_error",
-        reply: { outcome: "crashed" },
-        detail: request.graderError,
-      };
-    }
-    await this.#record(test, request.score, request.feedback);
+    const { feedback } = request;
+    await this.#record(
+      test,
+      request.graderError === undefined
+        ? { kind: "grader", score: request.score, feedback }
+        : { kind: "grader_error", error: request.graderError, feedback },
+    );
     return { ok: true };
   }
 
-  /** Records a test the grader left open. */
   /**
    * Records the test if the grader left it open, or never began it (an
-   * error, with `detail`); otherwise waits until it is recorded.
+   * error, with `detail`); otherwise waits until it is recorded. For when
+   * the grader didn't run, or running it was abandoned; see `conclude`.
    */
   async close(detail: string): Promise<void> {
-    const test = this.#open;
-    if (test === null) {
-      if (!this.#begun) {
-        this.#begun = true;
+    const phase = this.#phase;
+    switch (phase.kind) {
+      case "waiting":
         this.#recordUnrun(detail);
-      }
-      await this.#recording;
-      return;
+        return;
+      case "open":
+        await this.#record(phase.test, { kind: "closed", detail });
+        return;
+      case "ended":
+        await phase.recorded;
+        return;
     }
-    test.failure ??= { status: "error", reply: { outcome: "crashed" }, detail };
-    await this.#record(test, 0, undefined);
   }
 
   #recordUnrun(detail: string): void {
+    this.#phase = { kind: "ended", ending: "unrun", recorded: Promise.resolve() };
     const elapsedMs = Math.round(performance.now() - this.#started);
-    this.#tests.push({
-      grader: this.#grader,
-      name: this.#planned.name,
-      status: "error",
-      score: 0,
-      maxScore: this.#planned.maxScore,
-      detail,
-      calls: 0,
-      studentVmMs: 0,
-      gradingWallMs: elapsedMs,
-      durationMs: elapsedMs,
-    });
+    this.#tests.push(unrunTest(this.#grader, this.#planned, detail, elapsedMs));
   }
 
-  #record(test: OpenTest, score: number, feedback: string | undefined): Promise<void> {
-    this.#open = null;
+  #record(test: OpenTest, ending: Ending): Promise<void> {
     test.graderDeadline.cancel();
     const gradingWallMs = Math.round(performance.now() - test.started);
-    this.#recording = this.#finishTest(test, score, feedback, gradingWallMs).finally(() => {
-      this.#recording = null;
-    });
-    return this.#recording;
+    // Ended before the result is recorded, so that nothing changes the test's outcome meanwhile.
+    const ended = { kind: "ended" as const, ending: ending.kind, recorded: Promise.resolve() };
+    this.#phase = ended;
+    ended.recorded = this.#finishTest(test, ending, gradingWallMs);
+    return ended.recorded;
   }
 
-  async #finishTest(
-    test: OpenTest,
-    score: number,
-    feedback: string | undefined,
-    gradingWallMs: number,
-  ): Promise<void> {
-    // Kept for the next test only if this one ended normally, with no call
-    // still running in it.
-    const clean = test.failure === null && test.ready && test.inFlight === 0;
-    const released = test.vm === null ? undefined : await this.#students.release(test.vm, clean);
+  async #finishTest(test: OpenTest, ending: Ending, gradingWallMs: number): Promise<void> {
+    // Kept for the next test only if the test ended normally (see
+    // `reusable`), and the student VM is ready, with no call still running.
+    const clean = reusable(ending.kind) && test.student.state === "ready" && test.inFlight === 0;
+    const { vm } = test.student;
+    const released = vm === null ? undefined : await this.#students.release(vm, clean);
     if (released?.exit !== undefined) this.#onExit(test, released.exit);
-    if (released?.lost !== undefined) this.loseHost(released.lost);
+    if (released?.lost !== undefined) this.loseHosts({ student: released.lost });
 
-    const failure = test.failure;
-    const clamped = failure === null ? clampScore(score, test.maxScore) : 0;
-    const status: TestStatus = failure?.status ?? (clamped === test.maxScore ? "passed" : "failed");
+    // What the host decided, e.g. that the student VM timed out, comes first:
+    // a grader that then fails on the missing result didn't make a mistake.
+    const { student } = test;
+    const failure = student.state === "failed" ? student.failure : endingFailure(ending);
+    const score =
+      failure === undefined && ending.kind === "grader"
+        ? clampScore(ending.score, test.maxScore)
+        : 0;
+    const status: TestStatus = failure?.status ?? (score === test.maxScore ? "passed" : "failed");
+    const feedback = "feedback" in ending ? ending.feedback : undefined;
     this.#tests.push({
       grader: this.#grader,
       name: test.name,
       status,
-      score: clamped,
+      score,
       maxScore: test.maxScore,
       ...(feedback === undefined ? {} : { feedback: truncate(feedback, MAX_TEXT) }),
-      ...(failure === null ? {} : { detail: failure.detail }),
+      ...(failure === undefined ? {} : { detail: failure.detail }),
       ...studentOutput(released?.output, this.#spec.limits.outputBytes),
       calls: test.calls,
       studentVmMs: Math.round(Math.max(test.studentVmMs, released?.studentVmMs ?? 0)),
@@ -408,9 +546,10 @@ export class TestSession implements GraderHost {
 
   /** Records a host-decided outcome (the first one wins) and kills the VM. */
   #fail(test: OpenTest, status: TestStatus, reply: CallReply, detail: string): CallReply {
-    if (test.failure !== null) return test.failure.reply;
-    test.failure = { status, reply, detail };
-    test.vm?.dispose();
+    const { student } = test;
+    if (student.state === "failed") return student.failure.reply;
+    test.student = { state: "failed", vm: student.vm, failure: { status, reply, detail } };
+    student.vm?.dispose();
     return reply;
   }
 
@@ -424,7 +563,7 @@ export class TestSession implements GraderHost {
   }
 
   #expireGrader(test: OpenTest): void {
-    if (this.#open !== test) return;
+    if (!this.#isOpen(test)) return;
     const detail = `Grader timed out in test "${test.name}" (${String(test.graderTimeoutMs)} ms).`;
     this.#fail(test, "grader_timeout", { outcome: "crashed" }, detail);
     this.#resolveGraderTimeout(detail);
@@ -433,8 +572,7 @@ export class TestSession implements GraderHost {
   #onExit(test: OpenTest, exit: VmExit): void {
     if (exit.reason === "disposed") return;
     if (exit.reason === "host_lost") {
-      this.loseHost(exit.detail);
-      this.#fail(test, "error", { outcome: "crashed" }, HOST_LOST_DETAIL);
+      this.loseHosts({ student: exit.detail ?? HOST_EXITED });
     } else if (exit.reason === "timeout") {
       this.#timedOut(test);
     } else if (exit.reason === "output_limit") {
@@ -450,7 +588,83 @@ export class TestSession implements GraderHost {
   }
 }
 
-/** Reads `test.failure` without the narrowing TypeScript applies across awaits. */
-function hostFailure(test: OpenTest): OpenTest["failure"] {
-  return test.failure;
+/** The result of a planned test that didn't run, with `detail` saying why. */
+function unrunTest(
+  grader: string,
+  planned: PlannedTest,
+  detail: string,
+  elapsedMs = 0,
+): TestResult {
+  return {
+    grader,
+    name: planned.name,
+    status: "error",
+    score: 0,
+    maxScore: planned.maxScore,
+    detail,
+    calls: 0,
+    studentVmMs: 0,
+    gradingWallMs: elapsedMs,
+    durationMs: elapsedMs,
+  };
+}
+
+/**
+ * Records each test of `plan` that `tests` has no result for yet as not run,
+ * so that a job that stops early still records every planned test. Tests
+ * are recorded in the order of their plans, so the missing ones are those
+ * after the grader's last recorded test.
+ */
+export function recordUnrunTests(
+  tests: TestResult[],
+  grader: string,
+  plan: readonly PlannedTest[],
+  detail: string,
+): void {
+  const recorded = tests.filter((test) => test.grader === grader).length;
+  for (const planned of plan.slice(recorded)) tests.push(unrunTest(grader, planned, detail));
+}
+
+/**
+ * Whether a test's VMs, the grader's and the student's, may run the next
+ * test after it ended so: only after a normal end, when nothing can have
+ * left them in a state the next test doesn't expect. No `default`, so that
+ * a new ending must be decided on.
+ */
+function reusable(ending: Ending["kind"]): boolean {
+  switch (ending) {
+    case "grader":
+      return true;
+    case "grader_error":
+    case "closed":
+    case "host_failed":
+    case "unrun":
+      return false;
+  }
+}
+
+/**
+ * One host failure from two: losses add up, the first detail of each host
+ * process kept, and a lost host process replaces any other failure, since
+ * the job is graded again.
+ */
+function mergeHostFailures(first: HostFailure, second: HostFailure): HostFailure {
+  if (first.kind === "host_lost" && second.kind === "host_lost") {
+    return { kind: "host_lost", losses: { ...second.losses, ...first.losses } };
+  }
+  return first.kind === "host_lost" || second.kind !== "host_lost" ? first : second;
+}
+
+/** The outcome an ending decides, unless the host decided one first. */
+function endingFailure(ending: Ending): { status: TestStatus; detail: string } | undefined {
+  switch (ending.kind) {
+    case "grader":
+      return undefined;
+    case "grader_error":
+      return { status: "grader_error", detail: ending.error };
+    case "closed":
+    case "host_failed":
+    case "unrun":
+      return { status: "error", detail: ending.detail };
+  }
 }

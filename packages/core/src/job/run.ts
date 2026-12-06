@@ -8,9 +8,10 @@ import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
 import { HostLostError, type VmProvider } from "../vm.ts";
 import { compile } from "./compile.ts";
-import { grade } from "./grade.ts";
+import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
+import { recordUnrunTests } from "./test-session.ts";
 import { vmOptions } from "./vm-options.ts";
 import { VmPool } from "./vm-pool.ts";
 
@@ -30,7 +31,7 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
   if (second.lost === undefined) return second.result;
   return {
     ...second.result,
-    error: `A sandbox host process was lost twice: ${second.lost}`,
+    error: `Lost a host process twice, the second time ${second.lost}.`,
   };
 }
 
@@ -62,6 +63,15 @@ async function attempt(
   let gradingStarted: number | undefined;
   const finish = (status: JobStatus, compile: CompileResult, error?: string): JobResult => {
     const finished = performance.now();
+    // Once grading started, every planned test is recorded, also of the
+    // graders that didn't get to run.
+    if (gradingStarted !== undefined) {
+      for (const grader of spec.graders) {
+        if (grader.build !== undefined) {
+          recordUnrunTests(tests, grader.name, grader.build.tests, GRADING_STOPPED);
+        }
+      }
+    }
     return {
       submission: spec.submission,
       status,
@@ -126,7 +136,7 @@ async function attempt(
     return { result: finish("graded", compiled.result) };
   } catch (error) {
     if (error instanceof HostLostError) {
-      const detail = `A sandbox host process was lost: ${error.message}`;
+      const detail = `Lost ${error.message}.`;
       return { result: finish("infrastructure_error", compileResult, detail), lost: error.message };
     }
     return { result: finish("infrastructure_error", compileResult, String(error)) };

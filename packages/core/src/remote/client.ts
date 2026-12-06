@@ -12,6 +12,7 @@ import {
   type GraderBuild,
   type GraderCode,
   type GraderRun,
+  HOST_EXITED,
   HostLostError,
   type Outcome,
   type Recycled,
@@ -33,8 +34,6 @@ import {
   LoadOutcome,
   RecycleOutcome,
 } from "./wire.ts";
-
-const HOST_EXITED = "the host process exited";
 
 export interface RemoteVmProviderOptions {
   /**
@@ -92,7 +91,8 @@ export class RemoteVmProvider implements VmProvider {
         this.#peer.request("dispose", { vmId: lateId }).catch(() => undefined);
       });
     } catch (error) {
-      throw error instanceof RpcClosedError ? new HostLostError(this.lostReason) : error;
+      if (!(error instanceof RpcClosedError)) throw error;
+      throw new HostLostError({ [options.role]: this.lostReason });
     }
     const vm = new RemoteVm(this.#peer, vmId, runtime, () => this.#vms.delete(vmId), this);
     this.#vms.set(vmId, vm);

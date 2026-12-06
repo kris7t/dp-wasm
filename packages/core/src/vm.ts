@@ -178,7 +178,35 @@ export interface VmProvider {
   close(): Promise<void>;
 }
 
+/**
+ * Host processes that were lost, by the role of the VMs they run (or would
+ * run), and why: the job's sandbox host process (`student`), its grader
+ * host process, or both.
+ */
+export type HostLosses = Partial<Record<VmRole, string>>;
+
+/** The detail of a host process lost without a reason given. */
+export const HOST_EXITED = "exited";
+
 /** The process that runs (or would run) a VM was lost. */
 export class HostLostError extends Error {
   override name = "HostLostError";
+  readonly losses: HostLosses;
+
+  constructor(losses: HostLosses) {
+    super(describeLosses(losses));
+    this.losses = losses;
+  }
+}
+
+/** E.g. "the sandbox host process (out of memory)". */
+export function describeLosses(losses: HostLosses): string {
+  return Object.entries(losses)
+    .map(([role, detail]) => `the ${hostName(role as VmRole)} host process (${detail})`)
+    .join(" and ");
+}
+
+/** What a host process running VMs of `role` is called. */
+export function hostName(role: VmRole): string {
+  return role === "student" ? "sandbox" : "grader";
 }

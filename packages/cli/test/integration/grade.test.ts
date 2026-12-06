@@ -286,9 +286,12 @@ void describe(
         // Not a test failure: the job is graded again, and fails the same way.
         assert.equal(bigResult.status, "infrastructure_error");
         const killed =
-          /^the host process was killed: message of \d+ bytes exceeds the limit of 100000 bytes$/;
+          /^the sandbox host process \(killed: message of \d+ bytes exceeds the limit of 100000 bytes\)$/;
         assert.match(bigResult.retried ?? "", killed);
-        assert.match(bigResult.error ?? "", /lost twice/);
+        assert.match(
+          bigResult.error ?? "",
+          /^Lost a host process twice, the second time the sandbox host process \(killed: /,
+        );
       } finally {
         await small.close();
       }
@@ -306,7 +309,10 @@ void describe(
         const source = await readFile(join(example, "submissions", "good.exs"), "utf8");
         const result = await runJob(slow, jobSpec(assignment, "good", source));
         assert.equal(result.status, "infrastructure_error");
-        assert.equal(result.retried, "no VM became available within 1 ms");
+        assert.equal(
+          result.retried,
+          "the sandbox host process (no VM became available within 1 ms)",
+        );
       } finally {
         await slow.close();
       }

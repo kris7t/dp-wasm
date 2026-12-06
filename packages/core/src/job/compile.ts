@@ -5,7 +5,7 @@ import type { CompileResult } from "@dp-wasm/protocol";
 
 import { MAX_DIAGNOSTICS, MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { type Artifact, HostLostError } from "../vm.ts";
+import { type Artifact, HOST_EXITED, HostLostError } from "../vm.ts";
 import type { Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
 import { vmOptions } from "./vm-options.ts";
@@ -44,7 +44,7 @@ export async function compile(
     return failed([`Compilation timed out after ${String(limits.compileTimeoutMs)} ms.`]);
   }
   if (!outcome.ok && outcome.failure.kind === "host_lost") {
-    throw new HostLostError(outcome.failure.detail ?? "the host process exited");
+    throw new HostLostError({ student: outcome.failure.detail ?? HOST_EXITED });
   }
   if (!outcome.ok) return failed([`Compilation failed: ${describeFailure(outcome.failure)}.`]);
   if (exit?.reason === "output_limit")

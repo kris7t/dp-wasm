@@ -5,7 +5,7 @@
 import type { IsolationMode } from "@dp-wasm/protocol";
 
 import { Deadline, EXPIRED, within } from "../deadline.ts";
-import type { Vm, VmExit, VmOptions, VmOutputChunk } from "../vm.ts";
+import { HOST_EXITED, type Vm, type VmExit, type VmOptions, type VmOutputChunk } from "../vm.ts";
 import type { Leases } from "./leases.ts";
 import { stopVm } from "./vm-results.ts";
 
@@ -69,7 +69,7 @@ export class VmPool {
     if (!outcome.ok) {
       const released = await stop(vm);
       if (outcome.failure.kind !== "host_lost") return released;
-      return { ...released, lost: outcome.failure.detail ?? "the host process exited" };
+      return { ...released, lost: outcome.failure.detail ?? HOST_EXITED };
     }
 
     const { reusable, output = [], studentVmMs } = outcome.value;

@@ -12,13 +12,14 @@ export type { RemoteVmProviderOptions } from "./remote/client.ts";
 export { serveVmProvider } from "./remote/serve.ts";
 export { messagePortChannel, RpcClosedError, RpcPeer } from "./rpc.ts";
 export type { Channel, RpcPeerOptions } from "./rpc.ts";
-export { HostLostError } from "./vm.ts";
+export { describeLosses, HOST_EXITED, HostLostError } from "./vm.ts";
 export type {
   Artifact,
   CompileOutcome,
   GraderBuild,
   GraderCode,
   GraderRun,
+  HostLosses,
   Outcome,
   PlannedTest,
   Recycled,

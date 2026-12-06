@@ -172,7 +172,7 @@ export class HostProcess {
     }
     const invalid = (reason: string) => {
       launch.log(`killed a ${this.role} host process: ${reason}`);
-      this.kill(`the host process was killed: ${reason}`);
+      this.kill(`killed: ${reason}`);
     };
     this.#attach(
       streamChannel(input, child.stdin, {
@@ -246,7 +246,7 @@ export class HostProcess {
     // always answer; if it doesn't, the process is killed.
     this.#heartbeat = setInterval(() => {
       const timer = setTimeout(() => {
-        this.kill("the host process stopped answering");
+        this.kill("stopped answering");
       }, HEARTBEAT_MS);
       peer.request("ping", null).then(
         () => {
