@@ -36,18 +36,24 @@ export async function loadAssignment(
   checkRuntime(manifest);
   const specs = selectGraders(manifest, options.graders);
   const graders = await Promise.all(
-    specs.map(async (grader) => ({
-      kind: "source" as const,
-      name: grader.name,
-      ...(await readSourceFile(root, grader.file, grader.name)),
-      include: await Promise.all(
+    specs.map(async (grader) => {
+      const script = await readSourceFile(root, grader.file, grader.name);
+      const include = await Promise.all(
         grader.include.map((file) => readSourceFile(root, file, grader.name)),
-      ),
-      compileOnly: await Promise.all(
+      );
+      const compileOnly = await Promise.all(
         grader.compileOnly.map((file) => readSourceFile(root, file, grader.name)),
-      ),
-      ...(grader.minScore === undefined ? {} : { minScore: grader.minScore }),
-    })),
+      );
+      checkListedOnce(grader.name, [script, ...compileOnly, ...include]);
+      return {
+        kind: "source" as const,
+        name: grader.name,
+        ...script,
+        include,
+        compileOnly,
+        ...(grader.minScore === undefined ? {} : { minScore: grader.minScore }),
+      };
+    }),
   );
   return { dir: root, manifest, graders };
 }
@@ -68,6 +74,23 @@ function checkRuntime(manifest: AssignmentManifest): void {
     return problem === undefined ? [] : [`${field}: ${problem}`];
   });
   if (problems.length > 0) throw new ManifestError(problems.join("\n"));
+}
+
+/**
+ * Refuses a file a grader would compile twice, e.g. listed for all graders
+ * and for the grader too: compiled again, its modules would be redefined.
+ */
+function checkListedOnce(grader: string, files: readonly SourceFile[]): void {
+  const seen = new Set<string>();
+  for (const { fileName } of files) {
+    if (seen.has(fileName)) {
+      throw new ManifestError(
+        `grader ${grader}: ${fileName} is listed more than once (in its file, include and ` +
+          "compileOnly, and those for all graders)",
+      );
+    }
+    seen.add(fileName);
+  }
 }
 
 /** Reads a file of the assignment; its name in diagnostics is its relative path. */

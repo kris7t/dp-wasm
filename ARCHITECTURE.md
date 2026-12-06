@@ -268,8 +268,15 @@ examples/fib/
   },
   // How tests are kept apart in student and grader VMs: vm, reset or none (see Isolation).
   "isolation": { "student": "vm", "grader": "reset" },
+  // For every grader: its files come before each grader's own (a file may be listed only once for a
+  // grader), and its minimum score is each grader's unless it sets its own, or null for none. Its
+  // included files are part of every grader, so they are as public as the most public one.
+  "allGraders": {
+    "include": ["lib/fib_checks.ex"],
+    "compileOnly": ["lib/fib_reference.ex"],
+  },
   // A job runs a selection of these (by default all, in this order).
-  // Visibility only controls confidentiality, not scoring.
+  // Visibility only controls confidentiality, not scoring; a grader is hidden unless it says otherwise.
   "graders": [
     // `include`: support files compiled in order, before the grader script, into the compiled grader.
     // `compileOnly`: files compiled first and used only while the grader compiles (e.g. a reference
@@ -280,22 +287,18 @@ examples/fib/
       "name": "public",
       "file": "public.exs",
       "visibility": "public",
-      "include": ["lib/fib_checks.ex"],
-      "compileOnly": ["lib/fib_reference.ex"],
     },
     {
       "name": "hidden",
       "file": "hidden.exs",
       "visibility": "hidden",
-      "include": ["lib/fib_checks.ex"],
-      "compileOnly": ["lib/fib_reference.ex"],
       "minScore": "40%",
     },
   ],
 }
 ```
 
-**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files; code only hidden graders need belongs in files only they include.
+**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files, those for all graders too; code only hidden graders need belongs in files only they include. A grader without `visibility` is hidden, so that none is published by omission.
 
 The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name. Manifest timeouts accept `ms` duration strings rounded to whole milliseconds or integer milliseconds. Size limits accept SI sizes such as `"100 kB"`, IEC sizes such as `"64 KiB"`, or integer bytes. [ms](https://github.com/vercel/ms), [bytes-iec](https://github.com/Saevon/bytes.js)
 

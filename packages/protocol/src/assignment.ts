@@ -160,18 +160,36 @@ export const MinScore = z.union([
 ]);
 export type MinScore = Readonly<z.output<typeof MinScore>>;
 
-export const GraderSpec = z.strictObject({
+/** Paths relative to the assignment directory. */
+const Files = z.array(z.string().min(1)).default([]);
+
+/**
+ * Options for all graders: their files come before each grader's own, and
+ * their minimum score is each grader's unless it sets its own (`null` for
+ * none). Its included files are part of every grader, so they are as
+ * public as the most public one.
+ */
+export const AllGraders = z.strictObject({
+  include: Files,
+  compileOnly: Files,
+  minScore: MinScore.optional(),
+});
+
+const GraderEntry = z.strictObject({
   name: z.string().min(1),
   /** Path relative to the assignment directory. */
   file: z.string().min(1),
-  /** Public graders may be shipped to browsers for pre-submission checks. */
-  visibility: Visibility,
+  /**
+   * Public graders may be shipped to browsers for pre-submission checks, so
+   * a grader is hidden unless it says otherwise.
+   */
+  visibility: Visibility.default("hidden"),
   /**
    * Support files (paths relative to the assignment directory), compiled in
    * order before the grader script, e.g. helpers shared by several graders.
    * A public grader's included files are as public as the grader.
    */
-  include: z.array(z.string().min(1)).default([]),
+  include: Files,
   /**
    * Files compiled first, and available only while the grader compiles: to
    * precompute test cases and expected answers, e.g. with a reference
@@ -179,33 +197,58 @@ export const GraderSpec = z.strictObject({
    * a grader (e.g. to browsers) ships them; the grader must not call them at
    * run time.
    */
-  compileOnly: z.array(z.string().min(1)).default([]),
-  /** Without it, and without required tests, the grader's verdict is `none`. */
-  minScore: MinScore.optional(),
+  compileOnly: Files,
+  /**
+   * Without it, and without required tests, the grader's verdict is `none`.
+   * Overrides the one for all graders; `null` for none despite it.
+   */
+  minScore: MinScore.nullable().optional(),
 });
-export type GraderSpec = DeepReadonly<z.infer<typeof GraderSpec>>;
 
-export const AssignmentManifest = z.strictObject({
-  $schema: z.string().optional(),
-  runtime: z.string().min(1),
-  submission: z
-    .strictObject({
-      fileName: z.string().min(1),
-      maxSize: byteSize.default(100_000),
-    })
-    .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
-  limits: Limits.default(Limits.parse({})),
-  isolation: Isolation.default(Isolation.parse({})),
-  /** Run in order, each in grader VMs of its own. */
-  graders: z
-    .array(GraderSpec)
-    .min(1)
-    .refine((graders) => new Set(graders.map((g) => g.name)).size === graders.length, {
-      error: "grader names must be unique",
-    }),
-});
+export const AssignmentManifest = z
+  .strictObject({
+    $schema: z.string().optional(),
+    runtime: z.string().min(1),
+    submission: z
+      .strictObject({
+        fileName: z.string().min(1),
+        maxSize: byteSize.default(100_000),
+      })
+      .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
+    limits: Limits.default(Limits.parse({})),
+    isolation: Isolation.default(Isolation.parse({})),
+    allGraders: AllGraders.default({ include: [], compileOnly: [] }),
+    /** Run in order, each in grader VMs of its own. */
+    graders: z
+      .array(GraderEntry)
+      .min(1)
+      .refine((graders) => new Set(graders.map((g) => g.name)).size === graders.length, {
+        error: "grader names must be unique",
+      }),
+  })
+  .transform(({ allGraders, graders, ...manifest }) => ({
+    ...manifest,
+    // Each with what applies to it, so that nothing after needs allGraders.
+    graders: graders.map((grader) => withAllGraders(allGraders, grader)),
+  }));
 /** A parsed manifest, frozen (see {@link parseAssignmentManifest}). */
 export type AssignmentManifest = DeepReadonly<z.infer<typeof AssignmentManifest>>;
+/** A grader of a parsed manifest, with what applies to all graders. */
+export type GraderSpec = AssignmentManifest["graders"][number];
+
+/** A grader with the files and minimum score for all graders. */
+function withAllGraders(
+  all: z.infer<typeof AllGraders>,
+  { minScore, ...grader }: z.infer<typeof GraderEntry>,
+): Omit<z.infer<typeof GraderEntry>, "minScore"> & { minScore?: MinScore } {
+  const effective = minScore === null ? undefined : (minScore ?? all.minScore);
+  return {
+    ...grader,
+    include: [...all.include, ...grader.include],
+    compileOnly: [...all.compileOnly, ...grader.compileOnly],
+    ...(effective === undefined ? {} : { minScore: effective }),
+  };
+}
 
 export class ManifestError extends Error {
   override name = "ManifestError";

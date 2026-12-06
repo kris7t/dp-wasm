@@ -61,6 +61,17 @@ void describe("loadAssignment", () => {
     }, TypeError);
   });
 
+  void it("refuses a file a grader would compile twice", async () => {
+    const dir = await assignment({
+      allGraders: { include: ["public.exs"] },
+      graders: [{ name: "twice", file: "hidden.exs", include: ["./public.exs"] }],
+    });
+    await assert.rejects(loadAssignment(dir), {
+      name: "ManifestError",
+      message: /^grader twice: public\.exs is listed more than once/,
+    });
+  });
+
   void it("refuses a runtime host processes don't run", async () => {
     await assert.rejects(loadAssignment(await assignment({ runtime: "swipl" })), {
       name: "ManifestError",

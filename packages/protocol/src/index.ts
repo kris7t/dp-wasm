@@ -1,8 +1,8 @@
 export {
+  AllGraders,
   AssignmentManifest,
   DEFAULT_ISOLATION,
   DEFAULT_LIMITS,
-  GraderSpec,
   Isolation,
   IsolationMode,
   Limits,
@@ -12,7 +12,7 @@ export {
   parseByteSize,
   Visibility,
 } from "./assignment.ts";
-export type { DeepReadonly } from "./assignment.ts";
+export type { DeepReadonly, GraderSpec } from "./assignment.ts";
 export { Timeout } from "./duration.ts";
 export {
   BeginTestReply,

@@ -8,20 +8,20 @@
     "testTimeout": "1s",
     "memory": "256 MiB"
   },
+  "allGraders": {
+    "include": ["lib/fib_checks.ex"],
+    "compileOnly": ["lib/fib_reference.ex"]
+  },
   "graders": [
     {
       "name": "public",
       "file": "public.exs",
-      "visibility": "public",
-      "include": ["lib/fib_checks.ex"],
-      "compileOnly": ["lib/fib_reference.ex"]
+      "visibility": "public"
     },
     {
       "name": "hidden",
       "file": "hidden.exs",
-      "visibility": "hidden",
-      "include": ["lib/fib_checks.ex"],
-      "compileOnly": ["lib/fib_reference.ex"]
+      "visibility": "hidden"
     }
   ]
 }

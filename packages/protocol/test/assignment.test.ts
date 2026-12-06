@@ -75,6 +75,54 @@ void describe("parseAssignmentManifest", () => {
     }
   });
 
+  void it("hides a grader unless it says otherwise", () => {
+    const manifest = parseAssignmentManifest({
+      ...minimal,
+      graders: [
+        { name: "unsaid", file: "a.exs" },
+        { name: "public", file: "b.exs", visibility: "public" },
+      ],
+    });
+    assert.deepEqual(
+      manifest.graders.map((g) => g.visibility),
+      ["hidden", "public"],
+    );
+  });
+
+  void it("applies what is for all graders to each", () => {
+    const manifest = parseAssignmentManifest({
+      ...minimal,
+      allGraders: { include: ["lib/a.ex"], compileOnly: ["lib/ref.ex"], minScore: "40%" },
+      graders: [
+        { name: "plain", file: "plain.exs" },
+        { name: "own", file: "own.exs", include: ["lib/b.ex"], compileOnly: ["x.ex"], minScore: 5 },
+        { name: "none", file: "none.exs", minScore: null },
+      ],
+    });
+    assert.deepEqual(
+      manifest.graders.map((g) => [g.name, g.include, g.compileOnly, g.minScore]),
+      [
+        // The lists for all graders first, then the grader's own.
+        ["plain", ["lib/a.ex"], ["lib/ref.ex"], { kind: "percent", percent: 40 }],
+        ["own", ["lib/a.ex", "lib/b.ex"], ["lib/ref.ex", "x.ex"], { kind: "points", points: 5 }],
+        ["none", ["lib/a.ex"], ["lib/ref.ex"], undefined],
+      ],
+    );
+    // A grader's own minimum or none, but not an invalid one.
+    for (const invalid of [0, "0%"]) {
+      assert.throws(
+        () => parseAssignmentManifest({ ...minimal, allGraders: { minScore: invalid } }),
+        ManifestError,
+        String(invalid),
+      );
+    }
+    // Visibility stays each grader's own.
+    assert.throws(
+      () => parseAssignmentManifest({ ...minimal, allGraders: { visibility: "public" } }),
+      /visibility/,
+    );
+  });
+
   void it("parses isolation", () => {
     const manifest = parseAssignmentManifest({ ...minimal, isolation: { student: "vm" } });
     assert.deepEqual(manifest.isolation, { student: "vm", grader: "reset" });
