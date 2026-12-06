@@ -42,6 +42,13 @@ submissions in parallel (default 1; each gets sandbox processes of its own, whic
 (repeatable or comma-separated; default: all, in manifest order; only their
 tests are scored), and `--debug` shows the sandbox host processes' stderr.
 
+Ctrl+C (SIGINT) or SIGTERM, e.g. `docker stop`, stops grading: the sandbox
+processes are stopped and their cgroups removed, the results of the
+submissions graded so far are written, and the exit code is 130 or 143. The
+submissions being graded, and the ones not started, are left out of the
+results, and stderr says how many there are. A second signal stops at once,
+without writing results.
+
 The JSON is for teachers only: it contains hidden test names, grader
 feedback and student output. It includes the student VM's `stdout` and
 `stderr` under `compile` and on each test result that produced output. Each

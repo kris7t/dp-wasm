@@ -24,6 +24,12 @@ if (problem !== null) {
   process.exit(1);
 }
 
+// A terminal's Ctrl+C reaches the whole process group: the coordinator
+// handles it, stopping this process when it is ready to. Until then, this
+// process keeps serving, so that its job isn't mistaken for one whose host
+// process was lost. It exits when its channel closes, or is killed.
+process.on("SIGINT", () => undefined);
+
 installWebWorkerGlobals();
 
 // One VM at a time, booted when leased: a VM booting next to a running one

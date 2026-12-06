@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
@@ -72,7 +73,10 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.equal(run.code, 0, run.stderr);
     assert.match(
       run.stderr,
-      new RegExp(`^sandbox: cgroup confinement in /sys/fs/cgroup/${USERS}${LANDLOCK}`, "m"),
+      new RegExp(
+        `^sandbox: cgroup confinement in /sys/fs/cgroup/ \\(2 CPUs per submission\\)${USERS}${LANDLOCK}`,
+        "m",
+      ),
     );
 
     const results = new Map(
@@ -109,6 +113,57 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.match(fallback.stderr, /no Landlock \(DP_WASM_SANDBOX_HELPER is unset\)/);
     assert.match(fallback.stderr, /has the world-readable bit set without Landlock/);
   });
+
+  for (const [how, signal, code] of [
+    ["docker stop", "SIGTERM", 143],
+    ["Ctrl+C on docker run", "SIGINT", 130],
+  ] as const) {
+    void it(`stops on ${how}, writing the results so far`, async () => {
+      const name = `dp-wasm-stop-${String(process.pid)}-${signal}`;
+      const started = await docker([
+        "run",
+        "--detach",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "-v",
+        `${example}:/work/fib:ro`,
+        ...CONFINED,
+        image ?? "",
+        "fib",
+        "fib/submissions",
+      ]);
+      assert.equal(started.code, 0, started.stderr);
+      try {
+        // Once the first submission is graded.
+        let logs: Run = { code: 0, stdout: "", stderr: "" };
+        for (let i = 0; i < 600 && !logs.stderr.includes(" graded "); i++) {
+          await delay(100);
+          logs = await docker(["logs", name]);
+        }
+        assert.match(logs.stderr, / graded /);
+        const before = performance.now();
+        // The coordinator is the container's PID 1, which gets only the
+        // signals it handles: unhandled, docker stop would wait 30 s here.
+        const stopped =
+          signal === "SIGTERM"
+            ? await docker(["stop", "--time", "30", name])
+            : await docker(["kill", "--signal", signal, name]);
+        assert.equal(stopped.code, 0, stopped.stderr);
+        const exit = await docker(["wait", name]);
+        assert.ok(performance.now() - before < 10_000, "stopped in time");
+        assert.equal(exit.stdout.trim(), String(code));
+        logs = await docker(["logs", name]);
+        assert.match(logs.stderr, new RegExp(`${signal}: stopping the sandbox processes`));
+        assert.match(logs.stderr, /stopped: \d of 5 submissions were not graded/);
+        const results = z.array(JobResult).parse(JSON.parse(logs.stdout));
+        assert.ok(results.length >= 1 && results.length < 5);
+      } finally {
+        await docker(["rm", "--force", name]);
+      }
+    });
+  }
 
   void it("denies file reads and writes in the kernel under Docker's default profile", async () => {
     // Run regular Node I/O under the helper and check the same fixtures are

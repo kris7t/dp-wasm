@@ -58,7 +58,36 @@ Options:
                           graders). Default: $DP_WASM_SANDBOX_USER, or auto
       --debug             Show sandbox host processes' stderr
   -h, --help              Show this help
+
+SIGINT (Ctrl+C) or SIGTERM stops grading: the sandbox processes are stopped,
+the results of the submissions graded so far are written, and the exit code
+is 130 or 143. The submissions being graded are left out. A second signal
+stops at once, without writing results.
 `;
+
+/** The signals that stop grading, and the exit codes they lead to (128 + signal number). */
+const STOP_SIGNALS = { SIGINT: 130, SIGTERM: 143 } as const;
+
+/**
+ * Aborted, with the exit code as its reason, by the first stop signal. Handled
+ * here, not left to Node: in the container the coordinator is PID 1, which
+ * ignores signals it doesn't handle, so `docker stop` would wait and kill it.
+ */
+const stop = new AbortController();
+for (const [name, code] of Object.entries(STOP_SIGNALS)) {
+  process.on(name, () => {
+    if (stop.signal.aborted) {
+      process.stderr.write(`dp-grade: ${name} again: stopping at once\n`);
+      process.exit(code);
+    }
+    process.stderr.write(
+      `dp-grade: ${name}: stopping the sandbox processes (${name} again stops at once)\n`,
+    );
+    stop.abort(code);
+  });
+}
+const stopped = (): boolean => stop.signal.aborted;
+const stopCode = (): number => stop.signal.reason as number;
 
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -136,22 +165,36 @@ async function main(): Promise<number> {
     maxMessageBytes: maxMessageBytes(limits),
     log: (message) => process.stderr.write(`dp-grade: ${message}\n`),
   });
+  // Stopping closes the pool, which kills its processes; what is running fails.
+  const closeOnStop = () => void pool.close();
+  if (stopped()) closeOnStop();
+  else stop.signal.addEventListener("abort", closeOnStop, { once: true });
   const confinement = await pool.confinement().catch(async (error: unknown) => {
     await pool.close();
     throw error;
   });
+  if (stopped()) {
+    await pool.close();
+    return stopCode();
+  }
   process.stderr.write(`${describe(confinement)}\n`);
   if ("unavailable" in confinement.landlock && confinement.landlock.unavailable !== "disabled") {
     await warnAboutInputPermissions(confinement, assignment, files);
   }
 
   // Once for all submissions; a grader that doesn't compile stops here.
-  const graders = await compileGraders(pool, runtime, assignment.graders, limits).catch(
-    async (error: unknown) => {
-      await pool.close();
-      throw error;
-    },
-  );
+  let graders: Awaited<ReturnType<typeof compileGraders>>;
+  try {
+    graders = await compileGraders(pool, runtime, assignment.graders, limits);
+  } catch (error) {
+    await pool.close();
+    if (stopped()) return stopCode();
+    throw error;
+  }
+  if (stopped()) {
+    await pool.close();
+    return stopCode();
+  }
 
   const plannedTests = graders.reduce((sum, g) => sum + (g.build?.tests.length ?? 0), 0);
   const maxScore = graders
@@ -168,6 +211,7 @@ async function main(): Promise<number> {
       read: (file) => readSubmission(file, assignment.manifest.submission.maxBytes),
       // Identified by its path as given: names alone may repeat across directories.
       grade: (file, source) => runJob(pool, { ...jobSpec(assignment, file, source), graders }),
+      signal: stop.signal,
       onResult: (result) => {
         process.stderr.write(`${summary(result, { width, plannedTests })}\n`);
         // A single submission is being worked on: show what it lost points for.
@@ -183,6 +227,14 @@ async function main(): Promise<number> {
   const json = `${JSON.stringify(results, null, 2)}\n`;
   if (values.out === undefined) process.stdout.write(json);
   else await writeFile(values.out, json);
+  if (stopped()) {
+    const left = files.length - results.length;
+    process.stderr.write(
+      `dp-grade: stopped: ${String(left)} of ${String(files.length)} submissions were not graded ` +
+        "and are left out of the results\n",
+    );
+    return stopCode();
+  }
   // The report is complete either way; 1 asks to review the grading itself.
   return results.some(needsReview) ? 1 : 0;
 }
@@ -262,3 +314,5 @@ process.exitCode = await main().catch((error: unknown) => {
   process.stderr.write(`dp-grade: ${error instanceof Error ? error.message : String(error)}\n`);
   return 1;
 });
+// Stopped: jobs that were cut off wind down by themselves, but needn't be waited for.
+if (stopped()) setTimeout(() => process.exit(), 2_000).unref();

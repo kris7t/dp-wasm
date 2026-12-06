@@ -59,6 +59,31 @@ void describe("gradeBatch", () => {
     assert.equal(results[1]?.error, "The submission couldn't be read: EACCES: permission denied");
     assert.deepEqual(results.map(needsReview), [false, true, false]);
   });
+
+  void it("stops at once, leaving out the submissions not graded yet", async () => {
+    const stop = new AbortController();
+    const seen: string[] = [];
+    const results = await gradeBatch({
+      files: ["a.ex", "slow.ex", "c.ex", "d.ex"],
+      concurrency: 2,
+      maxScore: 3,
+      read: (file) => Promise.resolve(file),
+      // "slow.ex" is being graded when the batch stops; it never finishes.
+      grade: async (file) => {
+        if (file === "slow.ex") return new Promise<JobResult>(() => undefined);
+        if (file === "c.ex") stop.abort();
+        else await delay(5);
+        return graded(file);
+      },
+      signal: stop.signal,
+      onResult: (result) => seen.push(result.submission),
+    });
+    assert.deepEqual(
+      results.map((r) => r.submission),
+      ["a.ex"],
+    );
+    assert.deepEqual(seen, ["a.ex"]);
+  });
 });
 
 void describe("report", () => {
