@@ -3,7 +3,7 @@
 ## Repository conventions
 
 - Use Node.js 26 or later and run npm commands from the workspace root. Use `npm ci` for a clean install from `package-lock.json`.
-- Start with [README.md](README.md) for the CLI and development workflow and [ARCHITECTURE.md](ARCHITECTURE.md) for package boundaries, the grading lifecycle, and the security model.
+- Start with [README.md](README.md) for the CLI and development workflow and [docs/architecture.md](docs/architecture.md) for package boundaries, the grading lifecycle, and the security model. [docs/assignments.md](docs/assignments.md) documents the manifest, grader libraries and results for assignment authors; keep user-facing documentation out of docs/architecture.md.
 - Keep `packages/protocol`, `packages/core`, and `packages/runtime-*` portable across Node and browsers. Use Web APIs there and put Node hosting and filesystem code in `packages/node`. The batch CLI lives in `packages/cli`.
 - Use erasable TypeScript and explicit `.ts` extensions on relative imports. Development and tests use `node --conditions=source` to load source directly. `npm run build` uses `tsc -b` to emit `dist/`.
 - Use Zod to validate data crossing trust or process boundaries. Shared wire schemas live in `packages/protocol` and share names with their inferred types. Keep grading decisions in the trusted coordinator, compiled student artifacts in student VMs, and hidden graders on the server.

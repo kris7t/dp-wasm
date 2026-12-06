@@ -74,7 +74,7 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
    - sends `beginTest`, and the host leases a student VM (or reuses that of the job's previous test) and loads the artifact under the load deadline;
    - makes any number of `call`s, including stream pulls, all routed sequentially to that VM and charged to the same cumulative execution budget;
    - sends `endTest` with its verdict and feedback, and the host discards the VM. Unless the host already decided the outcome, the verdict decides: `pass` is `passed` with the full score, `fail` is `failed` with none, and `score` is clamped to `[0, maxScore]`, rounded to a micropoint and `passed` only if it is then the maximum. The verdict isn't inferred from the score, so a zero-point test passes or fails too. Scores are exact to a micropoint, a millionth of a point: declared ones (`max_score`, a required score, `minScore`) may have at most 6 decimal places, computed ones are rounded to one (so `1 - 0.9` scores `0.1`), and the report shows them so. Scores are summed and compared as integers of micropoints, so floating-point rounding never decides a verdict.
-   - or sends `endTest` with a `grader_error` outcome: the grader failed in the test, e.g. with an exception other than a failed assertion (see Elixir below). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
+   - or sends `endTest` with a `grader_error` outcome: the grader failed in the test, e.g. with an exception other than a failed assertion (see [Scoring](assignments.md#scoring)). Unless the host already decided the outcome (a student timeout or crash, which may well be why the grader then failed), the test is `grader_error` with no score: a mistake to fix in the grader, not in the submission.
 4. **Timeouts.**
    - If the student execution budget runs out, the adapter kills the student VM. The pending call and any later calls in that test return `timeout`. The grader can still attach feedback.
    - The grader's wall-clock budget runs from `beginTest` until `endTest`, including VM setup and student calls. The manifest sets the default and each test can override it. On expiry the coordinator stops the test's grader VM, records the test as `grader_timeout` unless the host already recorded a student failure, and moves on to the next test.
@@ -200,22 +200,22 @@ When the coordinator runs on Linux as root with `CAP_SETUID` and `CAP_SETGID` (e
 
   A kill during startup stops the start at its next step, which then unwinds what it acquired. Closing the pool waits for every teardown. An acquisition either succeeds or leaves nothing behind, e.g. a cgroup whose limits can't be set is removed again.
 
-- **Stopping:** SIGINT and SIGTERM make the coordinator close its pools, which runs every teardown, and then report the results it has (see the README). It handles them itself, not least because in the container it is PID 1, which the kernel delivers no signal to that it doesn't handle: `docker stop` would otherwise wait for its timeout and kill the container. Host processes ignore SIGINT, which a terminal's Ctrl+C sends to the whole process group, so that the coordinator, not the signal, stops them; they exit when their channel to the coordinator closes in any case.
+- **Stopping:** SIGINT and SIGTERM make the coordinator close its pools, which runs every teardown, and then report the results it has (see the [README](../README.md#dp-grade)). It handles them itself, not least because in the container it is PID 1, which the kernel delivers no signal to that it doesn't handle: `docker stop` would otherwise wait for its timeout and kill the container. Host processes ignore SIGINT, which a terminal's Ctrl+C sends to the whole process group, so that the coordinator, not the signal, stops them; they exit when their channel to the coordinator closes in any case.
 - **Startup sweep:** acquiring the cgroup delegation removes sandbox cgroups an earlier coordinator left behind (killed or crashed), killing whatever is still in them. Sandbox cgroups are named after their coordinator's pid, so a leftover is one whose coordinator is gone, or one with this coordinator's own pid (a restarted container). Cgroups that can't be removed are reported; their processes keep their uids, since the `/proc` check sees them.
 - **One owner per process:** the cgroup delegation and the record of uids handed out exist once per coordinator process, shared by all its pools, so the sweep runs before any pool has a cgroup and cgroup names stay unique. Worker threads share the process's pid but not this state, so only pools on the main thread are confined: a service embedding the grader must create all its pools there. Elsewhere, `auto` runs unconfined, `cgroup` fails and uid ranges are refused. The package exports only the pool, not its parts, so nothing can bypass this.
 
 ### Container image
 
-The [Dockerfile](Dockerfile) builds a distroless Node image (about 240 MB). It requires cgroups (`DP_WASM_CONFINE=cgroup`), distinct sandbox users (`DP_WASM_SANDBOX_USER=required`), and Landlock (`DP_WASM_LANDLOCK=required`).
+The [Dockerfile](../Dockerfile) builds a distroless Node image (about 240 MB). It requires cgroups (`DP_WASM_CONFINE=cgroup`), distinct sandbox users (`DP_WASM_SANDBOX_USER=required`), and Landlock (`DP_WASM_LANDLOCK=required`).
 
 - **The problem:** Docker gives containers a private cgroup namespace on cgroup v2 hosts, so a container only sees its own subtree, but it mounts it read-only unless the container is privileged. `--privileged` is not an option: it grants every capability and every device.
-- **The entrypoint, `dp-wasm-init container-init`** ([docker/init](docker/init), a small static Rust binary):
+- **The entrypoint, `dp-wasm-init container-init`** ([docker/init](../docker/init), a small static Rust binary):
   1. if cgroups are wanted (`DP_WASM_CONFINE` is not `none`), the runtime mounted the container's cgroup namespace read-only, and the container has `CAP_SYS_ADMIN`, remounts it read-write and, if the container runs without AppArmor confinement (as it has to for the remount), has AppArmor apply the runtime's default profile again at the next exec: the one named by `DP_WASM_APPARMOR_PROFILE` if set, else `docker-default` (Docker, tried by name), else the newest loaded `containers-default-*` (Podman; its name carries a library version, so it is looked up in the profile list, mounting securityfs briefly), refusing to run if none can be applied; otherwise it does neither and leaves the runtime's AppArmor setting alone (runtimes that mount cgroups read-write themselves, e.g. a suitably configured Kubernetes pod, need no remount; a container without `CAP_SYS_ADMIN` runs without privileges, and the grader decides whether it can do without cgroups);
   2. drops every capability the grader doesn't need from all capability sets, including the bounding set and the ambient set, in any case: the coordinator keeps only `CAP_SETUID` and `CAP_SETGID` (to run host processes as unprivileged users) and `CAP_KILL` (to stop hung ones), if the container has them. As root it owns the cgroup and image files, so it needs no other capability; in particular not `CAP_SYS_ADMIN`, nor the rest of Docker's default set (`CAP_DAC_OVERRIDE`, `CAP_CHOWN`, `CAP_NET_RAW`, …);
   3. executes Node.
 
 - **The worker launcher, `dp-wasm-init sandbox-exec`**, runs as the sandbox user. It raises its OOM score, closes inherited descriptors above the coordinator channel on fd 3, and sets `no_new_privs`. It applies Landlock when enabled and installs a seccomp filter before executing Node in the same process. The filter limits new sockets to Unix sockets and denies `io_uring` setup, which can create sockets. It also denies `ptrace`, cross-process memory access through `process_vm_readv` and `process_vm_writev`, and descriptor duplication through `pidfd_getfd`. These protections apply to both kinds of host and are inherited by their worker threads.
-- **Landlock** allows reads of runtime assets and selected system paths outside `/work` and denies file creation and content writes. ABI 6 and later also restrict signals and abstract Unix socket connections to the worker's domain. The coordinator queries the kernel ABI with `dp-wasm-init landlock-probe` and checks that Node starts through the helper. `DP_WASM_LANDLOCK=auto` permits fallback when the helper is unset or the runtime reports that Landlock is unavailable. A configured helper still applies the other launch restrictions when Landlock is unavailable or disabled.
+- **Landlock** allows reads of runtime assets and selected system paths outside `/work` and denies file creation and content writes. ABI 1 (Linux 5.13) gives read isolation, ABI 3 (Linux 6.2) adds truncation protection, and ABI 6 (Linux 6.12) and later also restrict signals and abstract Unix socket connections to the worker's domain. The coordinator queries the kernel ABI with `dp-wasm-init landlock-probe` and checks that Node starts through the helper. `DP_WASM_LANDLOCK=auto` permits fallback when the helper is unset or the runtime reports that Landlock is unavailable. A configured helper still applies the other launch restrictions when Landlock is unavailable or disabled.
 
   The coordinator and the host processes therefore run under Docker's usual AppArmor confinement (verified: `docker-default (enforce)`), the coordinator with only the three capabilities above (`CapEff` and `CapBnd` 0xe0), host processes as unprivileged users of their own with no capabilities at all. Removing capabilities from the bounding set needs `CAP_SETPCAP`, which is part of the default set; when dropping all capabilities, add back `SYS_ADMIN` and `SETPCAP` for cgroups, and `SETUID`, `SETGID` and `KILL` for the coordinator.
 
@@ -237,127 +237,14 @@ Popcorn VMs take about 0.2 s and 0.6–0.75 CPU-seconds to start; the first in a
 
 ## Assignments and results
 
-An assignment is a directory; [examples/fib](examples/fib) is a complete example.
+[Writing assignments](assignments.md) documents the manifest, the grader library, verdicts and the result format for assignment authors. The manifest, the grader protocol and the results are zod schemas in `packages/protocol`; each schema and its inferred type share a name. Durations are parsed with [ms](https://github.com/vercel/ms) and rounded to whole milliseconds, sizes with [bytes-iec](https://github.com/Saevon/bytes.js).
 
-```
-examples/fib/
-  assignment.json      # runtime, limits, submission constraints, graders
-  public.exs           # grader with public test cases (may be shipped to browsers)
-  hidden.exs           # grader with hidden test cases (server only)
-  lib/fib_checks.ex    # support code included by both graders
-  lib/fib_reference.ex # reference solution, compile-only: computes expected answers
-```
-
-```jsonc
-{
-  "runtime": "popcorn",
-  "submission": { "fileName": "solution.exs", "maxSize": "100 kB" },
-  // Every limit is optional; these are the defaults.
-  "limits": {
-    "compileTimeout": "10s",
-    "loadTimeout": "5s",
-    "testTimeout": "2s", // cumulative student VM request time; beginTest may lower it
-    "graderTimeout": "15s", // default grader wall time per test; beginTest can override it
-    "graderCompileTimeout": "1m", // compiling a grader, once per assignment, with what its top level computes
-    "jobTimeout": "2m",
-    "memory": "256 MiB", // one the runtime takes: Popcorn 64 MiB to 2 GiB, in whole MiB
-    "graderMemory": "512 MiB",
-    "outputSize": "64 KiB",
-    "payloadSize": "1 MiB", // a call payload or reply, or a compiled submission
-    "graderArtifactSize": "16 MiB", // a compiled grader, with what its top level computes
-  },
-  // How tests are kept apart in student and grader VMs: vm, reset or none (see Isolation).
-  "isolation": { "student": "vm", "grader": "reset" },
-  // For every grader: its files come before each grader's own (a file may be listed only once for a
-  // grader), and its minimum score is each grader's unless it sets its own, or null for none. Its
-  // included files are part of every grader, so they are as public as the most public one.
-  "allGraders": {
-    "include": ["lib/fib_checks.ex"],
-    "compileOnly": ["lib/fib_reference.ex"],
-  },
-  // A job runs a selection of these (by default all, in this order).
-  // Visibility only controls confidentiality, not scoring; a grader is hidden unless it says otherwise.
-  "graders": [
-    // `include`: support files compiled in order, before the grader script, into the compiled grader.
-    // `compileOnly`: files compiled first and used only while the grader compiles (e.g. a reference
-    // solution computing expected answers); not part of the compiled grader, which must not call them.
-    // `minScore`: what the grader's tests must score together for it to pass (see Verdicts), in points
-    // or as a percentage of the grader's maximum, e.g. "40%", with at most 6 decimal places.
-    {
-      "name": "public",
-      "file": "public.exs",
-      "visibility": "public",
-    },
-    {
-      "name": "hidden",
-      "file": "hidden.exs",
-      "visibility": "hidden",
-      "minScore": "40%",
-    },
-  ],
-}
-```
-
-**Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade). `visibility: "public"` only means the grader may be shipped to browsers, together with its included files, those for all graders too; code only hidden graders need belongs in files only they include. A grader without `visibility` is hidden, so that none is published by omission.
-
-The manifest, the grader protocol and the results are defined as zod schemas in `packages/protocol`. Each schema and its inferred type share a name. Manifest timeouts accept `ms` duration strings rounded to whole milliseconds or integer milliseconds. Size limits accept SI sizes such as `"100 kB"`, IEC sizes such as `"64 KiB"`, or integer bytes. [ms](https://github.com/vercel/ms), [bytes-iec](https://github.com/Saevon/bytes.js)
-
-A job produces this result; the host owns the schema:
-
-```ts
-interface JobResult {
-  submission: string;
-  status: "graded" | "compile_error" | "grader_error" | "infrastructure_error" | "input_error";
-  error?: string; // for grader_error, infrastructure_error and input_error (unreadable)
-  retried?: string; // why the job was graded again (a host process was lost)
-  compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
-  log?: string; // grader VM output, for assignment authors
-  tests: {
-    grader: string; // e.g. "public" or "hidden"
-    name: string;
-    status:
-      | "passed"
-      | "failed"
-      | "timeout"
-      | "grader_timeout"
-      | "crashed" // the student VM crashed, or exceeded its output limit or sent an oversized or invalid reply
-      | "grader_error" // the grader failed in the test; detail says how and where
-      | "error"; // the test couldn't run, e.g. a host process was lost
-    score: number; // clamped to [0, maxScore], to a micropoint; 0 unless the grader ended the test normally
-    maxScore: number;
-    required?: true | number; // must pass, or reach this score, for its grader to pass
-    feedback?: string; // from the grader
-    detail?: string; // from the host, e.g. why the test timed out or crashed, or the grader's error
-    stdout?: string;
-    stderr?: string;
-    calls: number;
-    studentVmMs: number; // measured student VM request time
-    gradingWallMs: number; // elapsed from opening the test until it ends
-    durationMs: number;
-  }[];
-  score: number;
-  maxScore: number; // the selected graders' points, when compiled ahead
-  graders: { name: string; score: number; maxScore: number; verdict: Verdict }[];
-  verdict: Verdict; // the graders' together
-  studentVmMs: number; // sum across tests
-  gradingWallMs: number; // elapsed grading phase, including grader setup and teardown
-  durationMs: number; // full job elapsed time, including compilation
-}
-```
-
-where
-
-```ts
-type Verdict =
-  | { kind: "passed" } // every criterion is met
-  | { kind: "failed"; reasons: string[] } // a required test wasn't cleared, or the minimum score not reached
-  | { kind: "error"; reasons: string[] } // no verdict: something went wrong that wasn't the submission's doing
-  | { kind: "none" }; // no criteria
-```
-
-**Verdicts gate on required tests and minimum scores.** A grader's criteria are its required tests and its manifest `minScore`. Its verdict is `passed` if each required test passed (`required: true`) or reached its required score, and its tests together reached the minimum score, and `failed` with the reasons otherwise; a submission that doesn't compile fails every criterion. A grader with neither is `none`. A minimum is points, or a percentage of the grader's maximum, compared exactly as `score * 100` against `percent * maxScore`, since a percentage may have at most 6 decimal places too. Comparisons are exact (see `endTest` above): a positive minimum is at least a micropoint, which zero points never reach. A points minimum above the grader's maximum, or a percentage of a grader whose tests score no points, is refused once the grader is compiled, as a grader that doesn't compile. Any error gives no verdict: a test of the grader with status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or a grader whose tests are unknown (not compiled) makes it `error`, whatever its criteria and its other tests, since the error might hide what the submission did. The job's verdict is `error` if any grader's is or the job had an `infrastructure_error`, `input_error` or `grader_error`, else `failed` if any grader's is, else `passed` if any grader's is, else `none`. What a failed verdict means for the grade is the course's policy: scores aren't changed, and the per-grader scores and verdicts let the report be post-processed for other policies.
-
-**The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
+- **Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade).
+- **Visibility is about confidentiality only.** `visibility: "public"` means the grader may be shipped to browsers, together with its included files, those for all graders too. A grader without `visibility` is hidden, so that none is published by omission.
+- **Verdicts are exact.** Scores are summed and compared as integers of micropoints (see `endTest` above). A percentage minimum is compared as `score * 100` against `percent * maxScore`, since a percentage may have at most 6 decimal places too. A positive minimum is at least a micropoint, which zero points never reach.
+- **Errors give no verdict.** A grader with a test of status `grader_error`, `grader_timeout` or `error`, a planned test without a result, or tests unknown because it wasn't compiled, is `error` whatever its criteria and other tests, since the error might hide what the submission did. So is the job, if any grader is, or the job had an `infrastructure_error`, `input_error` or `grader_error`.
+- **Verdicts don't change scores.** What a failed verdict means for the grade is the course's policy; the per-grader scores and verdicts let the report be post-processed for other policies.
+- **The result is for teachers only.** It contains the names of hidden tests (which may include their inputs), grader feedback and log, and the student's output. A student-facing view of the result, e.g. for an LTI integration, is out of scope for now.
 
 ## Repository layout
 
@@ -418,51 +305,12 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 ### Elixir (`Sandbox`)
 
-```elixir
-import ExUnit.Assertions
-require Sandbox
+[Writing assignments](assignments.md#elixir-graders) documents the `Sandbox` module for assignment authors. Implementation notes:
 
-# The top level runs once, when the grader is compiled; test bodies run for
-# each submission, with the values of the variables they use captured.
-for n <- [0, 1, 20] do
-  expected = FibReference.fib(n) # a compile-only reference solution
-
-  Sandbox.test "fib(#{n})" do
-    t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
-  end
-end
-
-# Options include max_score, required (must pass, or reach a score, for the grader to
-# pass), timeout (student VM time), and grader_timeout (wall time).
-Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
-  t ->
-    # call! fails the test unless the call succeeds.
-    s = Sandbox.call!(t, Solution.new_stack(), return: :handle)
-    s = Sandbox.call!(t, Solution.push(s, 1), return: :handle)
-    s = Sandbox.call!(t, Solution.push(s, 2), return: :handle)
-    # Keep the second element of the result in the student VM.
-    assert {2, _s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
-end
-
-Sandbox.test "naturals is a lazy stream" do
-  t ->
-    naturals = Sandbox.call!(t, Solution.naturals(), return: {:stream, :value})
-    assert Enum.take(naturals, 3) == [0, 1, 2]
-end
-```
-
-- **A grader script is a module body:** its top level runs once, when the grader is compiled, without a submission. It can compute anything (test inputs, expected answers from compile-only modules), define helper functions, and must not call the student VM. Each `Sandbox.test` registers a test; its body runs for each submission, with the variables it uses from around it captured at registration. `Sandbox.test` also works in macros and functions that the top level calls, e.g. from a compile-only file: the body of a test in a function is compiled into the grader script when the function runs, as if the function were a macro, so it can't call the function's own module: a local call in it is a compile error, rather than a call to a function of the grader script's that happens to have the same name. Captured values and options must be plain data (no pids, references, ports or funs). Compile-only modules are not part of the compiled grader, so a public grader shipped to browsers contains the expected answers its tests need but not the reference solution; a run-time call into them is a compile error (calls through `apply/3` with a computed module can't be detected).
-- **`Sandbox.test`** binds the test handle in the arrow clause, and registers tests only while the script's top level runs (in loops and other expressions there, or in macros and functions called there). It accepts duration strings such as `timeout: "500ms"` and `grader_timeout: "10s"`. Integer milliseconds are accepted too, including results of OTP helpers such as `:timer.seconds(2)`. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
-- **`Sandbox.call(test, Solution.fun(args), opts)`** makes the call in the test's student VM (a macro; `Sandbox.call(test, mod, fun, args, opts)` takes a computed function) and returns `{:ok, value}` or `{:error, reason}`. Arguments are data and handles of the same test; funs are rejected, because the submission could read their code and captured variables.
-  - `return:` specifies the result shape and defaults to `:value`.
-  - The reason is `{:raise, "ArgumentError", message}`, `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`, `{:invalid_handle, id}`, `:session_lost` (the session process died), `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`.
-- **`Sandbox.fetch(test, handle, shape)`** transfers a kept value using the requested shape.
-- **`Sandbox.call!` and `Sandbox.fetch!`** take the same arguments, and return the value of a successful result. Otherwise they raise `ExUnit.AssertionError`, so the test fails like a failed assertion, with feedback that describes the call and what it did instead (e.g. `Solution.fib(-1) raised ArgumentError: negative`). Asserting on their value keeps a failed call and a wrong answer apart: `assert ^expected = Sandbox.call!(t, Solution.fib(n))`.
-- **`{:stream, element_shape}`** works anywhere in a return or fetch shape. The grader gets a standard lazy enumerable it can use with `Enum` and `Stream` inside the test. Each traversal starts a fresh reduction of the original enumerable in the student VM, applies the element shape there, and transfers one item per IPC request as needed. Halting the grader's traversal closes the corresponding student traversal. Enumeration errors raise `Sandbox.StreamError` with the call error as its `reason`.
-- **Scoring is explicit:** a test only scores what its body awards. A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …) gets the full score if it completes. Otherwise it returns `:pass` (full score), `{:score, n}` or `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`; a failed assertion, or a student stream that fails (`Sandbox.StreamError`), scores zero with its message as feedback.
-- **Everything else is a grader error:** any other exception, throw or exit, and any other return value (`true` and `false` included, e.g. a comparison, or a student call's result returned by mistake). The test scores zero with status `grader_error`, and its detail has the exception and where in the grader it happened (frames of the script and its included files). So a grader checks what the student VM returns with assertions: `Sandbox.call!` fails the test unless the call succeeds, and `assert` checks its value and can bind as well (`assert {2, s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})`); a bare match would raise `MatchError` when a submission returns something else, which then reads as a mistake in the grader. A grader error is never the submission's fault alone, so `dp-grade` flags it for review, as it does a `grader_timeout` and a test that couldn't run (`error`). Feedback must be a string: a result with other feedback is a grader error too.
-- **Doesn't compile:** a body that ends with a bare `Sandbox.call`, `Sandbox.fetch`, `Sandbox.call!` or `Sandbox.fetch!` doesn't compile, since it would award the score whatever the student VM returned. The last expression is resolved as the compiler would, so an alias, an import, a pipe or a helper macro that expands to such a call is caught, and one that expands to an assertion counts as an assertion. Only direct calls are seen: `r = Sandbox.call!(…); r` compiles, and returns the student's value, which is a grader error unless it happens to be a result. This guards against a grader author's mistakes; graders are trusted.
-- **Checking the contract:** only through calls. Award marks for behaviour the grader observes, never for what the student VM claims about the submission. A missing function fails each call that needs it with a `{:raise, "UndefinedFunctionError", message}` reason.
+- **Tests registered from functions:** the body of a `Sandbox.test` in a function is compiled into the grader script when the function runs, as if the function were a macro, so it can't call the function's own module: a local call in it is a compile error, rather than a call to a function of the grader script's that happens to have the same name.
+- **Compile-only modules are checked statically:** a run-time call into them is a compile error, but calls through `apply/3` with a computed module can't be detected.
+- **The bare-call check** resolves a test body's last expression as the compiler would, so an alias, an import, a pipe or a helper macro that expands to a bare `Sandbox.call` is caught, and one that expands to an assertion counts as an assertion. Only direct calls are seen: `r = Sandbox.call!(…); r` compiles, and returns the student's value, which is a grader error unless it happens to be a result. This guards against a grader author's mistakes; graders are trusted.
+- **Durations** may be integer milliseconds, so results of OTP helpers such as `:timer.seconds(2)` work. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 
 ### Prolog (`library(grader)`, planned)
 

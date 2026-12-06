@@ -1,0 +1,315 @@
+# Writing assignments
+
+An assignment is a directory with a manifest, `assignment.json`, and grader
+scripts. [examples/fib](../examples/fib) is a complete example:
+
+```
+examples/fib/
+  assignment.json      # runtime, limits, submission constraints, graders
+  public.exs           # grader with public test cases (may be shipped to browsers)
+  hidden.exs           # grader with hidden test cases (server only)
+  lib/fib_checks.ex    # support code included by both graders
+  lib/fib_reference.ex # reference solution, compile-only: computes expected answers
+```
+
+## Manifest
+
+```jsonc
+{
+  "runtime": "popcorn",
+  "submission": { "fileName": "solution.exs", "maxSize": "100 kB" },
+  // Every limit is optional; these are the defaults.
+  "limits": {
+    "compileTimeout": "10s",
+    "loadTimeout": "5s",
+    "testTimeout": "2s", // student VM time per test; a test may lower it
+    "graderTimeout": "15s", // grader wall time per test; a test may override it
+    "graderCompileTimeout": "1m", // compiling a grader, with what its top level computes
+    "jobTimeout": "2m",
+    "memory": "256 MiB", // Popcorn: 64 MiB to 2 GiB, in whole MiB
+    "graderMemory": "512 MiB",
+    "outputSize": "64 KiB", // student output, for the compilation and for each test
+    "payloadSize": "1 MiB", // a call payload or reply, or a compiled submission
+    "graderArtifactSize": "16 MiB", // a compiled grader, with the expected answers it embeds
+  },
+  // How tests are kept apart in student and grader VMs (see Isolation).
+  "isolation": { "student": "vm", "grader": "reset" },
+  // Settings for every grader: these files come before each grader's own, and the
+  // minimum score applies to each grader that doesn't set its own (null for none).
+  "allGraders": {
+    "include": ["lib/fib_checks.ex"],
+    "compileOnly": ["lib/fib_reference.ex"],
+  },
+  "graders": [
+    { "name": "public", "file": "public.exs", "visibility": "public" },
+    { "name": "hidden", "file": "hidden.exs", "visibility": "hidden", "minScore": "40%" },
+  ],
+}
+```
+
+- **Durations** are strings such as `"500ms"` and `"2m"`, or integer
+  milliseconds. **Sizes** are strings such as `"100 kB"` and `"64 KiB"`, or
+  integer bytes.
+- **Memory limits** must be ones the runtime enforces exactly, so `"100 MB"`
+  (not a whole number of MiB) is refused when the assignment is loaded.
+- **`include`**: support files compiled in order, before the grader script,
+  into the compiled grader.
+- **`compileOnly`**: files compiled first and used only while the grader
+  compiles, e.g. a reference solution computing expected answers. They are not
+  part of the compiled grader, which must not call them.
+- **`minScore`**: what the grader's tests must score together for it to pass
+  (see [Verdicts](#verdicts)), in points or as a percentage of the grader's
+  maximum, e.g. `"40%"`.
+- **`visibility`**: `"public"` means the grader may be shipped to browsers for
+  a pre-submission check, together with its included files and those in
+  `allGraders`. Code only hidden graders need belongs in files only they
+  include. A grader is hidden unless it says otherwise.
+
+**Which graders count is up to whoever runs the grading, not the manifest.**
+Visibility doesn't affect scoring: `dp-grade -g hidden` scores only the hidden
+grader's tests, and by default all graders run, in manifest order.
+
+### Isolation
+
+`isolation` sets how a job's tests are kept apart, for student and grader VMs
+each; `dp-grade --student-isolation` and `--grader-isolation` override it.
+Reusing a VM saves booting one per test (about 0.6 CPU-seconds), which dwarfs a
+test that runs for milliseconds.
+
+| Mode    | Each test runs in                                                                                                        |
+| ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `vm`    | a fresh VM (the default for student VMs)                                                                                 |
+| `reset` | the VM of the test before, after undoing what that test left behind (the default for grader VMs; `vm` where unsupported) |
+| `none`  | the VM of the test before, as that test left it                                                                          |
+
+A Popcorn reset kills the processes the test started (taking their ETS tables
+and registered names with them), deletes modules defined since, and restores
+the application environment. Persistent terms, applications started, files
+written and atoms are not undone; only code that keeps state on purpose
+notices. The VM of a test that failed (crashed, timed out, exceeded its output
+limit, or the grader failed or timed out) is never reused.
+
+None of the modes protects against a submission that keeps state on purpose:
+all of a job's student VMs share one sandbox process. Don't let a test show the
+submission an answer a later test asks for.
+
+## Elixir graders
+
+```elixir
+import ExUnit.Assertions
+require Sandbox
+
+# The top level runs once, when the grader is compiled; test bodies run for
+# each submission, with the values of the variables they use captured.
+for n <- [0, 1, 20] do
+  expected = FibReference.fib(n) # a compile-only reference solution
+
+  Sandbox.test "fib(#{n})" do
+    t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
+  end
+end
+
+Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
+  t ->
+    # call! fails the test unless the call succeeds.
+    s = Sandbox.call!(t, Solution.new_stack(), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 1), return: :handle)
+    s = Sandbox.call!(t, Solution.push(s, 2), return: :handle)
+    # Keep the second element of the result in the student VM.
+    assert {2, _s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
+end
+
+Sandbox.test "naturals is a lazy stream" do
+  t ->
+    naturals = Sandbox.call!(t, Solution.naturals(), return: {:stream, :value})
+    assert Enum.take(naturals, 3) == [0, 1, 2]
+end
+```
+
+### Scripts and tests
+
+A grader script is a module body. Its top level runs once, when the grader is
+compiled, without a submission: it can compute test inputs and expected
+answers, define helper functions, and register tests, but must not call the
+student VM. Compile-only modules aren't part of the compiled grader, so a
+public grader contains the expected answers its tests need but not the
+reference solution; a run-time call into them is a compile error.
+
+`Sandbox.test name, opts do t -> body end` registers a test. It works in loops
+and other top-level expressions, and in macros and functions the top level
+calls, e.g. from a compile-only file. The body runs for each submission, with
+the variables it uses captured at registration; these and the options must be
+plain data (no pids, references, ports or funs).
+
+| Option           | Meaning                                                                        |
+| ---------------- | ------------------------------------------------------------------------------ |
+| `max_score`      | points for the test                                                            |
+| `required`       | `true` if the test must pass, or a score it must reach, for its grader to pass |
+| `timeout`        | student VM time, e.g. `"500ms"`; at most `limits.testTimeout`                  |
+| `grader_timeout` | grader wall time, e.g. `"30s"`; overrides `limits.graderTimeout`               |
+
+Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
+
+### Calling the submission
+
+- **`Sandbox.call(t, Solution.fun(args), opts)`** calls the submission in the
+  test's student VM and returns `{:ok, value}` or `{:error, reason}`.
+  `Sandbox.call(t, mod, fun, args, opts)` takes a computed function. Arguments
+  are data and handles of the same test; funs are rejected, because the
+  submission could read their code and captured variables.
+- **`return:`** is the result's shape (below), `:value` by default.
+- **`Sandbox.fetch(t, handle, shape)`** transfers a kept value later, without
+  running student code.
+- **`Sandbox.call!` and `Sandbox.fetch!`** return the value, or fail the test
+  like a failed assertion, with feedback that describes the call and what it
+  did instead (e.g. `Solution.fib(-1) raised ArgumentError: negative`).
+
+The error reason is one of `{:raise, "ArgumentError", message}`,
+`{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`,
+`{:invalid_handle, id}`, `:session_lost` (the session process died),
+`:timeout`, `:crashed`, `:output_limit` or `:protocol_error`. A function the
+submission lacks fails with `{:raise, "UndefinedFunctionError", message}`.
+
+All calls of a test run in the same student process, so state kept between
+calls stays in the VM.
+
+### Shapes
+
+A shape says which parts of a result are transferred to the grader and which
+stay in the student VM as handles. Handles can be passed to later calls of the
+same test.
+
+| Shape               | Applies to             | Effect                                  |
+| ------------------- | ---------------------- | --------------------------------------- |
+| `:value`            | anything               | transferred as data                     |
+| `:handle`           | anything               | kept in the student VM                  |
+| `:ignore`           | anything               | dropped                                 |
+| `{:value, :handle}` | tuples                 | a shape per element                     |
+| `%{count: :value}`  | maps, structs          | only the listed keys                    |
+| `[:handle]`         | lists                  | the shape for each element              |
+| `{:stream, :value}` | enumerables (anywhere) | a lazy enumerable, one item per request |
+
+A result that doesn't fit its shape fails the call with `shape_mismatch`. A
+stream can be used with `Enum` and `Stream` inside the test; each traversal
+starts the student's enumerable anew, and halting it closes the student's side.
+A failing student stream raises `Sandbox.StreamError`.
+
+Values transferred as data are decoded safely:
+
+- Atoms the grader doesn't know arrive as `%Sandbox.UnknownAtom{}`. A grader
+  can only expect atoms it mentions itself, so that is enough.
+- Pids, references, ports and funs become handles.
+- Structs are restored only for `MapSet`, `Range`, `Date`, `Time`,
+  `NaiveDateTime`, `DateTime` (ISO calendar) and structs defined in the
+  assignment's included files, and only with exactly their keys. Other structs
+  of modules the grader knows fail the call with `{:unsupported_struct, name}`;
+  those it doesn't know arrive as plain maps.
+
+### Scoring
+
+A test only scores what its body awards:
+
+- A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …)
+  gets the full score if it completes.
+- Otherwise the body returns `:pass` (full score), `{:score, n}` or
+  `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`.
+- A failed assertion, or a failing student stream, scores zero with its message
+  as feedback.
+
+**Anything else is a grader error**: another exception, throw or exit, any
+other return value (`true` and `false` included), or feedback that isn't a
+string. The test scores zero with status `grader_error`, and its detail says
+where in the grader it happened. `dp-grade` flags grader errors for review.
+
+So check what the student VM returns with assertions:
+`assert 55 = Sandbox.call!(t, Solution.fib(10))`. A bare match would raise
+`MatchError` when a submission returns something else, which reads as a
+mistake in the grader. A body that ends with a bare `Sandbox.call`,
+`Sandbox.fetch`, `Sandbox.call!` or `Sandbox.fetch!` doesn't compile, since it
+would award the score whatever the submission returned.
+
+Award marks only for behaviour the grader observes through calls, never for
+what the student VM claims about the submission.
+
+Scores are exact to a millionth of a point: declared ones (`max_score`, a
+required score, `minScore`) may have at most 6 decimal places, and computed
+ones are rounded to one.
+
+## Verdicts
+
+Each grader, and the job as a whole, gets a verdict:
+
+| Verdict  | When                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------- |
+| `passed` | every required test passed or reached its required score, and the tests together reached `minScore`           |
+| `failed` | a criterion wasn't met, or the submission didn't compile; `reasons` say which                                 |
+| `error`  | a test ended with `grader_error`, `grader_timeout` or `error`, or the job failed; `reasons` say what happened |
+| `none`   | the grader has no required tests and no `minScore`                                                            |
+
+An error gives no verdict, whatever the other tests did, since it might hide
+what the submission did. The job's verdict is `error` if any grader's is, else
+`failed` if any grader's is, else `passed` if any grader's is, else `none`.
+
+A minimum above the grader's maximum, or a percentage of a grader whose tests
+score no points, is refused when the grader is compiled.
+
+A verdict doesn't change the scores: what a failed verdict means for the grade
+is up to the course.
+
+## Results
+
+`dp-grade` writes an array of these, one per submission. The results are for
+teachers only: they contain hidden test names (which may reveal their inputs),
+grader feedback and log, and student output.
+
+```ts
+interface JobResult {
+  submission: string; // the path as given
+  status: "graded" | "compile_error" | "grader_error" | "infrastructure_error" | "input_error";
+  error?: string; // for grader_error, infrastructure_error and input_error (unreadable)
+  retried?: string; // why the job was graded again (a host process was lost)
+  compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
+  log?: string; // grader VM output, for assignment authors
+  tests: {
+    grader: string;
+    name: string;
+    status:
+      | "passed"
+      | "failed"
+      | "timeout"
+      | "grader_timeout"
+      | "crashed" // the student VM crashed, exceeded its output limit or sent an invalid reply
+      | "grader_error" // the grader failed in the test; detail says how and where
+      | "error"; // the test couldn't run, e.g. a host process was lost
+    score: number;
+    maxScore: number;
+    required?: true | number;
+    feedback?: string; // from the grader
+    detail?: string; // from the host, e.g. why the test timed out or crashed
+    stdout?: string;
+    stderr?: string;
+    calls: number;
+    studentVmMs: number; // student VM time
+    gradingWallMs: number; // from opening the test until it ends
+    durationMs: number;
+  }[];
+  score: number;
+  maxScore: number; // the selected graders' points
+  graders: { name: string; score: number; maxScore: number; verdict: Verdict }[];
+  verdict: Verdict;
+  isolation?: { student: "vm" | "reset" | "none"; grader: "vm" | "reset" | "none" };
+  studentVmMs?: number; // sum across tests
+  gradingWallMs?: number; // the grading phase, after compilation
+  durationMs: number; // the whole job, including compilation
+}
+
+type Verdict =
+  | { kind: "passed" }
+  | { kind: "failed"; reasons: string[] }
+  | { kind: "error"; reasons: string[] }
+  | { kind: "none" };
+```
+
+A submission that doesn't compile scores 0 of the selected graders' maximum.
+Every test a grader registers is recorded, even one that couldn't run, so the
+maximum doesn't depend on how far grading got.

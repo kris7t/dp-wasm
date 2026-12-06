@@ -18,7 +18,7 @@ defmodule DpPopcorn.MixProject do
   end
 
   defp deps do
-    # Pinned: the host relies on Popcorn internals (see ARCHITECTURE.md).
+    # Pinned: the host relies on Popcorn internals (see docs/architecture.md).
     [{:popcorn, "== 1.0.2"}]
   end
 end
