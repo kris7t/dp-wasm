@@ -42,6 +42,13 @@ export function streamChannel(
   output: Writable,
   options: StreamChannelOptions,
 ): Channel {
+  // A limit that isn't a number would compare false, and limit nothing.
+  for (const name of ["maxMessageBytes", "maxQueuedBytes"] as const) {
+    const limit = options[name] as unknown;
+    if (!(limit === Infinity || (Number.isSafeInteger(limit) && (limit as number) > 0))) {
+      throw new TypeError(`invalid ${name}: ${String(limit)}`);
+    }
+  }
   let handler: ((message: unknown) => void) | undefined;
   const closeHandlers: (() => void)[] = [];
   let closed = false;

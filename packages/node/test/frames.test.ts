@@ -34,6 +34,22 @@ void describe("frames", () => {
 });
 
 void describe("streamChannel", () => {
+  void it("refuses limits that would limit nothing", () => {
+    for (const [name, limit] of [
+      ["maxMessageBytes", undefined],
+      ["maxMessageBytes", NaN],
+      ["maxQueuedBytes", 0],
+      ["maxQueuedBytes", -1],
+      ["maxQueuedBytes", 1.5],
+    ] as const) {
+      const options = { maxMessageBytes: 8, maxQueuedBytes: 8, [name]: limit as never };
+      assert.throws(() => streamChannel(new PassThrough(), new PassThrough(), options), {
+        name: "TypeError",
+        message: `invalid ${name}: ${String(limit)}`,
+      });
+    }
+  });
+
   void it("closes on an oversized message, reporting why", async () => {
     const stream = new PassThrough();
     const reasons: string[] = [];
