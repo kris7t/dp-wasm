@@ -363,6 +363,71 @@ void describe(
       assert.doesNotMatch(result.log ?? "", /planning/);
     });
 
+    void it("defines tests in a macro, with its hygienic variables", async () => {
+      // The macro's `n` and `expected` are hygienic, and the script has an
+      // `n` of its own: each test body captures the right one.
+      const macros = {
+        fileName: "lib/double_tests.ex",
+        source: `
+        defmodule DoubleTests do
+          defmacro test_all(name, inputs) do
+            quote do
+              for n <- unquote(inputs) do
+                expected = 2 * n
+
+                Sandbox.test "#{unquote(name)}(#{n})" do
+                  t ->
+                    ExUnit.Assertions.assert {:ok, actual} = Sandbox.call(t, Solution.double(n))
+                    ExUnit.Assertions.assert actual == expected
+                end
+              end
+            end
+          end
+        end
+        `,
+      };
+      const grader = {
+        name: "macro",
+        fileName: "macro.exs",
+        include: [macros],
+        compileOnly: [],
+        source: `
+        import ExUnit.Assertions
+        require Sandbox
+        require DoubleTests
+
+        n = 5
+        DoubleTests.test_all("double", [1, 2])
+
+        Sandbox.test "outer n" do
+          t -> assert {:ok, 10} = Sandbox.call(t, Solution.double(n))
+        end
+        `,
+      };
+      const [compiled] = await compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [grader],
+        assignment.manifest.limits,
+      );
+      assert.ok(compiled);
+      const spec = jobSpec(
+        assignment,
+        "macro",
+        "defmodule Solution do\n  def double(n), do: n + n\nend\n",
+      );
+      const result = await runJob(pool, { ...spec, graders: [compiled] });
+      assert.equal(result.status, "graded");
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status]),
+        [
+          ["double(1)", "passed"],
+          ["double(2)", "passed"],
+          ["outer n", "passed"],
+        ],
+      );
+    });
+
     void it("keeps compile-only modules out of compiled graders", async () => {
       const grader = {
         name: "leaky",

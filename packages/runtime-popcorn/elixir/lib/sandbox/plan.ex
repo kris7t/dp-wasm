@@ -75,7 +75,7 @@ defmodule Sandbox.Plan do
   Registers a test of the script being compiled; returns the name of the
   function its body is defined as.
   """
-  @spec register(module(), term(), term(), map()) :: atom()
+  @spec register(module(), term(), term(), [{atom(), term()}]) :: atom()
   def register(module, name, opts, values) do
     unless Module.has_attribute?(module, :sandbox_tests) do
       raise ArgumentError,
@@ -110,19 +110,26 @@ defmodule Sandbox.Plan do
 
   @doc """
   The variables of the surrounding code (where the macro is expanded) that
-  `clauses` use.
+  `clauses` use, as variable ASTs. Hygienic variables, such as those of a
+  macro that calls `Sandbox.test`, count too.
   """
-  @spec captured(Macro.t(), Macro.Env.t()) :: [atom()]
+  @spec captured(Macro.t(), Macro.Env.t()) :: [Macro.t()]
   def captured(clauses, env) do
-    available = for {name, nil} <- Macro.Env.vars(env), into: MapSet.new(), do: name
+    available = MapSet.new(Macro.Env.vars(env))
 
     {_, used} =
-      Macro.prewalk(clauses, MapSet.new(), fn
-        {name, _, nil} = var, used when is_atom(name) -> {var, MapSet.put(used, name)}
-        node, used -> {node, used}
+      Macro.prewalk(clauses, %{}, fn
+        {name, meta, context} = var, used when is_atom(name) and is_atom(context) ->
+          # How the compiler tells variables apart: a variable that a macro's
+          # quote introduces gets that expansion's counter.
+          key = {name, Keyword.get(meta, :counter, context)}
+          {var, Map.put_new(used, key, {name, Keyword.take(meta, [:counter]), context})}
+
+        node, used ->
+          {node, used}
       end)
 
-    used |> MapSet.intersection(available) |> Enum.sort()
+    for {key, var} <- Enum.sort(used), MapSet.member?(available, key), do: var
   end
 
   # Captured values and options are embedded in the compiled grader, so they

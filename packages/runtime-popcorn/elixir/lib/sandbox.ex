@@ -120,9 +120,10 @@ defmodule Sandbox do
     clauses = Enum.map(clauses, &explicit_result/1)
 
     # The variables of the surrounding code the body uses: their values when
-    # the test is registered become arguments of the body's function.
+    # the test is registered become arguments of the body's function. A list,
+    # not a map: a macro's hygienic variable may share a name with another.
     captured = Sandbox.Plan.captured(clauses, __CALLER__)
-    values = {:%{}, [], Enum.map(captured, &{&1, Macro.var(&1, nil)})}
+    values = Enum.map(captured, fn {name, _, _} = var -> {name, var} end)
     callback = Macro.escape({:fn, [line: __CALLER__.line], clauses}, unquote: true)
     pattern = Macro.escape(values)
 
