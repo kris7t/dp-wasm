@@ -1081,11 +1081,19 @@ void describe(
         source: `
         defmodule Helpers do
           defmacro fib(t), do: quote(do: Sandbox.call(unquote(t), Solution.fib(10)))
+
+          defmacro aliased(t) do
+            quote do
+              require Sandbox, as: S2
+              S2.call!(unquote(t), Solution.fib(10))
+            end
+          end
         end
         `,
       };
-      // What the script sets up, what the body sets up, and the call it ends with.
-      for (const [setup, before, call] of [
+      // What the script sets up, what the body sets up, the call it ends
+      // with, and the call shown, if another.
+      for (const [setup, before, call, shown = call] of [
         ["", "", "Sandbox.call(t, Solution.fib(10))"],
         ["", "", "Sandbox.call!(t, Solution.fib(10))"],
         ["require Sandbox, as: S", "", "S.call!(t, Solution.fib(10))"],
@@ -1096,6 +1104,7 @@ void describe(
         ["", "require Sandbox, as: S", "S.call!(t, Solution.fib(10))"],
         ["", "import Sandbox, only: [call!: 2]", "call!(t, Solution.fib(10))"],
         ["", "require Helpers", "Helpers.fib(t)"],
+        ["require Helpers", "", "Helpers.aliased(t)", "S2.call!(t, Solution.fib(10))"],
       ] as const) {
         const grader = {
           name: "bare",
@@ -1116,7 +1125,7 @@ void describe(
           compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
           {
             message: new RegExp(
-              `a test ending with ${call.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} would award its score whatever the student VM returns`,
+              `a test ending with ${shown.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} would award its score whatever the student VM returns`,
             ),
           },
           call,
@@ -1180,6 +1189,16 @@ void describe(
               {
                 fileName: "helpers.ex",
                 source: `
+                defmodule Imports do
+                  # Imports what it uses in its expansion, not where it is defined.
+                  defmacro assert_true(x) do
+                    quote do
+                      import ExUnit.Assertions
+                      assert unquote(x)
+                    end
+                  end
+                end
+
                 defmodule Helpers do
                   import ExUnit.Assertions
 
@@ -1196,6 +1215,7 @@ void describe(
             require Sandbox
             require ExUnit.Assertions, as: A
             require Helpers
+            require Imports
 
             Sandbox.test "aliased" do
               t -> A.assert 1 == Sandbox.call!(t, Solution.id(1))
@@ -1207,6 +1227,10 @@ void describe(
 
             Sandbox.test "in a helper" do
               t -> Helpers.assert_id(t, 1)
+            end
+
+            Sandbox.test "in a helper that imports" do
+              t -> Imports.assert_true(1 == Sandbox.call!(t, Solution.id(1)))
             end
 
             Sandbox.test "imported in the body" do
@@ -1231,6 +1255,7 @@ void describe(
           ["aliased", "passed", 1],
           ["piped", "passed", 1],
           ["in a helper", "passed", 1],
+          ["in a helper that imports", "passed", 1],
           ["imported in the body", "passed", 1],
           ["aliased in the body", "passed", 1],
         ],

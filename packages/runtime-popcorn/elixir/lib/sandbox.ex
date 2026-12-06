@@ -292,18 +292,9 @@ defmodule Sandbox do
 
   # The body's last expression is checked where the compiler expands it, so
   # in its environment: with the imports, aliases and requires of the body
-  # before it too, not only those around `Sandbox.test`.
+  # before it too, not only those around `Sandbox.test` (see `ending/2`).
   defp explicit_result({:->, meta, [[arg], body]}) do
-    {:->, meta, [[arg], explicit_body(body)]}
-  end
-
-  defp explicit_body({:__block__, meta, [_ | _] = exprs}) do
-    {exprs, [last]} = Enum.split(exprs, -1)
-    {:__block__, meta, exprs ++ [explicit_body(last)]}
-  end
-
-  defp explicit_body(expr) do
-    quote do: Sandbox.__result__(unquote(expr))
+    {:->, meta, [[arg], quote(do: Sandbox.__result__(unquote(body)))]}
   end
 
   @doc false
@@ -311,7 +302,7 @@ defmodule Sandbox do
     case ending(expr, __CALLER__) do
       {:student_call, _expanded} ->
         raise ArgumentError,
-              "a test ending with #{Macro.to_string(last(expr))} would award its score " <>
+              "a test ending with #{Macro.to_string(expr)} would award its score " <>
                 "whatever the student VM returns: assert on the result instead, e.g. " <>
                 "assert 55 = Sandbox.call!(t, Solution.fib(10))"
 
@@ -321,47 +312,43 @@ defmodule Sandbox do
           :pass
         end
 
-      {:other, expanded} ->
+      {kind, expanded} when kind in [:block, :other] ->
         expanded
     end
   end
 
-  defp last({:__block__, _, [_ | _] = exprs}), do: List.last(exprs)
-  defp last(expr), do: expr
-
-  # What the body ends with, in the environment where it ends: the last
-  # expression is resolved as the compiler would (aliases, imports), and
-  # macros such as `|>` or a helper's are expanded one level at a time until
-  # it is an assertion or a student call, or nothing expands any more. Only
-  # direct calls are seen: a student call's result returned through a
-  # variable isn't. Returns what it is, and the body as far as it expanded,
-  # to compile instead: expanded again, a macro would run twice, e.g.
-  # counting its uses twice.
-  defp ending(body, env) do
-    expr = last(body)
-
-    {kind, expr} =
-      cond do
-        calls?(expr, env, Sandbox, @student_calls) ->
-          {:student_call, expr}
-
-        calls?(expr, env, ExUnit.Assertions, @assertions) ->
-          {:assertion, expr}
-
-        true ->
-          case Macro.expand_once(expr, env) do
-            ^expr -> {:other, expr}
-            expanded -> ending(expanded, env)
-          end
-      end
-
-    {kind, with_last(body, expr)}
+  # What an expression ends with, in the environment where it ends: it is
+  # resolved as the compiler would (aliases, imports), and macros such as `|>`
+  # or a helper's are expanded one level at a time until it is an assertion
+  # or a student call, or nothing expands any more. Only direct calls are
+  # seen: a student call's result returned through a variable isn't. Returns
+  # what it is, and the expression as far as it expanded, to compile instead:
+  # expanded again, a macro would run twice, e.g. counting its uses twice.
+  #
+  # A block, such as a test's body or a helper's expansion, ends where its
+  # last expression does, but in the environment its expressions before make,
+  # e.g. with what they import: so that is checked once the compiler gets to
+  # it, wrapped in `__result__/1` again.
+  defp ending({:__block__, meta, [_ | _] = exprs}, _env) do
+    {exprs, [last]} = Enum.split(exprs, -1)
+    {:block, {:__block__, meta, exprs ++ [quote(do: Sandbox.__result__(unquote(last)))]}}
   end
 
-  defp with_last({:__block__, meta, [_ | _] = exprs}, expr),
-    do: {:__block__, meta, List.replace_at(exprs, -1, expr)}
+  defp ending(expr, env) do
+    cond do
+      calls?(expr, env, Sandbox, @student_calls) ->
+        {:student_call, expr}
 
-  defp with_last(_body, expr), do: expr
+      calls?(expr, env, ExUnit.Assertions, @assertions) ->
+        {:assertion, expr}
+
+      true ->
+        case Macro.expand_once(expr, env) do
+          ^expr -> {:other, expr}
+          expanded -> ending(expanded, env)
+        end
+    end
+  end
 
   # Whether `expr` calls one of `names` in `module`, by any name it has in `env`.
   defp calls?({{:., _, [alias, name]}, _, args}, env, module, names)
