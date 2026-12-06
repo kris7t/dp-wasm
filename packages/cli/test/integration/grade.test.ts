@@ -1124,6 +1124,46 @@ void describe(
       }
     });
 
+    void it("expands a helper macro at the end of a test once", async () => {
+      const spec = jobSpec(assignment, "once", "defmodule Solution do\nend\n");
+      const result = await runJob(pool, {
+        ...spec,
+        graders: [
+          {
+            name: "once",
+            fileName: "once.exs",
+            include: [
+              {
+                fileName: "helpers.ex",
+                source: `
+                defmodule Counted do
+                  # Scores how many times it was expanded, counting this one.
+                  defmacro expansions do
+                    count = Process.get(:expansions, 0) + 1
+                    Process.put(:expansions, count)
+                    quote do: {:score, unquote(count)}
+                  end
+                end
+                `,
+              },
+            ],
+            source: `
+            require Sandbox
+            require Counted
+
+            Sandbox.test "counted", max_score: 5 do
+              _ -> Counted.expansions()
+            end
+            `,
+          },
+        ],
+      });
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.score]),
+        [["counted", 1]],
+      );
+    });
+
     void it("recognizes a test ending with an assertion, however it is written", async () => {
       const spec = jobSpec(
         assignment,

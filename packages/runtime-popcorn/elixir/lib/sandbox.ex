@@ -309,20 +309,20 @@ defmodule Sandbox do
   @doc false
   defmacro __result__(expr) do
     case ending(expr, __CALLER__) do
-      :student_call ->
+      {:student_call, _expanded} ->
         raise ArgumentError,
               "a test ending with #{Macro.to_string(last(expr))} would award its score " <>
                 "whatever the student VM returns: assert on the result instead, e.g. " <>
                 "assert 55 = Sandbox.call!(t, Solution.fib(10))"
 
-      :assertion ->
+      {:assertion, expanded} ->
         quote do
-          unquote(expr)
+          unquote(expanded)
           :pass
         end
 
-      :other ->
-        expr
+      {:other, expanded} ->
+        expanded
     end
   end
 
@@ -334,24 +334,34 @@ defmodule Sandbox do
   # macros such as `|>` or a helper's are expanded one level at a time until
   # it is an assertion or a student call, or nothing expands any more. Only
   # direct calls are seen: a student call's result returned through a
-  # variable isn't.
+  # variable isn't. Returns what it is, and the body as far as it expanded,
+  # to compile instead: expanded again, a macro would run twice, e.g.
+  # counting its uses twice.
   defp ending(body, env) do
     expr = last(body)
 
-    cond do
-      calls?(expr, env, Sandbox, @student_calls) ->
-        :student_call
+    {kind, expr} =
+      cond do
+        calls?(expr, env, Sandbox, @student_calls) ->
+          {:student_call, expr}
 
-      calls?(expr, env, ExUnit.Assertions, @assertions) ->
-        :assertion
+        calls?(expr, env, ExUnit.Assertions, @assertions) ->
+          {:assertion, expr}
 
-      true ->
-        case Macro.expand_once(expr, env) do
-          ^expr -> :other
-          expanded -> ending(expanded, env)
-        end
-    end
+        true ->
+          case Macro.expand_once(expr, env) do
+            ^expr -> {:other, expr}
+            expanded -> ending(expanded, env)
+          end
+      end
+
+    {kind, with_last(body, expr)}
   end
+
+  defp with_last({:__block__, meta, [_ | _] = exprs}, expr),
+    do: {:__block__, meta, List.replace_at(exprs, -1, expr)}
+
+  defp with_last(_body, expr), do: expr
 
   # Whether `expr` calls one of `names` in `module`, by any name it has in `env`.
   defp calls?({{:., _, [alias, name]}, _, args}, env, module, names)
