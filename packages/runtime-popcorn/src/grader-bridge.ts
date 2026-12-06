@@ -14,7 +14,7 @@ import {
 } from "@dp-wasm/protocol";
 import * as z from "zod";
 
-import { base64Fits, fromBase64, toBase64 } from "./base64.ts";
+import { decodeBase64, toBase64 } from "./base64.ts";
 
 const Envelope = z.object({
   id: z.number(),
@@ -78,12 +78,13 @@ export async function handleGraderEvent(
     };
   }
 
-  if (parsed.data.type === "call" && !base64Fits(parsed.data.payload, payloadBytes)) {
+  const request = toRequest(parsed.data, payloadBytes);
+  if (request === "too_large") {
     return { target, reply: { id, outcome: "invalid", error: "payload too large" } };
   }
-  const request = toRequest(parsed.data);
-  if (request === null)
+  if (request === "invalid") {
     return { target, reply: { id, outcome: "invalid", error: "invalid payload" } };
+  }
 
   try {
     return { target, reply: { id, ...(await dispatch(host, request)) } };
@@ -92,7 +93,10 @@ export async function handleGraderEvent(
   }
 }
 
-function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
+function toRequest(
+  event: z.infer<typeof Event>,
+  payloadBytes: number,
+): GraderRequest | "too_large" | "invalid" {
   switch (event.type) {
     case "beginTest":
       return {
@@ -106,8 +110,9 @@ function toRequest(event: z.infer<typeof Event>): GraderRequest | null {
           : { graderTimeoutMs: event.grader_timeout_ms }),
       };
     case "call": {
-      const payload = fromBase64(event.payload);
-      return payload === null ? null : { type: "call", testId: event.test_id, payload };
+      const payload = decodeBase64(event.payload, payloadBytes);
+      if (payload.kind !== "decoded") return payload.kind;
+      return { type: "call", testId: event.test_id, payload: payload.bytes };
     }
     case "endTest":
       return {

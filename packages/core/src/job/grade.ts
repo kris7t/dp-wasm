@@ -16,7 +16,7 @@ import {
   type VmOutputChunk,
 } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
-import { planProblem } from "./plan.ts";
+import { buildProblem } from "./plan.ts";
 import type { GraderSource, JobSpec } from "./spec.ts";
 import { type GraderEnd, recordUnrunTests, TestSession } from "./test-session.ts";
 import { vmOptions } from "./vm-options.ts";
@@ -277,7 +277,7 @@ async function buildGrader(
         error: `compiling the grader failed: ${truncate(build.value.error, MAX_TEXT)}`,
       };
     }
-    const problem = planProblem(build.value.tests, grader.minScore);
+    const problem = buildProblem(build.value, grader.minScore, spec.limits.graderArtifactBytes);
     if (problem !== null)
       return { kind: "error", error: `compiling the grader failed: ${problem}` };
     return { artifact: build.value.artifact, tests: build.value.tests };

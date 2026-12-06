@@ -633,6 +633,26 @@ void describe("runJob", () => {
 });
 
 void describe("compileGraders", () => {
+  void it("refuses a compiled grader above the limit, whatever the runtime let through", async () => {
+    const { provider } = setup({
+      g: [
+        test("t", 1, async (host) => {
+          await end(host, await begin(host, "t"), 1);
+        }),
+      ],
+    });
+    // The fake runtime's artifacts are some 60 bytes, and it doesn't check the limit.
+    const job = spec("S", ["g"], { graderArtifactBytes: 10 });
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+      message:
+        /^grader g does not compile: the compiled grader is \d+ bytes, above the limit of 10$/,
+    });
+    // Compiled in the job, it is the job's grader error.
+    const result = await runJob(provider, job);
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /the compiled grader is \d+ bytes, above the limit of 10/);
+  });
+
   void it("compiles each grader once, and jobs only load the result", async () => {
     const { runtime, provider } = setup({
       g: [

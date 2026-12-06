@@ -4,6 +4,24 @@
 import { isExactScore, micropoints, type MinScore, PlannedTest, pointsOf } from "@dp-wasm/protocol";
 import * as z from "zod";
 
+import type { Artifact } from "../vm.ts";
+
+/**
+ * Why a compiled grader is unusable, or `null`: its artifact must be within
+ * the limit, whatever the runtime let through, and its plan usable (see
+ * {@link planProblem}).
+ */
+export function buildProblem(
+  build: { artifact: Artifact; tests: readonly unknown[] },
+  minScore: MinScore | undefined,
+  artifactBytes: number,
+): string | null {
+  if (build.artifact.byteLength > artifactBytes) {
+    return `the compiled grader is ${String(build.artifact.byteLength)} bytes, above the limit of ${String(artifactBytes)}`;
+  }
+  return planProblem(build.tests, minScore);
+}
+
 /**
  * Why a plan is unusable, or `null`: each test must be one its grader could
  * begin (e.g. a maximum score from 0 to 1,000,000), since the plan's maximum
@@ -11,7 +29,7 @@ import * as z from "zod";
  * minimum score must be as exact as scores, one its tests can reach, and
  * mean something.
  */
-export function planProblem(tests: readonly unknown[], minScore?: MinScore): string | null {
+function planProblem(tests: readonly unknown[], minScore?: MinScore): string | null {
   const invalid = minScore === undefined ? null : minScoreProblem(minScore);
   if (invalid !== null) return invalid;
   let maxScore = 0n;

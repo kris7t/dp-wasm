@@ -10,23 +10,26 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/**
- * Whether `base64` can decode to at most `bytes` bytes; checked before
- * decoding, so that oversized data is never copied.
- */
-export function base64Fits(base64: string, bytes: number): boolean {
-  return base64.length <= Math.ceil(bytes / 3) * 4;
-}
+/** Base64 decoded within a limit. */
+export type Decoded =
+  { kind: "decoded"; bytes: Uint8Array } | { kind: "too_large" } | { kind: "invalid" };
 
-/** Returns `null` for malformed input. */
-export function fromBase64(base64: string): Uint8Array | null {
+/**
+ * Decodes `base64` if it is at most `maxBytes` bytes. Its length is checked
+ * first, so that oversized data is never copied, and the bytes after
+ * decoding, since base64 encodes them in threes: a length that fits may
+ * still decode to a byte or two more.
+ */
+export function decodeBase64(base64: string, maxBytes: number): Decoded {
+  if (base64.length > Math.ceil(maxBytes / 3) * 4) return { kind: "too_large" };
   let binary: string;
   try {
     binary = atob(base64);
   } catch {
-    return null;
+    return { kind: "invalid" };
   }
+  if (binary.length > maxBytes) return { kind: "too_large" };
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  return { kind: "decoded", bytes };
 }

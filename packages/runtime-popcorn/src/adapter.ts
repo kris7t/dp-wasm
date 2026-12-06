@@ -25,7 +25,7 @@ import {
 import { type GraderHost, Timeout } from "@dp-wasm/protocol";
 import * as z from "zod";
 
-import { base64Fits, fromBase64, toBase64 } from "./base64.ts";
+import { decodeBase64, toBase64 } from "./base64.ts";
 import { handleGraderEvent } from "./grader-bridge.ts";
 import {
   loadPopcorn,
@@ -196,14 +196,18 @@ class PopcornVm implements Vm {
       .slice(0, MAX_DIAGNOSTICS)
       .map((d) => truncate(d, MAX_TEXT));
     if (!reply.value.ok) return { ok: true, value: { ok: false, diagnostics } };
-    if (!base64Fits(reply.value.artifact, this.#artifactBytes)) {
-      const limit = String(this.#artifactBytes);
-      const tooLarge = `The compiled submission exceeds ${limit} bytes.`;
-      return { ok: true, value: { ok: false, diagnostics: [tooLarge] } };
+    const artifact = decodeBase64(reply.value.artifact, this.#artifactBytes);
+    switch (artifact.kind) {
+      case "too_large": {
+        const limit = String(this.#artifactBytes);
+        const tooLarge = `The compiled submission exceeds ${limit} bytes.`;
+        return { ok: true, value: { ok: false, diagnostics: [tooLarge] } };
+      }
+      case "invalid":
+        return protocolError("invalid base64");
+      case "decoded":
+        return { ok: true, value: { ok: true, artifact: artifact.bytes, diagnostics } };
     }
-    const artifact = fromBase64(reply.value.artifact);
-    if (artifact === null) return protocolError("invalid base64");
-    return { ok: true, value: { ok: true, artifact, diagnostics } };
   }
 
   async load(
@@ -245,12 +249,15 @@ class PopcornVm implements Vm {
 
     const reply = this.#parseReply(CallReply, "call", result);
     if (!reply.ok) return reply;
-    if (!base64Fits(reply.value.payload, this.#payloadBytes)) {
-      return protocolError(`the reply exceeds ${String(this.#payloadBytes)} bytes`);
+    const decoded = decodeBase64(reply.value.payload, this.#payloadBytes);
+    switch (decoded.kind) {
+      case "too_large":
+        return protocolError(`the reply exceeds ${String(this.#payloadBytes)} bytes`);
+      case "invalid":
+        return protocolError("invalid base64");
+      case "decoded":
+        return { ok: true, value: decoded.bytes };
     }
-    const bytes = fromBase64(reply.value.payload);
-    if (bytes === null) return protocolError("invalid base64");
-    return { ok: true, value: bytes };
   }
 
   async compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
@@ -264,13 +271,20 @@ class PopcornVm implements Vm {
     const reply = await this.#call(CompileGraderReply, request, timeoutMs);
     if (!reply.ok) return reply;
     if (!reply.value.ok) return { ok: true, value: { ok: false, error: reply.value.error } };
-    if (!base64Fits(reply.value.artifact, this.#artifactBytes)) {
-      const error = `the compiled grader exceeds ${String(this.#artifactBytes)} bytes`;
-      return { ok: true, value: { ok: false, error } };
+    const artifact = decodeBase64(reply.value.artifact, this.#artifactBytes);
+    switch (artifact.kind) {
+      case "too_large": {
+        const error = `the compiled grader exceeds ${String(this.#artifactBytes)} bytes`;
+        return { ok: true, value: { ok: false, error } };
+      }
+      case "invalid":
+        return protocolError("invalid base64");
+      case "decoded":
+        return {
+          ok: true,
+          value: { ok: true, artifact: artifact.bytes, tests: reply.value.tests },
+        };
     }
-    const artifact = fromBase64(reply.value.artifact);
-    if (artifact === null) return protocolError("invalid base64");
-    return { ok: true, value: { ok: true, artifact, tests: reply.value.tests } };
   }
 
   async runGrader(

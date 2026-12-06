@@ -6,7 +6,7 @@ import type { Limits } from "@dp-wasm/protocol";
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
 import type { VmProvider } from "../vm.ts";
-import { planProblem } from "./plan.ts";
+import { buildProblem } from "./plan.ts";
 import type { GraderSource } from "./spec.ts";
 import { vmOptions } from "./vm-options.ts";
 import { describeFailure, stopVm } from "./vm-results.ts";
@@ -39,7 +39,7 @@ export async function compileGraders(
         if (!build.ok) throw new Error(`the grader VM failed: ${describeFailure(build.failure)}`);
         if (!build.value.ok) throw new Error(truncate(build.value.error, MAX_TEXT));
         const { artifact, tests } = build.value;
-        const problem = planProblem(tests, grader.minScore);
+        const problem = buildProblem(build.value, grader.minScore, limits.graderArtifactBytes);
         if (problem !== null) throw new Error(problem);
         compiled.push({ ...grader, build: { artifact, tests } });
       } finally {
