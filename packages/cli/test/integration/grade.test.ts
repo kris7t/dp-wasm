@@ -554,6 +554,47 @@ void describe(
       );
     });
 
+    void it("refuses local calls in a test body defined in a function", async () => {
+      // The body is compiled in the grader script's module, where a local
+      // call would call another function, or one of the same name.
+      const tests = {
+        fileName: "lib/local_tests.ex",
+        source: `
+        defmodule LocalTests do
+          require Sandbox
+
+          def test_all do
+            Sandbox.test "local" do
+              t -> expected(t, &expected/1)
+            end
+          end
+
+          def expected(_t, _f \\\\ nil), do: :pass
+        end
+        `,
+      };
+      for (const script of [
+        "LocalTests.test_all()",
+        "def expected(_t, _f), do: :pass\n        LocalTests.test_all()",
+      ]) {
+        const grader = {
+          name: "local",
+          fileName: "local.exs",
+          include: [],
+          compileOnly: [tests],
+          source: script,
+        };
+        await assert.rejects(
+          compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+          {
+            message:
+              /Sandbox\.test in LocalTests \(lib\/local_tests\.ex:6\) calls expected\/2 at line 7, expected\/1 at line 7 as a local function, but the test is compiled into the grader script, not LocalTests: call LocalTests\.expected\/2 remotely/,
+          },
+          script,
+        );
+      }
+    });
+
     void it("registers tests from functions only while the grader compiles", async () => {
       const late = {
         fileName: "lib/late.ex",

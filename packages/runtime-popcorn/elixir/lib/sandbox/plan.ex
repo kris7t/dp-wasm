@@ -163,11 +163,31 @@ defmodule Sandbox.Plan do
         body = next_body(grader.module)
         Module.put_attribute(grader.module, :sandbox_sites, Map.put(sites, site, body))
         definition = quote do: def(unquote(body)(unquote(pattern)), do: unquote(block))
-        Code.eval_quoted(definition, [], %{grader | file: file, line: line})
+        env = %{grader | file: file, line: line}
+        locals = __MODULE__.Locals.traced(definition, env)
+        if locals != [], do: raise(ArgumentError, local_calls(module, file, line, locals))
         body
       end)
 
     add(grader.module, body, name, opts, values)
+  end
+
+  # The body is compiled in the grader script's module, so a local call in it
+  # would call that module's function, if any, rather than the function's
+  # module's: a test body can't call its module's functions, which may well be
+  # compile-only, as if from within.
+  defp local_calls(module, file, line, locals) do
+    calls =
+      Enum.map_join(locals, ", ", fn {name, arity, meta} ->
+        "#{name}/#{arity}" <> if(meta[:line], do: " at line #{meta[:line]}", else: "")
+      end)
+
+    {name, arity, _} = hd(locals)
+
+    "Sandbox.test in #{inspect(module)} (#{Path.relative_to_cwd(file)}:#{line}) calls " <>
+      "#{calls} as a local function, but the test is compiled into the grader script, " <>
+      "not #{inspect(module)}: call #{inspect(module)}.#{name}/#{arity} remotely (if " <>
+      "#{inspect(module)} isn't compile-only), or compute what the test needs outside it"
   end
 
   defp add(grader, body, name, opts, values) do
@@ -247,4 +267,33 @@ defmodule Sandbox.Plan do
   defp list_data?([]), do: true
   defp list_data?([h | t]), do: data?(h) and list_data?(t)
   defp list_data?(t), do: data?(t)
+
+  defmodule Locals do
+    @moduledoc false
+    # A compiler tracer for the local calls of code being compiled.
+
+    @key {__MODULE__, :calls}
+
+    @doc "Evaluates `quoted` in `env`; returns the local calls it compiled, in order."
+    def traced(quoted, env) do
+      previous = Process.put(@key, [])
+
+      try do
+        Code.eval_quoted(quoted, [], %{env | tracers: [__MODULE__ | env.tracers]})
+
+        Process.get(@key)
+        |> Enum.reverse()
+        |> Enum.uniq_by(fn {name, arity, _meta} -> {name, arity} end)
+      after
+        Process.put(@key, previous)
+      end
+    end
+
+    def trace({kind, meta, name, arity}, _env) when kind in [:local_function, :local_macro] do
+      Process.put(@key, [{name, arity, meta} | Process.get(@key, [])])
+      :ok
+    end
+
+    def trace(_event, _env), do: :ok
+  end
 end

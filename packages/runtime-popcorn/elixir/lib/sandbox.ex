@@ -96,8 +96,10 @@ defmodule Sandbox do
   A test body in a function is compiled into the grader script, as if the
   function were a macro: it can use the function's variables, aliases,
   imports and module attributes, but not the functions of its module, which
-  run only while the grader is compiled. Such a function registers tests
-  only when called at the top level of a grader script.
+  run only while the grader is compiled: calling one as a local function is
+  a compile error, rather than a call to whatever the grader script's
+  module has of that name. Such a function registers tests only when called
+  at the top level of a grader script.
 
   Each arrow clause receives the `Sandbox.Test`. A test scores only what its
   body explicitly awards:
