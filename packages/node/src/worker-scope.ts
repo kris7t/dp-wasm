@@ -32,6 +32,29 @@ export interface ThreadData {
   main: MessagePort;
   /** The channel to the thread's creator: `null` for one the main thread created, which uses `parentPort`. */
   link: MessagePort | null;
+  /** The directory whose files the thread may load (see {@link fileRoot}). */
+  root: string | null;
+}
+
+/**
+ * The directory (a `file:` URL ending in `/`) whose files, and those of its
+ * subdirectories, the threads of a worker started from `url` may load: that
+ * of the worker's script, or none (`null`) if it isn't a file. A runtime's
+ * worker script is in its bundle, with everything else it loads.
+ */
+export function fileRoot(url: string): string | null {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === "file:" ? new URL(".", parsed).href : null;
+}
+
+/**
+ * Whether `href` is a file in `root` or below. `URL` resolves `.` and `..`
+ * segments, also percent-encoded ones, and `fileURLToPath` refuses an
+ * encoded `/`.
+ */
+export function isInRoot(href: string, root: string | null): boolean {
+  const url = URL.parse(href);
+  return root !== null && url !== null && url.search === "" && url.href.startsWith(root);
 }
 
 /** From a thread to the main thread. */
@@ -97,11 +120,12 @@ function baseHref(): string | undefined {
 /** The `file:` URL each response of the `fetch` shim was read from. */
 const fileResponses = new WeakMap<Response, string>();
 
-/** `fetch` for `file:` URLs; everything else is refused. */
-function installFileFetch(): void {
+/** `fetch` for the `file:` URLs `allowed` accepts; everything else is refused. */
+function installFileFetch(allowed: (url: URL) => boolean): void {
   globalThis.fetch = async (input: RequestInfo | URL): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input), baseHref());
-    if (url.protocol !== "file:") throw new TypeError(`fetch is disabled: ${url.href}`);
+    if (url.protocol !== "file:" || !allowed(url))
+      throw new TypeError(`fetch is disabled: ${url.href}`);
     const path = fileURLToPath(url);
     try {
       const body = await readFile(path);
@@ -145,13 +169,15 @@ function removeNetworkApis(): void {
 }
 
 /**
- * Installs a `file:`-only `fetch`, whose `.wasm` files `WebAssembly`'s
- * streaming functions get from `compiledWasm`, and removes network APIs.
+ * Installs a `fetch` for files only, in `root` or below unless it is
+ * `undefined`, whose `.wasm` files `WebAssembly`'s streaming functions get
+ * from `compiledWasm`, and removes network APIs.
  */
 export function installWebGlobals(
   compiledWasm: (href: string) => Promise<WebAssembly.Module>,
+  root?: string | null,
 ): void {
-  installFileFetch();
+  installFileFetch((url) => root === undefined || isInRoot(url.href, root));
   installWasmCache(compiledWasm);
   removeNetworkApis();
 }
@@ -268,7 +294,7 @@ async function runAsWorker(data: ThreadData, creator: MessagePort): Promise<void
   };
   scope["close"] = () => process.exit(0);
   scope["onmessage"] = null;
-  installWebGlobals((href) => requestWasm(main, href));
+  installWebGlobals((href) => requestWasm(main, href), data.root);
 
   // Browsers deliver messages only after the worker script has evaluated.
   let queue: unknown[] | null = [];
@@ -302,7 +328,8 @@ function isThreadData(value: unknown): value is ThreadData {
     typeof data.url === "string" &&
     typeof data.name === "string" &&
     data.main instanceof MessagePort &&
-    (data.link === null || data.link instanceof MessagePort)
+    (data.link === null || data.link instanceof MessagePort) &&
+    (data.root === null || typeof data.root === "string")
   );
 }
 

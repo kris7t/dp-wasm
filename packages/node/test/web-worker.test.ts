@@ -53,6 +53,19 @@ const worker = new Worker(new URL("instantiate.mjs", location.href));
 worker.onmessage = (event) => postMessage({ direct, shim: event.data });
 `;
 
+/** Fetches a file next to its directory, then starts a worker from there. */
+const OUTSIDE = `
+let fetched;
+try {
+  await fetch(new URL("../outside.mjs", location.href));
+  fetched = "fetched";
+} catch (error) {
+  fetched = error.message;
+}
+postMessage(fetched);
+onmessage = () => new Worker(new URL("../outside.mjs", location.href));
+`;
+
 type Compile = (bytes: Uint8Array) => Promise<unknown>;
 
 /** The first `error` event of `worker`'s, within 10 s. */
@@ -97,6 +110,7 @@ void describe("web worker shim", () => {
     await writeFile(join(dir, "nested.mjs"), NESTED);
     await writeFile(join(dir, "on-request.mjs"), ON_REQUEST);
     await writeFile(join(dir, "escape.mjs"), ESCAPE);
+    await writeFile(join(dir, "outside.mjs"), OUTSIDE);
   });
 
   after(async () => {
@@ -196,5 +210,14 @@ void describe("web worker shim", () => {
       installWebWorkerGlobals();
       await worker.stopped;
     }
+  });
+
+  void it("lets threads load files only in their worker's directory or below", async () => {
+    const worker = new ShimWorker(pathToFileURL(join(dir, "outside.mjs")));
+    assert.match(String(await firstMessage(worker)), /^fetch is disabled: file:.*\/outside\.mjs$/);
+    const error = firstError(worker);
+    worker.postMessage("start");
+    assert.match(await error, /asked for a worker that isn't in its bundle/);
+    await worker.stopped;
   });
 });

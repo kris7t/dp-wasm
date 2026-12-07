@@ -26,7 +26,9 @@ import * as z from "zod";
 import {
   contain,
   errorEvent,
+  fileRoot,
   installWebGlobals,
+  isInRoot,
   type MainReply,
   type MainRequest,
   ShimMessageEvent,
@@ -99,6 +101,8 @@ function compiledWasm(href: string): Promise<WebAssembly.Module> {
 class ThreadTree {
   /** Resolves once the tree is terminated and all of its threads have stopped. */
   readonly stopped: Promise<void>;
+  /** The directory whose files the tree's threads may load (see `fileRoot`). */
+  readonly #root: string | null;
   readonly #threads = new Set<NodeWorker>();
   /** Fails the tree's worker: called once at most, and not after it is terminated. */
   readonly #fail: (reason: string) => void;
@@ -106,7 +110,8 @@ class ThreadTree {
   #sealed = false;
   #closed = false;
 
-  constructor(fail: (reason: string) => void) {
+  constructor(root: string | null, fail: (reason: string) => void) {
+    this.#root = root;
     this.#fail = fail;
     this.stopped = new Promise((resolve) => {
       this.#resolveStopped = resolve;
@@ -119,7 +124,7 @@ class ThreadTree {
    */
   start(url: string, name: string, link: MessagePort | null): NodeWorker {
     const main = new MessageChannel();
-    const data: ThreadData = { url, name, main: main.port2, link };
+    const data: ThreadData = { url, name, main: main.port2, link, root: this.#root };
     const thread = new NodeWorker(THREAD_ENTRY, {
       workerData: data,
       transferList: link === null ? [main.port2] : [main.port2, link],
@@ -175,6 +180,10 @@ class ThreadTree {
       const request = parsed.data;
       switch (request.kind) {
         case "wasm":
+          if (!isInRoot(request.href, this.#root)) {
+            this.#refuse(`a thread asked for a module that isn't in its bundle (${request.href})`);
+            return;
+          }
           compiledWasm(request.href).then(
             (module) => {
               port.postMessage({ kind: "wasm", id: request.id, module } satisfies MainReply);
@@ -205,8 +214,8 @@ class ThreadTree {
     const { id, url, name, link } = request;
     let problem: string | null = null;
     if (this.#sealed) problem = `a thread asked for a worker (${url}) after the VM booted`;
-    else if (!URL.canParse(url) || new URL(url).protocol !== "file:")
-      problem = `a thread asked for a worker that isn't a file (${url})`;
+    else if (!isInRoot(url, this.#root))
+      problem = `a thread asked for a worker that isn't in its bundle (${url})`;
     else if (started.has(id)) problem = "a thread reused a worker id";
     if (this.#closed || problem !== null) {
       link.close();
@@ -247,10 +256,11 @@ export class ShimWorker extends EventTarget {
   constructor(url: string | URL, options: { name?: string } = {}) {
     super();
     if (!isMainThread) throw new Error("only the main thread starts worker threads");
-    this.#tree = new ThreadTree((reason) => {
+    const href = new URL(url).href;
+    this.#tree = new ThreadTree(fileRoot(href), (reason) => {
       this.#error(new Error(reason));
     });
-    this.#thread = this.#tree.start(new URL(url).href, options.name ?? "", null);
+    this.#thread = this.#tree.start(href, options.name ?? "", null);
     this.stopped = this.#tree.stopped;
     this.#thread.on("message", (data: unknown) => {
       const event = new ShimMessageEvent(data);
@@ -285,7 +295,12 @@ export class ShimWorker extends EventTarget {
   }
 }
 
-/** Installs `Worker` and a `file:`-only `fetch`, and removes network APIs. */
+/**
+ * Installs `Worker` and a `file:`-only `fetch`, and removes network APIs.
+ * The threads of a {@link ShimWorker} may load only files in its script's
+ * directory or below (its bundle): fetch them, start workers from them, and
+ * have the main thread compile them.
+ */
 export function installWebWorkerGlobals(options: WebWorkerOptions = {}): void {
   if (!isMainThread) throw new Error("only the main thread starts worker threads");
   threadExecArgv = options.execArgv;
