@@ -80,7 +80,7 @@ is 130 or 143. The submissions being graded are left out. A second signal
 stops at once, without writing results.
 
 Grading also stops, likewise, if a sandbox process may have outlived its
-teardown, so that nothing is graded next to it: the exit code is then 3.
+teardown, so that nothing is graded next to it: the exit code is then 1.
 `;
 
 /** The signals that stop grading, and the exit codes they lead to (128 + signal number). */
@@ -109,8 +109,10 @@ function log(message: string): void {
   process.stderr.write(`dp-grade: ${linesForTerminal(message)}\n`);
 }
 const stopCode = (): number => stop.signal.reason as number;
-/** The exit code when a sandbox process's teardown can't be confirmed. */
-const FAILED_TEARDOWN = 3;
+/** Whether a sandbox process may have outlived its teardown, which stops grading. */
+let poolFailed = false;
+// Not narrowed by TypeScript across the call to `main`, unlike reading `poolFailed`.
+const failed = (): boolean => poolFailed;
 
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -272,7 +274,8 @@ async function main(): Promise<number> {
   if (pool.failed.aborted) {
     const { message } = pool.failed.reason as Error;
     log(`stopped, as ${message}: ${left} submissions were not graded and are left out`);
-    return FAILED_TEARDOWN;
+    poolFailed = true;
+    return 1;
   }
   // The report is complete either way; 1 asks to review the grading itself.
   return results.some(needsReview) ? 1 : 0;
@@ -342,6 +345,6 @@ process.exitCode = await main().catch((error: unknown) => {
 });
 // Stopped: jobs that were cut off wind down by themselves, but needn't be
 // waited for; nor need a process that outlived its teardown.
-if (stopped() || process.exitCode === FAILED_TEARDOWN) {
+if (stopped() || failed()) {
   setTimeout(() => process.exit(), 2_000).unref();
 }
