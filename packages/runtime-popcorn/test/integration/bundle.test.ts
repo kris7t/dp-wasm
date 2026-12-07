@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { defaultBundleUrl } from "../src/adapter.ts";
+import { defaultBundleUrl } from "../../src/adapter.ts";
 
 /**
  * Popcorn 1.0.2's files, as audited for the sandbox. The cooked bundle

@@ -1,7 +1,7 @@
 /**
  * The parts of Popcorn's JS API (`index.mjs` in the cooked bundle) that the
  * adapter uses, including private members it overrides or replaces. Pinned to
- * Popcorn 1.0.2 (`test/bundle.test.ts` checks the bundle); check these when
+ * Popcorn 1.0.2 (`test/integration/bundle.test.ts` checks the bundle); check these when
  * upgrading.
  */
 
