@@ -584,6 +584,40 @@ void describe("runJob", () => {
     assert.ok(runtime.vms.every((vm) => !vm.alive));
   });
 
+  void it("leases a fresh VM only once the last one is torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("passes", 1, async (host) => {
+          const id = await begin(host, "passes");
+          await call(host, id, "put:x");
+          await end(host, id, 1);
+        }),
+        test("its VM stopped since", 1, async (host) => {
+          runtime.vms
+            .filter((vm) => vm.options.role === "student")
+            .at(-1)
+            ?.dispose();
+          await end(host, await begin(host, "its VM stopped since"), 1);
+        }),
+        test("closed while leasing", 1, async (host) => {
+          const id = await begin(host, "closed while leasing");
+          await call(host, id, "crash");
+          await end(host, id, 1);
+        }),
+        test("after", 1, async (host) => {
+          await end(host, await begin(host, "after"), 1);
+        }),
+      ],
+    });
+    runtime.teardownMs = 20;
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "none" }));
+    assert.deepEqual(
+      result.tests.map((t) => t.status),
+      ["passed", "passed", "crashed", "passed"],
+    );
+    assert.equal(runtime.overlapping, 0);
+  });
+
   void it("runs a grader's tests as its isolation allows", async () => {
     const pass = (name: string) => async (host: GraderHost) => {
       await end(host, await begin(host, name), 1);

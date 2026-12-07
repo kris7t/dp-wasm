@@ -37,25 +37,39 @@ export interface VmPoolOptions {
   jobDeadline: Deadline;
 }
 
-/** Holds at most one idle VM: tests of one pool run one after another. */
+/**
+ * Holds at most one idle VM: tests of one pool run one after another, each
+ * giving its VM back (or disposing of it) before the next takes one.
+ */
 export class VmPool {
   readonly #options: VmPoolOptions;
   #idle: Vm | undefined;
+  /**
+   * Settles once the last VM handed out is torn down. A host process has
+   * room for one VM (see `Vm.exited`), and a stopped VM holds its memory
+   * until then.
+   */
+  #last: Promise<unknown> = Promise.resolve();
 
   constructor(options: VmPoolOptions) {
     this.#options = options;
   }
 
   /**
-   * The VM of the previous test, if it was kept (`reused`), or a fresh one.
-   * A kept VM may have stopped since: a test that can't use it should
-   * {@link release} it and take another. Rejects as `Leases.lease` does.
+   * The VM of the previous test, if it was kept (`reused`), or a fresh one,
+   * leased once the last VM is torn down. A kept VM may have stopped since:
+   * a test that can't use it should {@link release} it (or dispose of it)
+   * and take another. Rejects as `Leases.lease` does.
    */
   async take(): Promise<{ vm: Vm; reused: boolean }> {
     const vm = this.#idle;
     this.#idle = undefined;
     if (vm !== undefined) return { vm, reused: true };
-    return { vm: await this.#options.leases.lease(this.#options.vmOptions), reused: false };
+    // A failed teardown is reported where the VM was stopped, or by the provider.
+    await this.#last;
+    const fresh = await this.#options.leases.lease(this.#options.vmOptions);
+    this.#last = fresh.exited.catch(() => undefined);
+    return { vm: fresh, reused: false };
   }
 
   /**

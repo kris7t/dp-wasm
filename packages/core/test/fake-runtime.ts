@@ -63,9 +63,16 @@ export class FakeRuntime implements RuntimeAdapter {
   graderBuilds = 0;
   /** Whether VMs can reset (see `recycle`). */
   canReset = true;
+  /** How long a stopped VM takes to be torn down, i.e. to report its exit. */
+  teardownMs = 0;
+  /** VMs booted while another of their role wasn't torn down yet. */
+  overlapping = 0;
 
   boot(options: VmOptions): Promise<Vm> {
     this.boots++;
+    if (this.vms.some((vm) => vm.options.role === options.role && !vm.torndown)) {
+      this.overlapping++;
+    }
     const vm = new FakeVm(this, options);
     this.vms.push(vm);
     return Promise.resolve(vm);
@@ -77,6 +84,8 @@ export class FakeVm implements Vm {
   readonly exited: Promise<VmExit>;
   readonly options: VmOptions;
   loaded: string | undefined;
+  /** Whether the VM has stopped and reported its exit. */
+  torndown = false;
   /** Loads, tests ended by `recycle`, and resets. */
   loads = 0;
   recycles = 0;
@@ -104,7 +113,13 @@ export class FakeVm implements Vm {
   #stop(exit: VmExit): void {
     if (this.#exitValue !== undefined) return;
     this.#exitValue = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
-    this.#exit?.({ ...this.#exitValue, output: this.#output });
+    const report = { ...this.#exitValue, output: this.#output };
+    const tornDown = () => {
+      this.torndown = true;
+      this.#exit?.(report);
+    };
+    if (this.#runtime.teardownMs === 0) tornDown();
+    else setTimeout(tornDown, this.#runtime.teardownMs);
   }
 
   #dead<T>(): Outcome<T> | undefined {
