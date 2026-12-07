@@ -76,11 +76,12 @@ each; `dp-grade --student-isolation` and `--grader-isolation` override it.
 Reusing a VM saves booting one per test (about 0.6 CPU-seconds), which dwarfs a
 test that runs for milliseconds.
 
-| Mode    | Each test runs in                                                                                                        |
-| ------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `vm`    | a fresh VM (the default for student VMs)                                                                                 |
-| `reset` | the VM of the test before, after undoing what that test left behind (the default for grader VMs; `vm` where unsupported) |
-| `none`  | the VM of the test before, as that test left it                                                                          |
+| Mode      | Each test runs in                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `process` | a fresh VM in a sandbox process of its own; for student VMs, compiling the submission gets one too                       |
+| `vm`      | a fresh VM (the default for student VMs)                                                                                 |
+| `reset`   | the VM of the test before, after undoing what that test left behind (the default for grader VMs; `vm` where unsupported) |
+| `none`    | the VM of the test before, as that test left it                                                                          |
 
 A Popcorn reset kills the processes the test started (taking their ETS tables
 and registered names with them), deletes modules defined since, and restores
@@ -89,9 +90,14 @@ written and atoms are not undone; only code that keeps state on purpose
 notices. The VM of a test that failed (crashed, timed out, exceeded its output
 limit, or the grader failed or timed out) is never reused.
 
-None of the modes protects against a submission that keeps state on purpose:
-all of a job's student VMs share one sandbox process. Don't let a test show the
-submission an answer a later test asks for.
+Only `process` protects against a submission that keeps state on purpose: in
+the other modes, all of a job's student VMs share one sandbox process, which
+the submission may take over. With `vm`, `reset` or `none`, don't let a test
+show the submission an answer a later test asks for. `process` costs about
+0.4 s more per test than `vm` with 2 CPUs per job, for starting the process.
+It keeps tests apart only where nothing a submission starts can outlive its
+process: in the container image, or with cgroup confinement (see the
+[README](../README.md)).
 
 ## Elixir graders
 
@@ -297,7 +303,10 @@ interface JobResult {
   maxScore: number; // the selected graders' points
   graders: { name: string; score: number; maxScore: number; verdict: Verdict }[];
   verdict: Verdict;
-  isolation?: { student: "vm" | "reset" | "none"; grader: "vm" | "reset" | "none" };
+  isolation?: {
+    student: "process" | "vm" | "reset" | "none";
+    grader: "process" | "vm" | "reset" | "none";
+  };
   studentVmMs?: number; // sum across tests
   gradingWallMs?: number; // the grading phase, after compilation
   durationMs: number; // the whole job, including compilation

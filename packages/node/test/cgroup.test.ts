@@ -206,8 +206,8 @@ void describe("JobSandbox", () => {
     const { confiner, events } = fakeConfiner();
     const sandbox = new JobSandbox(confiner);
     const [student, grader] = await Promise.all([
-      sandbox.cgroup("student"),
-      sandbox.cgroup("grader"),
+      sandbox.cgroup("student", "job"),
+      sandbox.cgroup("grader", "job"),
     ]);
     assert.ok(student !== null && grader !== null);
     let closed = false;
@@ -228,13 +228,13 @@ void describe("JobSandbox", () => {
       "kill job",
       "remove job",
     ]);
-    await assert.rejects(sandbox.cgroup("student"), /the job is over/);
+    await assert.rejects(sandbox.cgroup("student", "job"), /the job is over/);
   });
 
   void it("has nothing to remove without cgroups", async () => {
     const { confiner, events } = fakeConfiner(false);
     const sandbox = new JobSandbox(confiner);
-    assert.equal(await sandbox.cgroup("student"), null);
+    assert.equal(await sandbox.cgroup("student", "job"), null);
     await sandbox.close();
     assert.deepEqual(events, ["job"]);
     await new JobSandbox(confiner).close();

@@ -26,6 +26,7 @@ import {
   LocalVmProvider,
   messagePortChannel,
   type Plan,
+  type ProcessScope,
   RemoteVmProvider,
   RpcPeer,
   runJob,
@@ -34,6 +35,7 @@ import {
   type VmExit,
   type VmOptions,
   type VmProvider,
+  type VmRole,
 } from "@dp-wasm/core";
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
@@ -585,6 +587,55 @@ void describe("runJob", () => {
     assert.deepEqual(await run("none"), [{ recycles: 3, resets: 0 }]);
   });
 
+  void it("gives each VM a host process of its own with process isolation", async () => {
+    const check = (name: string) => async (host: GraderHost) => {
+      const id = await begin(host, name);
+      const loaded = await call(host, id, "state");
+      const got = await call(host, id, "get");
+      await call(host, id, `put:${name}`);
+      await end(host, id, 1, `${loaded} got=${got}`);
+    };
+    const graders = {
+      a: [test("one", 1, check("one")), test("two", 1, check("two"))],
+      b: [test("three", 1, check("three"))],
+    };
+    const run = async (isolation: Partial<Isolation>) => {
+      const { provider, runtime } = setup(graders);
+      const processes = new SimulatedProcesses(provider);
+      const result = await runJob(processes, spec("S", ["a", "b"], {}, isolation));
+      assert.deepEqual(
+        result.tests.map((t) => [t.status, t.feedback]),
+        [
+          ["passed", "loaded=S got="],
+          ["passed", "loaded=S got="],
+          ["passed", "loaded=S got="],
+        ],
+      );
+      assert.ok(runtime.vms.every((vm) => !vm.alive));
+      assert.ok(processes.started.every((process) => !process.alive));
+      return processes.started.map(({ role, vms }) => `${role}:${String(vms)}`).sort();
+    };
+
+    // Compiling the submission and each grader, and each test, in a process of its own.
+    assert.deepEqual(await run({ student: "process", grader: "process" }), [
+      ...Array.from({ length: 5 }, () => "grader:1"),
+      ...Array.from({ length: 4 }, () => "student:1"),
+    ]);
+    // Each role as its isolation says: compiling the two graders, then a VM for each.
+    assert.deepEqual(await run({ student: "process", grader: "reset" }), [
+      "grader:4",
+      ...Array.from({ length: 4 }, () => "student:1"),
+    ]);
+  });
+
+  void it("refuses process isolation on a provider without host processes", async () => {
+    const { provider, runtime } = setup({ g: [] });
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "process" }));
+    assert.equal(result.status, "infrastructure_error");
+    assert.match(result.error ?? "", /process isolation needs a provider/);
+    assert.equal(runtime.boots, 0);
+  });
+
   void it("never reuses a grader VM after the grader failed or left its test open", async () => {
     const pass = (name: string) => async (host: GraderHost) => {
       await end(host, await begin(host, name), 1);
@@ -829,6 +880,39 @@ void describe("RemoteVmProvider", () => {
     await second.close();
   });
 
+  void it("exports compiled artifacts when asked, which any VM of the runtime loads", async () => {
+    const remote = (provider: VmProvider, exportArtifacts: boolean) => {
+      const { port1, port2 } = new MessageChannel();
+      serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
+      const peer = new RpcPeer(messagePortChannel(port2), UNLIMITED);
+      return new RemoteVmProvider(peer, { exportArtifacts });
+    };
+    const options = {
+      role: "student",
+      memoryBytes: 1,
+      outputBytes: 1,
+      payloadBytes: 1,
+      artifactBytes: 1,
+    } as const;
+    const first = remote(setup({}).provider, true);
+    const second = remote(setup({}).provider, false);
+
+    const compiler = await first.lease("fake", options);
+    const compiled = await compiler.compile("SOURCE", "solution.exs", 1_000);
+    assert.ok(compiled.ok && compiled.value.ok);
+    const { artifact } = compiled.value;
+    assert.ok(artifact instanceof Uint8Array);
+    assert.equal(str(artifact), "SOURCE");
+    await first.close();
+
+    const loader = await second.lease("fake", options);
+    assert.deepEqual(await loader.load(artifact, 1_000, 100), { ok: true, value: undefined });
+    const state = await loader.call(bytes("state"));
+    assert.ok(state.ok);
+    assert.equal(str(state.value), "loaded=SOURCE");
+    await second.close();
+  });
+
   void it("reports VMs as lost with their host when the channel closes", async () => {
     const { provider: local } = setup({});
     const { port1, port2 } = new MessageChannel();
@@ -948,6 +1032,78 @@ class JobProviders implements VmProvider {
         return provider.close();
       },
     };
+  }
+
+  lease(): Promise<Vm> {
+    return Promise.reject(new Error("jobs lease through forJob"));
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+/**
+ * Runs VMs in simulated host processes: providers served across channels, one
+ * per role for the job or one per VM, as `forJob` is asked. A VM with a
+ * process of its own reports its exit once the process is gone.
+ */
+class SimulatedProcesses implements VmProvider {
+  readonly started: { role: VmRole; vms: number; alive: boolean }[] = [];
+  readonly #local: VmProvider;
+
+  constructor(local: VmProvider) {
+    this.#local = local;
+  }
+
+  forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
+    const shared = new Map<VmRole, ReturnType<typeof this.start>>();
+    const own: ReturnType<typeof this.start>[] = [];
+    return {
+      lease: async (runtime, options, signal) => {
+        const { role } = options;
+        if ((scopes[role] ?? "job") === "job") {
+          const host = shared.get(role) ?? this.start(role, false);
+          shared.set(role, host);
+          host.process.vms++;
+          return host.remote.lease(runtime, options, signal);
+        }
+        assert.ok(
+          own.every((host) => !host.process.alive || host.process.role !== role),
+          "a VM with a process of its own is leased once the previous one is gone",
+        );
+        const host = this.start(role, true);
+        own.push(host);
+        host.process.vms++;
+        const vm = await host.remote.lease(runtime, options, signal);
+        return withExited(
+          vm,
+          vm.exited.then(async (exit) => {
+            await host.stop();
+            return exit;
+          }),
+        );
+      },
+      close: async () => {
+        for (const host of [...shared.values(), ...own]) await host.stop();
+      },
+    };
+  }
+
+  start(role: VmRole, exportArtifacts: boolean) {
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), this.#local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED), {
+      exportArtifacts,
+    });
+    const process = { role, vms: 0, alive: true };
+    this.started.push(process);
+    const stop = async () => {
+      process.alive = false;
+      await remote.close();
+      port1.close();
+    };
+    return { remote, process, stop };
   }
 
   lease(): Promise<Vm> {

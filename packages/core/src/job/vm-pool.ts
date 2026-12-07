@@ -51,12 +51,13 @@ export class VmPool {
 
   /**
    * Ends `vm`'s test. A VM whose test ended normally (`clean`) is kept for
-   * the next one, unless the isolation mode is `vm` or the VM can't be
-   * reset; any other is stopped.
+   * the next one, unless the isolation mode gives each test a VM of its own
+   * (`vm`, `process`) or the VM can't be reset; any other is stopped, and
+   * torn down before this resolves.
    */
   async release(vm: Vm, clean: boolean): Promise<Released> {
     const { mode, recycleTimeoutMs, jobDeadline } = this.#options;
-    if (!clean || mode === "vm") return stop(vm);
+    if (!clean || mode === "vm" || mode === "process") return stop(vm);
 
     const deadline = new Deadline(Math.min(recycleTimeoutMs, jobDeadline.remaining()));
     let outcome;
@@ -91,5 +92,5 @@ export class VmPool {
 
 async function stop(vm: Vm): Promise<Released> {
   const exit = await stopVm(vm);
-  return { output: exit?.output ?? [], studentVmMs: exit?.studentVmMs, exit };
+  return { output: exit.output ?? [], studentVmMs: exit.studentVmMs, exit };
 }

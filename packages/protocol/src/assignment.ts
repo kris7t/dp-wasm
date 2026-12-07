@@ -102,13 +102,15 @@ export const Limits = z
 
 /**
  * How the tests of a job are kept apart, for its student and its grader VMs
- * each: `vm` runs each test in a VM of its own; `reset` runs a test in the VM
- * of the test before it, once that VM undid what the test left behind (or in
- * a VM of its own, where the runtime can't); `none` runs it in that VM as it
- * is. A VM that failed (e.g. crashed or timed out) is never reused, so tests
- * can't count on what an earlier test left behind.
+ * each: `process` runs each test in a VM of its own, in a host process of its
+ * own (and compiles the submission in one too); `vm` runs each test in a VM
+ * of its own; `reset` runs a test in the VM of the test before it, once that
+ * VM undid what the test left behind (or in a VM of its own, where the
+ * runtime can't); `none` runs it in that VM as it is. A VM that failed (e.g.
+ * crashed or timed out) is never reused, so tests can't count on what an
+ * earlier test left behind.
  */
-export const IsolationMode = z.enum(["vm", "reset", "none"]);
+export const IsolationMode = z.enum(["process", "vm", "reset", "none"]);
 export type IsolationMode = z.infer<typeof IsolationMode>;
 
 export interface Isolation {

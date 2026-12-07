@@ -10,7 +10,13 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
-import { type Channel, RemoteVmProvider, RpcPeer, type VmRole } from "@dp-wasm/core";
+import {
+  type Channel,
+  type ProcessScope,
+  RemoteVmProvider,
+  RpcPeer,
+  type VmRole,
+} from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
@@ -46,7 +52,7 @@ export interface HostSandbox {
   /** Gives back a user, once nothing of its process can remain. */
   releaseUser(user: UserId): void;
   /** A cgroup to confine the process in, or `null` without confinement. */
-  cgroup(role: VmRole): Promise<SandboxCgroup | null>;
+  cgroup(role: VmRole, scope: ProcessScope): Promise<SandboxCgroup | null>;
   /** Kills what is left in a cgroup and removes it; resolves whether it is gone. */
   removeCgroup(cgroup: SandboxCgroup): Promise<boolean>;
 }
@@ -65,6 +71,8 @@ const EXIT_WAIT_MS = 5_000;
  */
 export class HostProcess {
   readonly role: VmRole;
+  /** The VMs it runs: a job's VMs of its role, or a single one. */
+  readonly scope: ProcessScope;
   /** Resolves once the process is started and confined; rejects if it isn't. */
   ready: Promise<void> = Promise.resolve();
   /** Resolves once everything acquired for the host is released. */
@@ -79,8 +87,9 @@ export class HostProcess {
   #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
 
-  constructor(role: VmRole) {
+  constructor(role: VmRole, scope: ProcessScope) {
     this.role = role;
+    this.scope = scope;
     this.disposed = new Promise((resolve) => {
       this.#resolveDisposed = resolve;
     });
@@ -127,7 +136,7 @@ export class HostProcess {
       });
     }
     if (this.#stopping()) throw stopped();
-    const cgroup = await sandbox.cgroup(this.role);
+    const cgroup = await sandbox.cgroup(this.role, this.scope);
     if (cgroup !== null) {
       this.#resources.defer(async () => {
         const removed = sandbox.removeCgroup(cgroup);
@@ -241,7 +250,11 @@ export class HostProcess {
       maxIncomingRequests: grader ? MAX_GRADER_REQUESTS : 0,
       onViolation: invalid,
     });
-    this.#provider = new RemoteVmProvider(peer, { graderRequests: grader });
+    this.#provider = new RemoteVmProvider(peer, {
+      graderRequests: grader,
+      // A process for a single VM is gone before the next VM loads what it compiled.
+      exportArtifacts: this.scope === "vm",
+    });
     // The main thread of a host process never runs VM code, so it should
     // always answer; if it doesn't, the process is killed.
     this.#heartbeat = setInterval(() => {

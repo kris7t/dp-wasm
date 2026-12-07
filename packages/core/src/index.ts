@@ -28,6 +28,7 @@ export type {
   HostLosses,
   Outcome,
   PlannedTest,
+  ProcessScope,
   Recycled,
   RuntimeAdapter,
   SourceFile,

@@ -4,6 +4,7 @@
  */
 import {
   type CompileResult,
+  type Isolation,
   type JobResult,
   type JobStatus,
   sumScores,
@@ -12,7 +13,7 @@ import {
 
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
-import { HostLostError, type VmProvider } from "../vm.ts";
+import { HostLostError, type ProcessScope, type VmProvider, type VmRole } from "../vm.ts";
 import { compile } from "./compile.ts";
 import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
@@ -42,25 +43,45 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
   };
 }
 
-/** One attempt, with the provider's VMs for one job if it has them. */
+/**
+ * One attempt, with the provider's VMs for one job if it has them, in host
+ * processes of their own where the job's isolation is `process`.
+ */
 async function attemptFor(
   provider: VmProvider,
   spec: JobSpec,
   retried?: string,
 ): ReturnType<typeof attempt> {
-  const job = provider.forJob?.() ?? provider;
+  if (provider.forJob === undefined) {
+    const refused = Object.values(spec.isolation).includes("process")
+      ? "process isolation needs a provider that runs VMs in host processes"
+      : undefined;
+    return attempt(provider, spec, retried, refused);
+  }
+  const job = provider.forJob(processScopes(spec.isolation));
   try {
     return await attempt(job, spec, retried);
   } finally {
-    if (job !== provider) await job.close();
+    await job.close();
   }
 }
 
-/** A job's result, or, if a host process was lost, why (and a result to report if final). */
+/** Where a job's VMs of each role run, for its isolation. */
+function processScopes(isolation: Isolation): Record<VmRole, ProcessScope> {
+  const scope = (role: VmRole) => (isolation[role] === "process" ? "vm" : "job");
+  return { student: scope("student"), grader: scope("grader") };
+}
+
+/**
+ * A job's result, or, if a host process was lost, why (and a result to
+ * report if final). An attempt `refused` reports why as an infrastructure
+ * error.
+ */
 async function attempt(
   provider: VmProvider,
   spec: JobSpec,
   retried?: string,
+  refused?: string,
 ): Promise<{ result: JobResult; lost?: string }> {
   const started = performance.now();
   const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
@@ -111,6 +132,9 @@ async function attempt(
     jobDeadline,
   });
   try {
+    if (refused !== undefined) {
+      return { result: finish("infrastructure_error", compileResult, refused) };
+    }
     // The caller may have read only the first `maxBytes + 1` bytes.
     if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
       return {

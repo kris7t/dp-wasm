@@ -26,8 +26,9 @@ import {
 export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   const vms = new Map<number, Vm>();
   // Compiled submissions stay here, for later VMs of this provider to load;
-  // the other end only gets a reference. They live as long as this process,
-  // which (in a process pool) serves only one job.
+  // the other end only gets a reference, unless it asks for their bytes.
+  // They live as long as this process, which (in a process pool) serves only
+  // one job.
   const artifacts = new Map<number, Artifact>();
   let nextId = 0;
   const vm = (vmId: number): Vm => {
@@ -52,6 +53,12 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     const outcome = await vm(p.vmId).compile(p.source, p.fileName, p.timeoutMs);
     if (!outcome.ok || !outcome.value.ok) return outcome;
     const { artifact, diagnostics } = outcome.value;
+    if (p.export === true) {
+      // A runtime adapter's artifacts are bytes; a remote provider's
+      // references stay where they are.
+      if (!(artifact instanceof Uint8Array)) throw new Error("the artifact can't be exported");
+      return { ok: true, value: { ok: true, artifact, diagnostics } };
+    }
     const artifactId = artifacts.size;
     artifacts.set(artifactId, artifact);
     return {
@@ -61,8 +68,8 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   });
   peer.handle("load", (params) => {
     const p = LoadParams.parse(params);
-    const artifact = artifacts.get(p.artifactId);
-    if (artifact === undefined) throw new Error(`no such artifact: ${String(p.artifactId)}`);
+    const artifact = "artifact" in p ? p.artifact : artifacts.get(p.artifactId);
+    if (artifact === undefined) throw new Error("no such artifact");
     return vm(p.vmId).load(artifact, p.timeoutMs, p.executionBudgetMs);
   });
   peer.handle("call", (params) => {

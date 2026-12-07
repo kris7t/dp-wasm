@@ -6,14 +6,23 @@ import { resolve } from "node:path";
 
 import {
   abortable,
+  type Artifact,
+  type CompileOutcome,
+  type GraderBuild,
+  type GraderCode,
   HostLostError,
   maxMessageBytes,
+  type Outcome,
+  type ProcessScope,
+  type Recycled,
   type Vm,
+  type VmCallOutcome,
+  type VmExit,
   type VmOptions,
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
-import { DEFAULT_LIMITS } from "@dp-wasm/protocol";
+import { DEFAULT_LIMITS, type GraderHost } from "@dp-wasm/protocol";
 
 import {
   type ConfineMode,
@@ -112,8 +121,9 @@ function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<V
  *
  * A host process serves one job ({@link forJob}): student VMs for its
  * compilation and tests, which load the compiled submission without it ever
- * leaving the process, or its grader VMs. So whatever a submission does to
- * its host process, or a reply does to a grader's, affects that job only.
+ * leaving the process, or its grader VMs; or a single VM of the job, where
+ * its isolation asks for that. So whatever a submission does to its host
+ * process, or a reply does to a grader's, affects that job only.
  */
 export class ProcessPool implements VmProvider {
   readonly #options: PoolSettings;
@@ -166,18 +176,29 @@ export class ProcessPool implements VmProvider {
   }
 
   /**
-   * VMs for one job, from host processes of its own (one per role, started
-   * on its first lease of that role), in a cgroup of its own. The job takes
-   * its turn with its first lease; closing it kills its processes, and the
-   * next job's turn comes once all they held is released.
+   * VMs for one job, from host processes of its own, in a cgroup of its own.
+   * Per role, by `scopes` (see `ProcessScope`): the job's VMs share one
+   * process (`job`, the default), started on its first lease; or each VM has
+   * one of its own (`vm`), started once the previous VM's is gone and killed
+   * when the VM exits, which the VM reports once the process is gone. The
+   * job takes its turn with its first lease; closing it kills its processes,
+   * and the next job's turn comes once all they held is released.
    */
-  forJob(): VmProvider {
-    const hosts = new Map<VmRole, HostProcess>();
+  forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
+    /** The job's host processes not released yet. */
+    const hosts = new Set<HostProcess>();
+    /** The process the job's VMs of a role share, if they do. */
+    const shared = new Map<VmRole, HostProcess>();
+    /**
+     * For a role whose VMs have processes of their own: settles once the
+     * process of its last VM, if it got one, is gone.
+     */
+    const previous = new Map<VmRole, Promise<unknown>>();
     let sandbox: Promise<JobSandbox> | undefined;
     let closed = false;
     // Not narrowed by TypeScript across awaits, unlike reading `closed` directly.
     const isClosed = () => closed;
-    const turn = (signal: AbortSignal | undefined): Promise<JobSandbox> => {
+    const turn = async (signal: AbortSignal | undefined): Promise<JobSandbox> => {
       sandbox ??= this.#turn(signal).then(
         () => this.#confiner.forJob(),
         (error: unknown) => {
@@ -185,27 +206,62 @@ export class ProcessPool implements VmProvider {
           throw error;
         },
       );
-      return sandbox;
+      const jobSandbox = await sandbox;
+      if (isClosed()) throw new Error("the job's VMs are closed");
+      return jobSandbox;
+    };
+    const spawn = (role: VmRole, scope: ProcessScope, jobSandbox: JobSandbox): HostProcess => {
+      const host = this.#spawn(role, scope, jobSandbox);
+      hosts.add(host);
+      void host.disposed.then(() => hosts.delete(host));
+      return host;
+    };
+    const sharedHost = async (role: VmRole, signal: AbortSignal | undefined) => {
+      const host = shared.get(role);
+      if (host !== undefined) return host;
+      const jobSandbox = await turn(signal);
+      // Another lease may have started it meanwhile.
+      const started = shared.get(role) ?? spawn(role, "job", jobSandbox);
+      shared.set(role, started);
+      return started;
+    };
+    const ownHost = async (role: VmRole, signal: AbortSignal | undefined) => {
+      const last = previous.get(role) ?? Promise.resolve();
+      const { promise: gone, resolve: isGone } = Promise.withResolvers<unknown>();
+      previous.set(role, gone);
+      let host: HostProcess | undefined;
+      try {
+        const jobSandbox = await turn(signal);
+        // Nothing that ran in the role's last VM may run alongside the next.
+        await abortable(last, signal);
+        if (isClosed()) throw new Error("the job's VMs are closed");
+        host = spawn(role, "vm", jobSandbox);
+        return host;
+      } finally {
+        void (host?.disposed ?? last).then(isGone);
+      }
     };
     return {
       lease: async (runtime, options, signal) => {
         if (closed) throw new Error("the job's VMs are closed");
-        let host = hosts.get(options.role);
-        if (host === undefined) {
-          const jobSandbox = await turn(signal);
-          if (isClosed()) throw new Error("the job's VMs are closed");
-          host = hosts.get(options.role) ?? this.#spawn(options.role, jobSandbox);
-          hosts.set(options.role, host);
+        if ((scopes[options.role] ?? "job") === "job") {
+          return this.#leaseFrom(await sharedHost(options.role, signal), runtime, options, signal);
         }
-        return this.#leaseFrom(host, runtime, options, signal);
+        const host = await ownHost(options.role, signal);
+        try {
+          return new OwnProcessVm(await this.#leaseFrom(host, runtime, options, signal), host);
+        } catch (error) {
+          host.kill();
+          throw error;
+        }
       },
       close: () => {
         if (closed) return Promise.resolve();
         closed = true;
-        for (const host of hosts.values()) host.kill();
+        for (const host of hosts) host.kill();
         void sandbox?.then(
           (jobSandbox) => {
-            const released = Promise.all([...hosts.values()].map((host) => host.disposed))
+            const released = Promise.all([...hosts].map((host) => host.disposed))
               .then(() => jobSandbox.close())
               .finally(() => {
                 this.#releasing.delete(released);
@@ -220,9 +276,12 @@ export class ProcessPool implements VmProvider {
     };
   }
 
-  /** A VM from a host process of its own, which is killed when the VM exits. */
+  /**
+   * A VM from a host process of its own, in a job of its own, which ends
+   * once the VM has exited.
+   */
   async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    const job = this.forJob();
+    const job = this.forJob({ [options.role]: "vm" });
     try {
       const vm = await job.lease(runtime, options, signal);
       void vm.exited.then(() => job.close());
@@ -285,8 +344,8 @@ export class ProcessPool implements VmProvider {
     });
   }
 
-  #spawn(role: VmRole, sandbox: JobSandbox): HostProcess {
-    const host = new HostProcess(role);
+  #spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess {
+    const host = new HostProcess(role, scope);
     this.#hosts.add(host);
     // A host that ends, however, is forgotten once all it held is released.
     void host.disposed.then(() => this.#hosts.delete(host));
@@ -337,5 +396,54 @@ export class ProcessPool implements VmProvider {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/**
+ * A VM with a host process of its own: the process is killed when the VM
+ * exits, and the VM reports its exit once the process is gone, so that
+ * nothing that ran in it remains (see `Vm.exited`).
+ */
+class OwnProcessVm implements Vm {
+  readonly runtime: string;
+  readonly exited: Promise<VmExit>;
+  readonly #vm: Vm;
+
+  constructor(vm: Vm, host: HostProcess) {
+    this.#vm = vm;
+    this.runtime = vm.runtime;
+    this.exited = vm.exited.then(async (exit) => {
+      host.kill();
+      await host.disposed;
+      return exit;
+    });
+  }
+
+  compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
+    return this.#vm.compile(source, fileName, timeoutMs);
+  }
+
+  load(artifact: Artifact, timeoutMs: number, executionBudgetMs: number) {
+    return this.#vm.load(artifact, timeoutMs, executionBudgetMs);
+  }
+
+  call(payload: Uint8Array): Promise<VmCallOutcome> {
+    return this.#vm.call(payload);
+  }
+
+  compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
+    return this.#vm.compileGrader(code, timeoutMs);
+  }
+
+  runGrader(artifact: Uint8Array, test: number, host: GraderHost, timeoutMs: number) {
+    return this.#vm.runGrader(artifact, test, host, timeoutMs);
+  }
+
+  recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {
+    return this.#vm.recycle(reset, timeoutMs);
+  }
+
+  dispose(): void {
+    this.#vm.dispose();
   }
 }

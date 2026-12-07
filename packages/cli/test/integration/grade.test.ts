@@ -933,6 +933,7 @@ void describe(
         `,
       });
       const modes = [
+        ["process", "{false, false}"],
         ["vm", "{false, false}"],
         ["reset", "{true, false}"],
         ["none", "{true, true}"],
@@ -941,7 +942,7 @@ void describe(
         const result = await runJob(pool, {
           ...jobSpec(assignment, student, source),
           graders: [grader(expected)],
-          isolation: { student, grader: "reset" },
+          isolation: { student, grader: student === "process" ? "process" : "reset" },
         });
         assert.deepEqual(
           result.tests.map((t) => [t.status, t.feedback ?? t.detail, t.stdout]),

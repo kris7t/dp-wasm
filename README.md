@@ -74,7 +74,7 @@ student works.
 | `-j <n>`                                                    | Grade `n` submissions in parallel (default 1)                                                                        |
 | `--job-cpus <n>`                                            | CPUs per submission when confined (default 2); keep `-j` × `--job-cpus` below the CPUs available                     |
 | `-g <name>`                                                 | Run only these graders (repeatable or comma-separated); only their tests are scored                                  |
-| `--student-isolation <mode>`<br>`--grader-isolation <mode>` | Override the assignment's [isolation](docs/assignments.md#isolation): `vm`, `reset` or `none`                        |
+| `--student-isolation <mode>`<br>`--grader-isolation <mode>` | Override the assignment's [isolation](docs/assignments.md#isolation): `process`, `vm`, `reset` or `none`             |
 | `--glob`                                                    | Expand quoted glob patterns such as `'submissions/*/fib.ex'` in dp-grade itself, without a command-line length limit |
 | `--debug`                                                   | Show the sandbox processes' stderr                                                                                   |
 

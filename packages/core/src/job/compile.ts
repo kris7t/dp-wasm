@@ -35,7 +35,7 @@ export async function compile(
     exit = await stopVm(vm);
   }
 
-  const output = studentOutput(exit?.output, limits.outputBytes);
+  const output = studentOutput(exit.output, limits.outputBytes);
   const failed = (diagnostics: string[]): Compiled => ({
     ok: false,
     result: { ok: false, diagnostics, ...output },
@@ -47,8 +47,7 @@ export async function compile(
     throw new HostLostError({ student: outcome.failure.detail ?? HOST_EXITED });
   }
   if (!outcome.ok) return failed([`Compilation failed: ${describeFailure(outcome.failure)}.`]);
-  if (exit?.reason === "output_limit")
-    return failed(["Compilation failed: output limit exceeded."]);
+  if (exit.reason === "output_limit") return failed(["Compilation failed: output limit exceeded."]);
 
   const compiled = outcome.value;
   const diagnostics = compiled.diagnostics

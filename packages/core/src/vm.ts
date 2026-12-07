@@ -46,10 +46,13 @@ export type Outcome<T> = { ok: true; value: T } | { ok: false; failure: VmFailur
 export type VmCallOutcome = Outcome<Uint8Array> & { studentVmMs?: number | undefined };
 
 /**
- * A compiled submission, which VMs from the same provider can load. Opaque:
- * a runtime adapter's VMs produce and load bytes, and a remote provider keeps
- * those in the process that compiled them, handing out a reference instead.
- * Untrusted; only ever loaded into student VMs.
+ * A compiled submission. Untrusted; only ever loaded into student VMs.
+ *
+ * A runtime adapter's VMs produce and load its bytes (a `Uint8Array`), which
+ * any VM of the runtime can load. A remote provider keeps them where they
+ * were compiled and hands out a reference instead, which only its own VMs
+ * load; unless it exports them, as it must where that process doesn't
+ * outlive the VM that compiled them (see {@link ProcessScope}).
  */
 export interface Artifact {
   readonly byteLength: number;
@@ -117,7 +120,12 @@ export type { PlannedTest };
  */
 export interface Vm {
   readonly runtime: string;
-  /** Resolves when the VM stops for any reason, including {@link dispose}. */
+  /**
+   * Resolves when the VM stops for any reason, including {@link dispose},
+   * once it is torn down: nothing it ran can still run. A VM with a host
+   * process of its own is torn down with that process. Providers bound how
+   * long this takes after {@link dispose}.
+   */
   readonly exited: Promise<VmExit>;
 
   compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>>;
@@ -163,6 +171,14 @@ export interface RuntimeAdapter {
   boot(options: VmOptions): Promise<Vm>;
 }
 
+/**
+ * The VMs a host process runs: `job`, all the VMs of one role of a job, one
+ * after another; `vm`, a single VM, so that nothing that ran in one VM's
+ * process is left for the next one. A process for a single VM exports the
+ * artifacts it compiles (see {@link Artifact}).
+ */
+export type ProcessScope = "job" | "vm";
+
 /** Source of fresh VMs; may run them locally or in other processes. */
 export interface VmProvider {
   /**
@@ -175,9 +191,13 @@ export interface VmProvider {
   /**
    * A provider for the VMs of one job, run by processes that no other job
    * uses, so that what happens there can only affect that job. Close it after
-   * the job. Without it, jobs lease from this provider directly.
+   * the job. `scopes` says, per role, whether the job's VMs share a host
+   * process (`job`, the default) or each have one of their own (`vm`); a VM
+   * of the latter is leased only once the previous VM of its role and its
+   * process are gone, so lease them one at a time. Without this method, jobs
+   * lease from this provider directly, and can't have processes per VM.
    */
-  forJob?(): VmProvider;
+  forJob?(scopes?: Partial<Record<VmRole, ProcessScope>>): VmProvider;
   close(): Promise<void>;
 }
 

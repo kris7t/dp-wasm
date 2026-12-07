@@ -48,12 +48,15 @@ Options:
       --student-isolation <mode>
       --grader-isolation <mode>
                           How tests are kept apart in student and grader VMs:
-                          vm (a VM of its own for each test), reset (the VM
-                          of the previous test, after undoing what that test
-                          left behind; vm where the runtime can't), none
-                          (that VM as it is). A VM that failed is never
-                          reused. Default: the assignment's isolation, or
-                          vm for students and reset for graders
+                          process (a VM in a sandbox process of its own for
+                          each test, and for compiling; about 0.4 s more per
+                          test), vm (a VM of its own for each test), reset
+                          (the VM of the previous test, after undoing what
+                          that test left behind; vm where the runtime
+                          can't), none (that VM as it is). A VM that failed
+                          is never reused. Default: the assignment's
+                          isolation, or vm for students and reset for
+                          graders
       --glob              Treat submission arguments as glob patterns (quote
                           them), e.g. 'submissions/*/fib.ex', expanded by
                           dp-grade rather than the shell: no limit on the
@@ -140,7 +143,7 @@ async function main(): Promise<number> {
   const studentIsolation = parseIsolation(values["student-isolation"]);
   const graderIsolation = parseIsolation(values["grader-isolation"]);
   if (studentIsolation === null || graderIsolation === null) {
-    log("--student-isolation and --grader-isolation must be vm, reset or none");
+    log("--student-isolation and --grader-isolation must be process, vm, reset or none");
     return 2;
   }
 

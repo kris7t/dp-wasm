@@ -21,17 +21,20 @@ export const CompileParams = VmParams.extend({
   source: z.string(),
   fileName: z.string(),
   timeoutMs: z.int(),
+  /** Send the compiled submission's bytes rather than keep them. */
+  export: z.boolean().optional(),
 });
 /** A compiled submission, kept by the serving side. */
 export const ArtifactRef = z.strictObject({
   artifactId: z.int().nonnegative(),
   byteLength: z.int().nonnegative(),
 });
-export const LoadParams = VmParams.extend({
-  artifactId: z.int().nonnegative(),
-  timeoutMs: z.int(),
-  executionBudgetMs: z.int().positive(),
-});
+const LoadBudget = { timeoutMs: z.int(), executionBudgetMs: z.int().positive() };
+/** Loads a compiled submission the serving side keeps, or one sent along. */
+export const LoadParams = z.union([
+  VmParams.extend({ artifactId: z.int().nonnegative(), ...LoadBudget }),
+  VmParams.extend({ artifact: Bytes, ...LoadBudget }),
+]);
 export const CallParams = VmParams.extend({ payload: Bytes });
 export const SourceFileSchema = z.strictObject({ fileName: z.string(), source: z.string() });
 export const CompileGraderParams = VmParams.extend({
@@ -72,7 +75,11 @@ export const outcome = <T extends z.ZodType>(value: T) =>
 export const Diagnostics = z.array(z.string());
 export const CompileOutcomeSchema = outcome(
   z.union([
-    z.strictObject({ ok: z.literal(true), artifact: ArtifactRef, diagnostics: Diagnostics }),
+    z.strictObject({
+      ok: z.literal(true),
+      artifact: z.union([ArtifactRef, Bytes]),
+      diagnostics: Diagnostics,
+    }),
     z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
   ]),
 );

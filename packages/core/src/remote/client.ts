@@ -42,16 +42,25 @@ export interface RemoteVmProviderOptions {
    * {@link RpcPeer}). Default true.
    */
   graderRequests?: boolean;
+  /**
+   * Whether compiled submissions come back as bytes, which any VM of the
+   * runtime can load, rather than as references to bytes the other end
+   * keeps, which only its VMs load. Needed where the other end doesn't
+   * outlive the VM that compiled them (see `ProcessScope`). Default false.
+   */
+  exportArtifacts?: boolean;
 }
 
 /** A {@link VmProvider} whose VMs live on the other end of `peer`. */
 export class RemoteVmProvider implements VmProvider {
   readonly #peer: RpcPeer;
   readonly #vms = new Map<number, RemoteVm>();
+  readonly #exportArtifacts: boolean;
   #lost: string | undefined;
 
   constructor(peer: RpcPeer, options: RemoteVmProviderOptions = {}) {
     this.#peer = peer;
+    this.#exportArtifacts = options.exportArtifacts ?? false;
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
       if (event.success) this.#vms.get(event.data.vmId)?.markExited(event.data.exit);
@@ -94,7 +103,8 @@ export class RemoteVmProvider implements VmProvider {
       if (!(error instanceof RpcClosedError)) throw error;
       throw new HostLostError({ [options.role]: this.lostReason });
     }
-    const vm = new RemoteVm(this.#peer, vmId, runtime, () => this.#vms.delete(vmId), this);
+    const forget = () => this.#vms.delete(vmId);
+    const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
     this.#vms.set(vmId, vm);
     return vm;
   }
@@ -113,6 +123,7 @@ class RemoteVm implements Vm {
   readonly #vmId: number;
   readonly #forget: () => void;
   readonly #provider: RemoteVmProvider;
+  readonly #exportArtifacts: boolean;
   #resolveExited!: (exit: VmExit) => void;
   #exit: VmExit | undefined;
   #disposing = false;
@@ -123,12 +134,14 @@ class RemoteVm implements Vm {
     runtime: string,
     forget: () => void,
     provider: RemoteVmProvider,
+    exportArtifacts: boolean,
   ) {
     this.#peer = peer;
     this.#vmId = vmId;
     this.runtime = runtime;
     this.#forget = forget;
     this.#provider = provider;
+    this.#exportArtifacts = exportArtifacts;
     this.exited = new Promise((resolve) => {
       this.#resolveExited = resolve;
     });
@@ -155,13 +168,17 @@ class RemoteVm implements Vm {
       source,
       fileName,
       timeoutMs,
+      ...(this.#exportArtifacts ? { export: true } : {}),
     });
     if (!outcome.ok || !outcome.value.ok) return outcome;
-    const { artifact, diagnostics } = outcome.value;
-    return {
-      ok: true,
-      value: { ok: true, artifact: new RemoteArtifact(this.#provider, artifact), diagnostics },
-    };
+    const { artifact: compiled, diagnostics } = outcome.value;
+    // In the form asked for, like any other reply.
+    if (compiled instanceof Uint8Array !== this.#exportArtifacts) {
+      return { ok: false, failure: { kind: "protocol_error", detail: "invalid compile reply" } };
+    }
+    const artifact =
+      compiled instanceof Uint8Array ? compiled : new RemoteArtifact(this.#provider, compiled);
+    return { ok: true, value: { ok: true, artifact, diagnostics } };
   }
 
   load(
@@ -169,6 +186,10 @@ class RemoteVm implements Vm {
     timeoutMs: number,
     executionBudgetMs: number,
   ): Promise<Outcome<undefined>> {
+    // Exported bytes are sent along; a reference only works where it is kept.
+    if (artifact instanceof Uint8Array) {
+      return this.#request(LoadOutcome, "load", { artifact, timeoutMs, executionBudgetMs });
+    }
     if (!(artifact instanceof RemoteArtifact) || artifact.provider !== this.#provider) {
       return Promise.resolve({
         ok: false,

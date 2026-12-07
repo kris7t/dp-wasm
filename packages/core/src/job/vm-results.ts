@@ -1,21 +1,16 @@
 /**
  * Turning what VMs report into result fields.
  */
-import { Deadline, within, EXPIRED } from "../deadline.ts";
 import { fitOutput } from "../output.ts";
 import type { Vm, VmExit, VmFailure, VmOutputChunk } from "../vm.ts";
 
-const EXIT_WAIT_MS = 1_000;
-
-export async function stopVm(vm: Vm): Promise<VmExit | undefined> {
+/**
+ * Stops `vm` and resolves once it is torn down (see {@link Vm.exited}), which
+ * its provider bounds.
+ */
+export function stopVm(vm: Vm): Promise<VmExit> {
   vm.dispose();
-  const deadline = new Deadline(EXIT_WAIT_MS);
-  try {
-    const exit = await within(vm.exited, deadline);
-    return exit === EXPIRED ? undefined : exit;
-  } finally {
-    deadline.cancel();
-  }
+  return vm.exited;
 }
 
 export function studentOutput(chunks: VmOutputChunk[] = [], limit: number) {
