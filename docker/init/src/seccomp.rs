@@ -1,5 +1,6 @@
 //! Worker-only filter for socket creation, cross-process inspection, new
-//! processes and namespaces, and kernel interfaces a worker never needs.
+//! processes and namespaces, IPC objects, and kernel interfaces a worker never
+//! needs.
 //!
 //! Container runtimes' default profiles block several of these too, but the
 //! filter must hold on its own: natively, or under a runtime without one.
@@ -36,6 +37,71 @@ const DENIED_SYSCALLS: &[u32] = &[
     sys::__NR_bpf,
     sys::__NR_perf_event_open,
     sys::__NR_userfaultfd,
+];
+/// System V IPC objects and POSIX message queues belong to the IPC namespace,
+/// which workers share, and outlive the process that created them. A worker
+/// could leave state in one for a later worker to find, so neither may use
+/// them. Landlock keeps POSIX shared memory and semaphores, which are files in
+/// /dev/shm, out of reach. Which calls exist varies by architecture: some have
+/// only the ipc multiplexer for some operations, and 32-bit ones add time64
+/// variants (riscv32 has only those).
+const IPC_SYSCALLS: &[u32] = &[
+    sys::__NR_shmget,
+    sys::__NR_shmat,
+    sys::__NR_shmdt,
+    sys::__NR_shmctl,
+    sys::__NR_semget,
+    sys::__NR_semctl,
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "s390x",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )))]
+    sys::__NR_semop,
+    #[cfg(not(any(target_arch = "x86", target_arch = "powerpc", target_arch = "riscv32")))]
+    sys::__NR_semtimedop,
+    sys::__NR_msgget,
+    sys::__NR_msgsnd,
+    sys::__NR_msgrcv,
+    sys::__NR_msgctl,
+    sys::__NR_mq_open,
+    sys::__NR_mq_unlink,
+    sys::__NR_mq_notify,
+    sys::__NR_mq_getsetattr,
+    #[cfg(not(target_arch = "riscv32"))]
+    sys::__NR_mq_timedsend,
+    #[cfg(not(target_arch = "riscv32"))]
+    sys::__NR_mq_timedreceive,
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "riscv32"
+    ))]
+    sys::__NR_semtimedop_time64,
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "riscv32"
+    ))]
+    sys::__NR_mq_timedsend_time64,
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "riscv32"
+    ))]
+    sys::__NR_mq_timedreceive_time64,
+    // Every operation of the multiplexer is an IPC one, so it is denied whole.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "s390x",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))]
+    sys::__NR_ipc,
 ];
 /// No child processes (see clone below). Generic-syscall architectures have
 /// only clone.
@@ -77,7 +143,11 @@ pub fn restrict_worker() -> io::Result<()> {
     // io_uring can create sockets without the socket syscall. This filter
     // applies before Node starts, with no inherited ring descriptors.
     instructions.extend([equal(sys::__NR_io_uring_setup, 0, 1), ret(DENY)]);
-    for &syscall in DENIED_SYSCALLS.iter().chain(PROCESS_SYSCALLS) {
+    for &syscall in DENIED_SYSCALLS
+        .iter()
+        .chain(IPC_SYSCALLS)
+        .chain(PROCESS_SYSCALLS)
+    {
         instructions.extend([equal(syscall, 0, 1), ret(DENY)]);
     }
 
@@ -204,7 +274,8 @@ mod tests {
         // SAFETY: getpid has no preconditions.
         let pid = unsafe { libc::getpid() };
         // SAFETY: arguments select no valid target for tracing, fd access,
-        // keys or namespaces, and request a zero-length memory transfer.
+        // keys, namespaces or IPC objects, and request a zero-length memory
+        // transfer.
         let result =
             unsafe { libc::syscall(syscall as libc::c_long, flags, 0_usize, 0_usize, 0_usize) };
         // A process started by mistake exits at once.
@@ -222,7 +293,7 @@ mod tests {
         std::thread::spawn(|| {
             rustix::thread::set_no_new_privs(true).unwrap();
             restrict_worker().unwrap();
-            for &syscall in DENIED_SYSCALLS {
+            for &syscall in DENIED_SYSCALLS.iter().chain(IPC_SYSCALLS) {
                 assert_eq!(
                     errno(syscall, usize::MAX),
                     Some(libc::EPERM),

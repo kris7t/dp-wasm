@@ -95,9 +95,9 @@ the other modes, all of a job's student VMs share one sandbox process, which
 the submission may take over. With `vm`, `reset` or `none`, don't let a test
 show the submission an answer a later test asks for. `process` costs about
 0.4 s more per test than `vm` with 2 CPUs per job, for starting the process.
-It keeps tests apart only where nothing a submission starts can outlive its
-process: in the container image, or with cgroup confinement (see the
-[README](../README.md)).
+It keeps tests apart only where nothing a submission starts or creates can
+outlive its process: in the container image, or natively with the sandbox
+helper and Landlock (see the [README](../README.md#sandboxing-outside-docker)).
 
 ## Elixir graders
 
