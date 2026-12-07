@@ -24,7 +24,8 @@ docker run --rm --security-opt writable-cgroups=true \
 
 The arguments after the image name go to [`dp-grade`](#dp-grade). It runs in
 `/work`, so mount the assignment and submissions under it, read-only. The
-results go to stdout.
+results go to stdout, or with `-o` to a file under `/work`, the only place the
+grader may write.
 
 The image confines each submission with cgroups, Landlock, and an unprivileged
 user per sandbox process, and refuses to grade without them:

@@ -49,4 +49,11 @@ COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init
 ENV DP_WASM_CONFINE=cgroup DP_WASM_SANDBOX_USER=required DP_WASM_LANDLOCK=required \
     DP_WASM_SANDBOX_HELPER=/usr/local/bin/dp-wasm-init NODE_ENV=production
 WORKDIR /work
-ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "container-init", "/nodejs/bin/node", "/app/packages/cli/dist/main.js"]
+# The coordinator runs under the permission model too: no network, workers or
+# addons, no inspector even on SIGUSR1, and writes only to /work and its
+# cgroups. It starts the sandbox processes, so it needs --allow-child-process.
+ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "container-init", "/nodejs/bin/node", \
+    "--permission", "--allow-fs-read=*", "--allow-fs-write=/work/*", \
+    "--allow-fs-write=/sys/fs/cgroup/*", "--allow-child-process", "--disable-warning=PERM0002", \
+    "--disable-sigusr1", "--disallow-code-generation-from-strings", \
+    "/app/packages/cli/dist/main.js"]

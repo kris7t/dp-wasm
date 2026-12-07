@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --disable-sigusr1 --disallow-code-generation-from-strings
 /**
  * dp-grade: grades a batch of submissions for one assignment.
  *

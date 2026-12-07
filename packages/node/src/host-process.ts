@@ -38,8 +38,16 @@ process.on("SIGINT", () => undefined);
 // Only this thread may start threads: it needs --allow-worker, which a VM's
 // threads would inherit, and with it they could start threads with any
 // permissions, or none. Threads it starts get the permission model again,
-// with the files this process may read and nothing else.
-installWebWorkerGlobals({ execArgv: ["--permission"] });
+// with the files this process may read and nothing else. A worker's options
+// replace the process's permissions, so the reads are given again; and such a
+// worker may also read its working directory, which the coordinator makes
+// this process's code's (see `HostProcess`).
+installWebWorkerGlobals({
+  execArgv: [
+    "--permission",
+    ...process.execArgv.filter((arg) => arg.startsWith("--allow-fs-read=")),
+  ],
+});
 
 /**
  * Resolves once a terminated VM's worker has stopped, with its threads and

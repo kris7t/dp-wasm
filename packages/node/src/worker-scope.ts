@@ -182,6 +182,46 @@ export function installWebGlobals(
   removeNetworkApis();
 }
 
+/**
+ * Node's APIs that reach beyond a thread, which the permission model allows,
+ * by built-in module (`process` is the `process` object). A VM's threads get
+ * none of them, nor does anything they could start get them back: they may
+ * start no workers or processes.
+ */
+const HOST_APIS: Readonly<Record<string, readonly string[]>> = {
+  // `kill` signals any process of the same user: SIGUSR1 starts the
+  // inspector of a Node process without the permission model. The report
+  // shows the process's environment, command line and network interfaces.
+  process: ["kill", "_kill", "report"],
+  // V8's flags apply to the whole process: `--allow-natives-syntax` would
+  // give every thread V8's internal functions, which aren't memory-safe,
+  // through a `data:` import, which compiles code despite
+  // `--disallow-code-generation-from-strings`.
+  v8: ["setFlagsFromString"],
+  // `setPriority` renices any process of the same user; the rest tell about
+  // the host, and a submission's output reaches the student.
+  os: ["setPriority", "networkInterfaces", "userInfo", "hostname"],
+  // Messages to any thread of the process, the main thread included.
+  worker_threads: ["postMessageToThread", "BroadcastChannel"],
+};
+
+/** Removes {@link HOST_APIS}, or throws if one stays. */
+function removeHostApis(): void {
+  for (const [name, apis] of Object.entries(HOST_APIS)) {
+    const module = process.getBuiltinModule(`node:${name}`) as Record<string, unknown>;
+    for (const api of apis) {
+      if (!Reflect.deleteProperty(module, api) || api in module) {
+        throw new Error(`can't remove node:${name}'s ${api}`);
+      }
+    }
+  }
+  if (!Reflect.deleteProperty(globalThis, "BroadcastChannel")) {
+    throw new Error("can't remove BroadcastChannel");
+  }
+  // ES module imports of built-in modules see the removals only after this.
+  process.getBuiltinModule("node:module").syncBuiltinESMExports();
+}
+
 /** This thread's channel to the main thread. */
 interface MainThread {
   port: MessagePort;
@@ -269,6 +309,7 @@ function requestWasm(main: MainThread, href: string): Promise<WebAssembly.Module
 }
 
 async function runAsWorker(data: ThreadData, creator: MessagePort): Promise<void> {
+  removeHostApis();
   const scope = globalThis as Record<string, unknown>;
   const events = new EventTarget();
   const main = connectMain(data.main);

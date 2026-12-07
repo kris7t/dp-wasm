@@ -1,6 +1,6 @@
-//! Worker-only filter for socket creation, cross-process inspection, new
-//! processes and namespaces, IPC objects, and kernel interfaces a worker never
-//! needs.
+//! Worker-only filter for socket creation, cross-process inspection and
+//! signals, new processes and namespaces, IPC objects, and kernel interfaces a
+//! worker never needs.
 //!
 //! Container runtimes' default profiles block several of these too, but the
 //! filter must hold on its own: natively, or under a runtime without one.
@@ -21,11 +21,16 @@ const ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 const UNSUPPORTED_FAMILY: u32 = libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32;
 const NO_SUCH_SYSCALL: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
 const DENIED_SYSCALLS: &[u32] = &[
-    // Cross-process inspection.
+    // Cross-process inspection and interference.
     sys::__NR_ptrace,
     sys::__NR_process_vm_readv,
     sys::__NR_process_vm_writev,
+    sys::__NR_process_madvise,
     sys::__NR_pidfd_getfd,
+    // Signals to a thread by id alone, or through a descriptor, which could
+    // name another process. libc signals its own threads with tgkill.
+    sys::__NR_tkill,
+    sys::__NR_pidfd_send_signal,
     // Namespaces, user namespaces above all, expose much of the kernel that
     // is otherwise privileged. Creating one with clone is denied below.
     sys::__NR_unshare,
@@ -103,6 +108,16 @@ const IPC_SYSCALLS: &[u32] = &[
     ))]
     sys::__NR_ipc,
 ];
+/// Signals whose first argument is the process (thread group) they go to:
+/// only this one. A worker could otherwise signal any process of its user,
+/// e.g. start the inspector of a Node process with SIGUSR1, wherever its user
+/// or Landlock's signal scope (ABI 6) doesn't keep it from them.
+const SIGNAL_SYSCALLS: &[u32] = &[
+    sys::__NR_kill,
+    sys::__NR_tgkill,
+    sys::__NR_rt_sigqueueinfo,
+    sys::__NR_rt_tgsigqueueinfo,
+];
 /// No child processes (see clone below). Generic-syscall architectures have
 /// only clone.
 #[cfg(not(any(
@@ -120,7 +135,10 @@ const PROCESS_SYSCALLS: &[u32] = &[sys::__NR_fork, sys::__NR_vfork];
 ))]
 const PROCESS_SYSCALLS: &[u32] = &[];
 
+/// Applies the filter to this thread and the threads and programs it starts
+/// later. Signals may only go to this process, the one it `exec`s included.
 pub fn restrict_worker() -> io::Result<()> {
+    let pid = std::process::id();
     let mut instructions = vec![
         load(ARCH),
         equal(native_arch()?, 1, 0),
@@ -149,6 +167,18 @@ pub fn restrict_worker() -> io::Result<()> {
         .chain(PROCESS_SYSCALLS)
     {
         instructions.extend([equal(syscall, 0, 1), ret(DENY)]);
+    }
+
+    // Process ids are C ints: no other process has this one's low word, and
+    // 0 and negative ids (process groups, every process) don't match it.
+    for &syscall in SIGNAL_SYSCALLS {
+        instructions.extend([
+            equal(syscall, 0, 4),
+            load(ARG0),
+            equal(pid, 1, 0),
+            ret(DENY),
+            ret(ALLOW),
+        ]);
     }
 
     // clone3 passes its flags by pointer, which seccomp can't read. Without
@@ -312,6 +342,39 @@ mod tests {
                 Some(libc::EPERM)
             );
             assert_eq!(errno(sys::__NR_clone3, 0), Some(libc::ENOSYS));
+            // Signals only to this process (signal 0 checks for permission).
+            // SAFETY: getpid, getppid and gettid have no preconditions.
+            let (pid, parent, tid) = unsafe { (libc::getpid(), libc::getppid(), libc::gettid()) };
+            let signal = |syscall: u32, args: [i64; 3]| {
+                // SAFETY: signal 0 is delivered to no one, and a null
+                // siginfo is only read for a signal that is sent.
+                let result = unsafe {
+                    libc::syscall(syscall as libc::c_long, args[0], args[1], args[2], 0_usize)
+                };
+                (result == -1).then(|| io::Error::last_os_error().raw_os_error().unwrap())
+            };
+            let (pid, parent, tid) = (i64::from(pid), i64::from(parent), i64::from(tid));
+            assert_eq!(signal(sys::__NR_kill, [pid, 0, 0]), None);
+            assert_eq!(signal(sys::__NR_tgkill, [pid, tid, 0]), None);
+            for target in [parent, 0, -1, -parent] {
+                assert_eq!(
+                    signal(sys::__NR_kill, [target, 0, 0]),
+                    Some(libc::EPERM),
+                    "kill {target}"
+                );
+            }
+            assert_eq!(
+                signal(sys::__NR_tgkill, [parent, parent, 0]),
+                Some(libc::EPERM)
+            );
+            assert_eq!(
+                signal(sys::__NR_rt_sigqueueinfo, [parent, 0, 0]),
+                Some(libc::EPERM)
+            );
+            assert_eq!(
+                signal(sys::__NR_rt_tgsigqueueinfo, [parent, parent, 0]),
+                Some(libc::EPERM)
+            );
             // Threads still start: libc falls back from clone3 to clone.
             std::thread::spawn(|| ()).join().unwrap();
         })

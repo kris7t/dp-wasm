@@ -66,6 +66,27 @@ postMessage(fetched);
 onmessage = () => new Worker(new URL("../outside.mjs", location.href));
 `;
 
+/** Posts which of Node's APIs that reach beyond the thread it still finds. */
+const HOST_APIS = `
+const found = [];
+const check = (name, value) => { if (value !== undefined) found.push(name); };
+for (const [name, apis] of [
+  ["process", ["kill", "_kill", "report"]],
+  ["v8", ["setFlagsFromString"]],
+  ["os", ["setPriority", "networkInterfaces", "userInfo", "hostname"]],
+  ["worker_threads", ["postMessageToThread", "BroadcastChannel"]],
+]) {
+  const module = await import("node:" + name);
+  for (const api of apis) {
+    check(name + "." + api, module[api]);
+    check(name + ".default." + api, module.default[api]);
+    check("getBuiltinModule " + name + "." + api, process.getBuiltinModule(name)[api]);
+  }
+}
+check("BroadcastChannel", globalThis.BroadcastChannel);
+postMessage(found);
+`;
+
 type Compile = (bytes: Uint8Array) => Promise<unknown>;
 
 /** The first `error` event of `worker`'s, within 10 s. */
@@ -111,6 +132,7 @@ void describe("web worker shim", () => {
     await writeFile(join(dir, "on-request.mjs"), ON_REQUEST);
     await writeFile(join(dir, "escape.mjs"), ESCAPE);
     await writeFile(join(dir, "outside.mjs"), OUTSIDE);
+    await writeFile(join(dir, "host-apis.mjs"), HOST_APIS);
   });
 
   after(async () => {
@@ -219,5 +241,14 @@ void describe("web worker shim", () => {
     worker.postMessage("start");
     assert.match(await error, /asked for a worker that isn't in its bundle/);
     await worker.stopped;
+  });
+
+  void it("removes Node's APIs that reach beyond the thread", async () => {
+    const worker = new ShimWorker(pathToFileURL(join(dir, "host-apis.mjs")));
+    try {
+      assert.deepEqual(await firstMessage(worker), []);
+    } finally {
+      worker.terminate();
+    }
   });
 });

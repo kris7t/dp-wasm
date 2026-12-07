@@ -243,7 +243,7 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.equal(confined.code, 0, confined.stderr);
   });
 
-  void it("confines worker sockets, descriptors, and IPC across Landlock domains", async () => {
+  void it("confines worker sockets, descriptors, signals, and IPC across Landlock domains", async () => {
     const helper = "/usr/local/bin/dp-wasm-init";
     const worker = String.raw`
       const assert = require('node:assert/strict');
@@ -273,12 +273,15 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
           socket.once('error', reject);
           socket.once('connect', () => { socket.destroy(); resolve(); });
         });
+        // Signals only to itself, also without Landlock's signal scope.
+        assert.equal(process.kill(process.pid, 0), true);
+        for (const target of [Number(parent), 0, -1]) {
+          assert.throws(() => process.kill(target, 0), { code: 'EPERM' });
+        }
         if (mode === 'scoped') {
-          assert.throws(() => process.kill(Number(parent), 0), { code: 'EPERM' });
           await assert.rejects(connect, { code: 'EPERM' });
         } else {
           assert.match(readFileSync('/proc/self/status', 'utf8'), /^NoNewPrivs:\s+1$/m);
-          assert.equal(process.kill(Number(parent), 0), true);
           await connect();
         }
       }

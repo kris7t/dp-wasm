@@ -231,6 +231,9 @@ export class HostProcess {
       "--allow-worker",
       ...launch.readPaths.map((path) => `--allow-fs-read=${join(path, "*")}`),
       "--disallow-code-generation-from-strings",
+      // A signal must not start the inspector (Node refuses it under the
+      // permission model, but that is incidental).
+      "--disable-sigusr1",
       "--no-warnings",
       ...conditionFlags(),
       fileURLForSibling("host-process"),
@@ -245,6 +248,9 @@ export class HostProcess {
         {
           // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
           stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
+          // Not the coordinator's, which may hold assignments and submissions:
+          // VM threads may read their working directory (see host-process.ts).
+          cwd: import.meta.dirname,
           env: {},
           ...(user ?? {}),
         },
