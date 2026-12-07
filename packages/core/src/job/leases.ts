@@ -51,7 +51,7 @@ export class Leases {
    * `VmProvider.lease`), nothing of it remains then.
    */
   async lease(options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    this.#stopped.signal.throwIfAborted();
+    this.throwIfStopped();
     const expired = new AbortController();
     const deadline =
       this.#jobDeadline &&
@@ -67,6 +67,14 @@ export class Leases {
     } finally {
       deadline?.cancel();
     }
+  }
+
+  /**
+   * Throws if no VM of the job may be used any more, kept ones included:
+   * once a teardown failed (its `TeardownError`), or when closing.
+   */
+  throwIfStopped(): void {
+    this.#stopped.signal.throwIfAborted();
   }
 
   /**

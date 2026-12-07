@@ -10,7 +10,7 @@ import {
 } from "@dp-wasm/protocol";
 
 import type { RpcPeer } from "../rpc.ts";
-import type { Artifact, Vm, VmProvider } from "../vm.ts";
+import { type Artifact, TeardownError, type Vm, type VmProvider } from "../vm.ts";
 import {
   CallParams,
   CompileGraderParams,
@@ -22,9 +22,16 @@ import {
   VmParams,
 } from "./wire.ts";
 
-/** Exposes `provider` to the other end of `peer`. */
+/**
+ * Exposes `provider` to the other end of `peer`. If a VM's teardown fails
+ * here, this end can't tell what may still run in it: it closes `peer`, so
+ * that the other end, which tears this one down, counts it as lost.
+ */
 export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   const vms = new Map<number, Vm>();
+  const unconfirmed = (error: unknown) => {
+    if (error instanceof TeardownError) peer.close();
+  };
   // Compiled submissions stay here, for later VMs of this provider to load;
   // the other end only gets a reference, unless it asks for their bytes.
   // They live as long as this process, which (in a process pool) serves only
@@ -39,13 +46,19 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
 
   peer.handle("lease", async (params) => {
     const { runtime, options } = LeaseParams.parse(params);
-    const leased = await provider.lease(runtime, options);
+    let leased: Vm;
+    try {
+      leased = await provider.lease(runtime, options);
+    } catch (error) {
+      unconfirmed(error);
+      throw error;
+    }
     const vmId = nextId++;
     vms.set(vmId, leased);
     void leased.exited.then((exit) => {
       vms.delete(vmId);
       peer.emit("exited", { vmId, exit });
-    });
+    }, unconfirmed);
     return { vmId };
   });
   peer.handle("compile", async (params) => {
@@ -92,7 +105,8 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   peer.handle("dispose", async (params) => {
     const leased = vms.get(VmParams.parse(params).vmId);
     leased?.dispose();
-    await leased?.exited;
+    // A teardown that failed closes the channel (see `lease`).
+    await leased?.exited.catch(() => undefined);
     return null;
   });
   peer.handle("ping", () => "pong");

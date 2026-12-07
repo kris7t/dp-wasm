@@ -37,6 +37,7 @@ import {
   type VmOptions,
   type VmProvider,
   type VmRole,
+  vmOptions,
 } from "@dp-wasm/core";
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
@@ -746,6 +747,54 @@ void describe("runJob", () => {
     assert.equal(result.score, 0);
     // Nothing booted after it.
     assert.equal(runtime.vms.filter((vm) => vm.options.role === "student").length, 1);
+  });
+
+  void it("runs no more tests in a kept grader VM once a VM of the job can't be torn down", async () => {
+    let begun = false;
+    const { provider, runtime } = setup({
+      g: [
+        test("a", 1, async (host) => {
+          await end(host, await begin(host, "a"), 1);
+        }),
+        test("b", 1, async (host) => {
+          begun = true;
+          await end(host, await begin(host, "b"), 1);
+        }),
+      ],
+    });
+    // The first test's student VM; its grader VM is kept for the second.
+    runtime.failTeardown = (role, index) => role === "student" && index === 1;
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "vm", grader: "reset" }));
+    assert.equal(result.status, "infrastructure_error");
+    assert.equal(begun, false);
+  });
+
+  void it("reports a failed teardown of a VM whose lease was abandoned", async () => {
+    // Its boot fails after the lease is abandoned, and so does its teardown.
+    const provider = new LocalVmProvider({
+      adapters: [
+        {
+          id: "fake",
+          boot: async () => {
+            await delay(50);
+            throw new TeardownError("what the VM ran may remain");
+          },
+        },
+      ],
+    });
+    const options = vmOptions("student", DEFAULT_LIMITS);
+    await assert.rejects(provider.lease("fake", options, AbortSignal.timeout(10)), TeardownError);
+  });
+
+  void it("has a host whose VM can't be torn down close its channel", async () => {
+    const { provider, runtime } = setup({ g: [] });
+    runtime.failTeardown = () => true;
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const vm = await remote.lease("fake", vmOptions("student", DEFAULT_LIMITS));
+    vm.dispose();
+    assert.equal((await vm.exited).reason, "host_lost");
   });
 
   void it("fails a job whose last kept grader VM can't be torn down", async () => {

@@ -15,6 +15,7 @@ import {
   type Recycled,
   type RuntimeAdapter,
   type RuntimeInfo,
+  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -53,8 +54,9 @@ export interface PopcornRuntimeOptions {
   /**
    * Resolves once a terminated worker has stopped, with the workers it
    * started (Emscripten's pthreads) and the memory they held: a VM reports
-   * its exit only then (see `Vm.exited`). Browsers can't tell when that is;
-   * without it, a VM reports its exit as soon as its worker is terminated.
+   * its exit only then (see `Vm.exited`), or, if this rejects, that its
+   * teardown failed. Browsers can't tell when that is; without it, a VM
+   * reports its exit as soon as its worker is terminated.
    */
   workerStopped?: (worker: Worker) => Promise<void>;
   /**
@@ -92,7 +94,8 @@ export class PopcornRuntime implements RuntimeAdapter {
     try {
       await vm.booted;
     } catch (error) {
-      // Nothing of a lease that failed may remain (see `VmProvider.lease`).
+      // Nothing of a lease that failed may remain (see `VmProvider.lease`):
+      // a teardown that failed matters more.
       await vm.exited;
       throw error;
     }
@@ -202,14 +205,16 @@ class PopcornVm implements Vm {
   /** Resolves once the VM's worker has stopped, after it was terminated. */
   readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
+  #rejectExited!: (error: TeardownError) => void;
 
   constructor(Popcorn: PopcornClass, options: VmOptions, workers: WorkerHooks) {
     this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
     this.#artifactBytes = options.artifactBytes;
-    this.exited = new Promise((resolve) => {
+    this.exited = new Promise((resolve, reject) => {
       this.#resolveExited = resolve;
+      this.#rejectExited = reject;
     });
     const memory = maxMemory(options.memoryBytes);
     this.#popcorn = new Popcorn({
@@ -230,20 +235,20 @@ class PopcornVm implements Vm {
       },
       beam: { maxMemory: { desktop: memory, mobile: memory }, emulatorArgs: EMULATOR_ARGS },
     });
-    const worker = this.#popcorn.vmWorker;
+    const popcorn = this.#popcorn;
+    const worker = popcorn.vmWorker;
     this.#stopped = () => workers.stopped(worker);
-    this.#filterVmEvents(worker);
-    // `Popcorn.init()` would refuse to start without eval, which only the
-    // (disabled) JS interop needs; `boot()` skips that check.
-    this.booted = this.#popcorn.boot().then(
-      () => {
-        workers.booted(worker);
-      },
-      (error: unknown) => {
-        this.#stop({ reason: "crashed", detail: `boot failed: ${String(error)}` });
-        throw error;
-      },
-    );
+    // From here on the worker runs: whatever fails stops it.
+    this.booted = (async () => {
+      this.#filterVmEvents(worker);
+      // `Popcorn.init()` would refuse to start without eval, which only the
+      // (disabled) JS interop needs; `boot()` skips that check.
+      await popcorn.boot();
+      workers.booted(worker);
+    })().catch((error: unknown) => {
+      this.#stop({ reason: "crashed", detail: `boot failed: ${String(error)}` });
+      throw error;
+    });
   }
 
   async compile(
@@ -483,10 +488,20 @@ class PopcornVm implements Vm {
       }
     }
     const report = this.#output.length === 0 ? stopped : { ...stopped, output: this.#output };
-    const resolve = () => {
-      this.#resolveExited(report);
-    };
-    void this.#stopped().then(resolve, resolve);
+    void this.#stopped().then(
+      () => {
+        this.#resolveExited(report);
+      },
+      (error: unknown) => {
+        this.#rejectExited(
+          error instanceof TeardownError
+            ? error
+            : new TeardownError(`the VM's worker may still run: ${String(error)}`, {
+                cause: error,
+              }),
+        );
+      },
+    );
   }
 }
 

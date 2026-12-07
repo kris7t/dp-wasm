@@ -58,6 +58,8 @@ export class VmPool {
    */
   async take(signal?: AbortSignal): Promise<{ vm: Vm; reused: boolean }> {
     if (this.#closed) throw new Error("the job's VMs are closed");
+    // A kept VM too: the job may stop (see `Leases`).
+    this.#options.leases.throwIfStopped();
     const kept = this.#idle;
     this.#idle = undefined;
     if (kept !== undefined) return { vm: kept, reused: true };

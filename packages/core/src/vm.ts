@@ -271,7 +271,11 @@ export async function leaseUnlessAborted(
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-  const late = await leasing.catch(() => undefined);
+  // A lease that failed left nothing, unless its teardown failed.
+  const late = await leasing.catch((error: unknown) => {
+    if (error instanceof TeardownError) throw error;
+    return undefined;
+  });
   if (late !== undefined) {
     late.dispose();
     await late.exited;
