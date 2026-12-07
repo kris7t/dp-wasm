@@ -98,6 +98,8 @@ export class PopcornRuntime implements RuntimeAdapter {
     try {
       adopted = owner.adopt(vm);
     } catch (error) {
+      // Its boot fails as it stops: of no one's concern any more.
+      vm.booted.catch(() => undefined);
       vm.dispose();
       throw error;
     }

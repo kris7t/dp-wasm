@@ -331,7 +331,25 @@ void describe("the coordinator's end of a host process", () => {
     vm.dispose();
     const exit = await vm.exited;
     assert.equal(exit.reason, "unconfirmed");
-    assert.ok((exit.detail ?? "").length <= 10_000);
+    // Its own diagnostic, cut to fit: not one standing in for a lost report.
+    assert.match(exit.detail ?? "", /^x+\n… \(truncated\)$/);
+    server.close();
+  });
+
+  void it("keeps how a VM ended, whose diagnostic is too long to send", async () => {
+    const detail = "x".repeat(20_000);
+    const provider = new ControlledProvider(
+      () => new ControlledVm(() => ({ reason: "crashed", detail })),
+    );
+    const { server, client } = served(provider);
+    const leasing = client.lease("fake", options, owner().own);
+    await asked(provider);
+    provider.leases[0]?.ready.resolve(undefined);
+    const vm = await leasing;
+    vm.dispose();
+    const exit = await vm.exited;
+    assert.equal(exit.reason, "crashed");
+    assert.match(exit.detail ?? "", /^x+\n… \(truncated\)$/);
     server.close();
   });
 

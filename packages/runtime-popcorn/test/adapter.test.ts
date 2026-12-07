@@ -109,6 +109,25 @@ void describe("PopcornRuntime", () => {
     assert.equal(stops, 1);
   });
 
+  void it("disposes of a VM its owner refused, leaving nothing unhandled", async (t) => {
+    // A boot that fails when the VM is stopped, as Popcorn's does.
+    const refused = new PopcornRuntime({
+      bundleUrl: await fakeBundle(
+        t,
+        `return new Promise((_, reject) => setTimeout(() => reject(new Error("VM exited")), 10));`,
+      ),
+    });
+    const own = {
+      signal: new AbortController().signal,
+      adopt: () => {
+        throw new Error("refused");
+      },
+    };
+    await assert.rejects(refused.boot(options, own), { message: "refused" });
+    // An unhandled rejection meanwhile fails the test.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
   void it("ends a VM whose worker may not have stopped unconfirmed", async (t) => {
     for (const workerStopped of [
       () => Promise.reject(new Error("still running")),

@@ -112,7 +112,16 @@ export class ExecutionBudget {
   }
 }
 
-/** Truncates untrusted text for inclusion in results. */
+const TRUNCATED = "\n… (truncated)";
+
+/**
+ * Truncates untrusted text for inclusion in results: to at most
+ * `maxLength` characters (UTF-16 code units, as `length` counts and
+ * schemas check), a mark that it was truncated included, so that it fits
+ * wherever that limit is enforced.
+ */
 export function truncate(text: string, maxLength: number): string {
-  return text.length <= maxLength ? text : `${text.slice(0, maxLength)}\n… (truncated)`;
+  if (text.length <= maxLength) return text;
+  if (maxLength < TRUNCATED.length) return text.slice(0, maxLength);
+  return `${text.slice(0, maxLength - TRUNCATED.length)}${TRUNCATED}`;
 }
