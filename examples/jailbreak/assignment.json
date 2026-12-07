@@ -1,0 +1,18 @@
+{
+  "runtime": "popcorn",
+  "submission": {
+    "fileName": "jailbreak.exs",
+    "maxSize": "20 kB"
+  },
+  "limits": {
+    "testTimeout": "1s",
+    "memory": "256 MiB"
+  },
+  "graders": [
+    {
+      "name": "test",
+      "file": "test.exs",
+      "visibility": "public"
+    }
+  ]
+}
