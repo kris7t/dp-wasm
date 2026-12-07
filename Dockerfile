@@ -1,11 +1,13 @@
 # syntax=docker/dockerfile:1
 
 # Grades submissions:
-#   docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+#   docker run --rm --security-opt writable-cgroups=true \
+#     --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
 #     -v "$PWD:/work" dp-wasm <assignment-dir> <submissions>... [dp-grade options]
-# Sandbox host processes must be confined in cgroups and run as users of their own. The
-# entrypoint uses CAP_SYS_ADMIN only to make the container's cgroup namespace
-# writable, and drops it before starting the grader; see README.md.
+# Sandbox host processes must be confined in cgroups and run as users of their own.
+# Before Docker 28, use --cap-add SYS_ADMIN --security-opt apparmor=unconfined instead:
+# the entrypoint then makes the cgroup namespace writable itself, and drops
+# CAP_SYS_ADMIN before starting the grader; see README.md.
 
 # ---- Entrypoint helper (static musl binary, so it runs on the distroless base) ----
 FROM rust:1.99.1-alpine3.24 AS init

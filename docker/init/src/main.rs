@@ -1,8 +1,10 @@
 //! `dp-wasm-init`: entrypoint of the dp-wasm container image.
 //!
-//! Docker mounts a container's (private) cgroup namespace read-only. With
-//! `CAP_SYS_ADMIN`, this remounts it read-write so that the grader can confine
-//! its sandbox processes in child cgroups. Before executing the program, it
+//! Docker mounts a container's (private) cgroup namespace read-only, unless
+//! the container is started with `--security-opt writable-cgroups=true`
+//! (Docker 28 and later). Otherwise, with `CAP_SYS_ADMIN`, this remounts it
+//! read-write so that the grader can confine its sandbox processes in child
+//! cgroups. Before executing the program, it
 //! drops every capability the grader doesn't need (it keeps `CAP_SETUID`,
 //! `CAP_SETGID` and `CAP_KILL`, if present) from all capability sets, so
 //! nothing that handles assignments or submissions holds `CAP_SYS_ADMIN`, nor
@@ -15,7 +17,8 @@
 //! possible, this refuses to run rather than leave the container unconfined.
 //!
 //! None of this happens if the runtime already mounted the cgroup namespace
-//! read-write (e.g. a Kubernetes pod configured for it), if `DP_WASM_CONFINE`
+//! read-write (e.g. Docker with `writable-cgroups=true`, or a Kubernetes pod
+//! configured for it), if `DP_WASM_CONFINE`
 //! is `none`, or if the container lacks `CAP_SYS_ADMIN` (then it runs without
 //! privileges, and the grader decides whether it can do without cgroups). The
 //! runtime's AppArmor setting is then left alone; capabilities are reduced
@@ -119,8 +122,10 @@ fn container_init(program: OsString, args: impl Iterator<Item = OsString>) -> Ex
         } else if confine == Confine::Required {
             // The grader will refuse to run; say how to fix it.
             eprintln!(
-                "dp-wasm-init: {} is read-only; cgroup confinement needs --cap-add SYS_ADMIN, \
-                 and --security-opt apparmor=unconfined where AppArmor is enabled \
+                "dp-wasm-init: {} is read-only; cgroup confinement needs \
+                 --security-opt writable-cgroups=true (Docker 28 and later), or else \
+                 --cap-add SYS_ADMIN and, where AppArmor is enabled, \
+                 --security-opt apparmor=unconfined \
                  (or -e {CONFINE_VARIABLE}=auto to grade without cgroups)",
                 cgroup::MOUNT_POINT
             );

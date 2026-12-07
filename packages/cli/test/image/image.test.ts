@@ -17,7 +17,16 @@ import * as z from "zod";
 
 const image = process.env["DP_WASM_IMAGE"];
 const example = join(import.meta.dirname, "../../../../examples/fib");
+/** For Docker before 28: the entrypoint remounts the cgroups itself. */
 const CONFINED = ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"];
+/** For Docker 28 and later, with only the capabilities the grader needs. */
+const WRITABLE_CGROUPS = [
+  "--security-opt",
+  "writable-cgroups=true",
+  "--cap-drop",
+  "ALL",
+  ...["--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL"],
+];
 const USERS = ", each sandbox process as a user of its own \\(uids 2000000000-2000999999\\)";
 const LANDLOCK = ", Landlock ABI [1-9][0-9]*$";
 
@@ -33,6 +42,13 @@ async function grade(options: string[], submissions: string): Promise<Run> {
   return docker([...args, image ?? "", "fib", submissions, "-j", "2"]);
 }
 
+/** Whether the Docker engine is at least this major version. */
+async function dockerAtLeast(major: number): Promise<boolean> {
+  if (image === undefined) return false;
+  const { stdout } = await docker(["version", "--format", "{{.Server.Version}}"]);
+  return Number.parseInt(stdout, 10) >= major;
+}
+
 async function docker(args: string[]): Promise<Run> {
   try {
     const { stdout, stderr } = await promisify(execFile)("docker", args, {
@@ -44,6 +60,9 @@ async function docker(args: string[]): Promise<Run> {
     return { code: code ?? -1, stdout, stderr };
   }
 }
+
+// `--security-opt writable-cgroups` is new in Docker 28; older versions refuse it.
+const writableCgroups = await dockerAtLeast(28);
 
 void describe("container image", { skip: image === undefined && "set DP_WASM_IMAGE" }, () => {
   void it("refuses to grade without cgroup confinement", async () => {
@@ -67,6 +86,22 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
     assert.equal(result?.score, 14);
   });
+
+  void it(
+    "grades confined in writable cgroups without privileges",
+    { skip: !writableCgroups && "writable-cgroups needs Docker 28" },
+    async () => {
+      const run = await grade(WRITABLE_CGROUPS, "fib/submissions/good.exs");
+      assert.equal(run.code, 0, run.stderr);
+      assert.doesNotMatch(run.stderr, /dp-wasm-init/);
+      assert.match(
+        run.stderr,
+        new RegExp(`^sandbox: cgroup confinement in /sys/fs/cgroup/ .*${USERS}${LANDLOCK}`, "m"),
+      );
+      const [result] = z.array(JobResult).parse(JSON.parse(run.stdout));
+      assert.equal(result?.score, 14);
+    },
+  );
 
   void it("grades confined, as separate unprivileged users", async () => {
     const run = await grade(CONFINED, "fib/submissions");

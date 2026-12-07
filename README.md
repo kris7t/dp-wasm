@@ -11,10 +11,11 @@ Sandboxed grading of student programs in WebAssembly language runtimes
 ## Grading with Docker
 
 ```sh
-docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-  --network none --memory 8g --pids-limit 2048 --cpus 4 \
+docker run --rm --security-opt writable-cgroups=true \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
+  --network none --memory 12g --pids-limit 2048 --cpus 8 \
   -v "$PWD/fib:/work/fib:ro" ghcr.io/kris7t/dp-wasm:main \
-  fib fib/submissions -j 3 --job-cpus 1 > results.json
+  fib fib/submissions -j 3 > results.json
 ```
 
 The arguments after the image name go to [`dp-grade`](#dp-grade). It runs in
@@ -24,32 +25,31 @@ results go to stdout.
 The image confines each submission with cgroups, Landlock, and an unprivileged
 user per sandbox process, and refuses to grade without them:
 
-- `--cap-add SYS_ADMIN` lets the entrypoint make the container's cgroups
-  writable. It drops this and every other capability except `SETUID`, `SETGID`
-  and `KILL` before grading starts.
-- `--security-opt apparmor=unconfined` is needed where AppArmor denies that
-  (e.g. Ubuntu). The entrypoint restores the runtime's default profile before
-  grading starts.
+- `--security-opt writable-cgroups=true` (Docker 28 or later) makes the
+  container's own cgroups writable, so the grader can give each submission
+  cgroups of its own. The container still can't change its own limits.
+- `SETUID`, `SETGID` and `KILL` are the only capabilities the grader needs: to
+  run sandbox processes as users of their own, and to stop hung ones.
 - `--network none`, `--memory`, `--pids-limit` and `--cpus` bound the container
-  as a whole. Size them for the concurrency, with `--cpus` above `-j` ×
-  `--job-cpus`.
+  as a whole. Size them for the concurrency: each job uses 2 CPUs
+  (`--job-cpus`) and, at the default memory limits, up to about 3 GiB, so leave
+  `--cpus` above `-j` × `--job-cpus` and `--memory` above `-j` × 3g.
+
+**Before Docker 28**, replace the first two lines with
+`docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined`. The
+entrypoint then makes the cgroups writable itself. Before grading starts, it
+drops every capability but the three above and restores the default AppArmor
+profile.
 
 **Without Landlock** (an older kernel or a restrictive container runtime), add
 `-e DP_WASM_LANDLOCK=auto`. Sandbox processes can then read anything their
 user can, so mount the files under a directory that the sandbox users can't
 traverse; read-only mounts are still readable.
 
-**Without cgroups**, add `-e DP_WASM_CONFINE=auto`. The container then needs no
-extra privileges:
-
-```sh
-docker run --rm --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
-  --network none --memory 8g --pids-limit 2048 --cpus 4 -e DP_WASM_CONFINE=auto \
-  -v "$PWD/fib:/work/fib:ro" ghcr.io/kris7t/dp-wasm:main fib fib/submissions
-```
-
-A submission that exhausts memory is then only stopped at the container's
-limit, where the kernel prefers to kill sandbox processes.
+**Without cgroups**, replace `--security-opt writable-cgroups=true` with
+`-e DP_WASM_CONFINE=auto`. A submission that exhausts memory is then only
+stopped at the container's limit, where the kernel prefers to kill sandbox
+processes.
 
 Images are tagged `main`, by release version (e.g. `1.2.3` and `1.2`) and by
 commit. To build one, run `docker build -t dp-wasm .`.
