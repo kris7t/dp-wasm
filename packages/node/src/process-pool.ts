@@ -221,8 +221,13 @@ export class ProcessPool implements VmProvider {
       void vm.exited.then(close, close);
       return vm;
     } catch (error) {
-      await job.close().catch(() => undefined);
-      throw error;
+      // If something of the lease may remain, that matters more: as the
+      // lease reports it, or else as closing the job does.
+      const unreleased = await job.close().then(
+        () => undefined,
+        (closing: unknown) => closing,
+      );
+      throw error instanceof TeardownError ? error : (unreleased ?? error);
     }
   }
 

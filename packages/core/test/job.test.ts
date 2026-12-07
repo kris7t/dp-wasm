@@ -731,6 +731,23 @@ void describe("runJob", () => {
     assert.match(result.error ?? "", /what the VM ran may remain/);
   });
 
+  void it("grades no more once a VM of the job can't be torn down", async () => {
+    const pass = (name: string) =>
+      test(name, 1, async (host) => {
+        await end(host, await begin(host, name), 1);
+      });
+    const { provider, runtime } = setup({ g: [pass("a"), pass("b")] });
+    // The VM that compiles the submission.
+    runtime.failTeardown = (role, index) => role === "student" && index === 0;
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.match(result.error ?? "", /what the VM ran may remain/);
+    assert.ok(result.tests.every((t) => t.status !== "passed"));
+    assert.equal(result.score, 0);
+    // Nothing booted after it.
+    assert.equal(runtime.vms.filter((vm) => vm.options.role === "student").length, 1);
+  });
+
   void it("fails a job whose last kept grader VM can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [
@@ -915,6 +932,19 @@ void describe("compileGraders", () => {
     const result = await runJob(provider, job);
     assert.equal(result.status, "grader_error");
     assert.match(result.error ?? "", /the compiled grader is \d+ bytes, above the limit of 10/);
+  });
+
+  void it("fails if a grader's VM can't be torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("t", 1, async (host) => {
+          await end(host, await begin(host, "t"), 1);
+        }),
+      ],
+    });
+    runtime.failTeardown = (role) => role === "grader";
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), TeardownError);
   });
 
   void it("compiles each grader once, and jobs only load the result", async () => {

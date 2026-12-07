@@ -89,7 +89,13 @@ export class PopcornRuntime implements RuntimeAdapter {
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const Popcorn = await loadPopcorn(this.#bundleUrl);
     const vm = new PopcornVm(Popcorn, options, this.#workers);
-    await vm.booted;
+    try {
+      await vm.booted;
+    } catch (error) {
+      // Nothing of a lease that failed may remain (see `VmProvider.lease`).
+      await vm.exited;
+      throw error;
+    }
     return vm;
   }
 }

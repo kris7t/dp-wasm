@@ -5,8 +5,10 @@ import { Worker } from "node:worker_threads";
 import { TeardownError, type Vm, type VmExit } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
-import type { Teardown } from "../src/host.ts";
+import type { JobSandbox } from "../src/confinement.ts";
+import type { HostProcess, Teardown } from "../src/host.ts";
 import { HostedVm, VM_STOP_MS, type VmHost } from "../src/hosted-vm.ts";
+import { PoolJob } from "../src/pool-job.ts";
 
 const options = {
   role: "student",
@@ -156,6 +158,31 @@ void describe("HostedVm", () => {
     const { hosted, exit } = fakeHosted(true, { complete: false, reason: "its cgroup remains" });
     exit({ reason: "disposed" });
     await assert.rejects(hosted.exited, (error: unknown) => {
+      assert.ok(error instanceof TeardownError);
+      assert.equal(error.message, "the sandbox host process may still run: its cgroup remains");
+      return true;
+    });
+  });
+});
+
+void describe("PoolJob", () => {
+  void it("fails a lease with a TeardownError if its own host's teardown is incomplete", async () => {
+    const host = {
+      role: "student",
+      kill: () => undefined,
+      torndown: Promise.resolve({ complete: false, reason: "its cgroup remains" }),
+    } as unknown as HostProcess;
+    const job = new PoolJob(
+      { student: "vm" },
+      {
+        turn: () => Promise.resolve(undefined as unknown as JobSandbox),
+        release: () => Promise.resolve(),
+        spawn: () => host,
+        leaseFrom: () => Promise.reject(new Error("no VM")),
+        log: () => undefined,
+      },
+    );
+    await assert.rejects(job.lease("popcorn", options), (error: unknown) => {
       assert.ok(error instanceof TeardownError);
       assert.equal(error.message, "the sandbox host process may still run: its cgroup remains");
       return true;

@@ -3,8 +3,10 @@
  */
 import {
   abortable,
+  hostName,
   type ProcessScope,
   Slot,
+  TeardownError,
   type Vm,
   type VmOptions,
   type VmProvider,
@@ -88,10 +90,14 @@ export class PoolJob implements VmProvider {
       const vm = await this.#pool.leaseFrom(host, runtime, options, signal);
       return new HostedVm(vm, host, { ownsHost: true, log });
     } catch (error) {
-      // Nothing of a lease that failed remains (see `VmProvider.lease`).
+      // Nothing of a lease that failed may remain (see `VmProvider.lease`).
       host.kill();
-      await host.torndown;
-      throw error;
+      const teardown = await host.torndown;
+      if (teardown.complete) throw error;
+      const name = hostName(role);
+      throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`, {
+        cause: error,
+      });
     }
   }
 
