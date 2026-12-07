@@ -141,3 +141,7 @@ the image has:
 
 `--confine cgroup`, `--sandbox-user required` and `DP_WASM_LANDLOCK=required`
 make each layer mandatory.
+
+## License
+
+Copyright 2026 Kristóf Marussy. Licensed under the [Apache License 2.0](LICENSE).

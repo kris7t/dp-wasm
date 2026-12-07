@@ -2,7 +2,7 @@
   "name": "dp-wasm",
   "private": true,
   "description": "Sandboxed grading of student programs in WebAssembly language runtimes",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
     "packages/*"

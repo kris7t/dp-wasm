@@ -37,8 +37,12 @@ RUN npm ci && npx tsc -b && npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----
 FROM gcr.io/distroless/nodejs26-debian13
+LABEL org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /app /app
+COPY LICENSE /app/LICENSE
 COPY --from=bundle /src/bundle /app/packages/runtime-popcorn/bundle
+# Popcorn's notice covers its runtime: Erlang/OTP and Elixir compiled to Wasm.
+COPY --from=bundle /src/elixir/deps/popcorn/LICENSE /app/packages/runtime-popcorn/bundle/LICENSE
 COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init
 # Confinement is mandatory in this image: grading fails instead of running
 # student code without cgroup limits, Landlock or its own unprivileged user.
