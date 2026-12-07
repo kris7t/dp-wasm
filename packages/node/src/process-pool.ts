@@ -11,10 +11,12 @@ import {
   type GraderBuild,
   type GraderCode,
   HostLostError,
+  hostName,
   maxMessageBytes,
   type Outcome,
   type ProcessScope,
   type Recycled,
+  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -138,6 +140,7 @@ export class ProcessPool implements VmProvider {
   /** Releases of jobs' cgroups in progress. */
   readonly #releasing = new Set<Promise<void>>();
   #closed = false;
+  readonly #failure = new AbortController();
 
   constructor(options: ProcessPoolOptions = {}) {
     // Copied, and frozen: a caller changing its options later must not
@@ -171,6 +174,16 @@ export class ProcessPool implements VmProvider {
     return { ...confinement, landlock: await this.#filesystemConfinement() };
   }
 
+  /**
+   * Aborted with a `TeardownError` once a teardown can't be confirmed: a
+   * host process, or something a job ran, may still run. The pool has then
+   * failed: it kills every host process and starts no more, so no job runs
+   * next to what may remain. Stop using it, and look into the cause.
+   */
+  get failed(): AbortSignal {
+    return this.#failure.signal;
+  }
+
   #filesystemConfinement(): Promise<Landlock> {
     return (this.#landlock ??= checkHostLandlock(this.#options.readPaths));
   }
@@ -182,16 +195,18 @@ export class ProcessPool implements VmProvider {
    * one of its own (`vm`), started once the previous VM's is gone and killed
    * when the VM exits, which the VM reports once the process is gone. The
    * job takes its turn with its first lease; closing it kills its processes,
-   * and the next job's turn comes once all they held is released.
+   * and the next job's turn comes once all they held is released. A
+   * teardown that can't be confirmed fails the pool (see {@link failed}).
    */
   forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
-    /** The job's host processes not released yet. */
+    /** The job's host processes not torn down yet. */
     const hosts = new Set<HostProcess>();
     /** The process the job's VMs of a role share, if they do. */
     const shared = new Map<VmRole, HostProcess>();
     /**
      * For a role whose VMs have processes of their own: settles once the
-     * process of its last VM, if it got one, is gone.
+     * process of its last VM, if it got one, is torn down, and the pool has
+     * failed if that can't be confirmed (see `#spawn`).
      */
     const previous = new Map<VmRole, Promise<unknown>>();
     let sandbox: Promise<JobSandbox> | undefined;
@@ -210,10 +225,16 @@ export class ProcessPool implements VmProvider {
       if (isClosed()) throw new Error("the job's VMs are closed");
       return jobSandbox;
     };
+    /**
+     * Starts a host process, if the job still may: checked right before (as
+     * the pool is in `#spawn`), since the job may have closed while it waited
+     * for its turn or its role's last process.
+     */
     const spawn = (role: VmRole, scope: ProcessScope, jobSandbox: JobSandbox): HostProcess => {
+      if (isClosed()) throw new Error("the job's VMs are closed");
       const host = this.#spawn(role, scope, jobSandbox);
       hosts.add(host);
-      void host.disposed.then(() => hosts.delete(host));
+      void host.torndown.then(() => hosts.delete(host));
       return host;
     };
     const sharedHost = async (role: VmRole, signal: AbortSignal | undefined) => {
@@ -234,22 +255,25 @@ export class ProcessPool implements VmProvider {
         const jobSandbox = await turn(signal);
         // Nothing that ran in the role's last VM may run alongside the next.
         await abortable(last, signal);
-        if (isClosed()) throw new Error("the job's VMs are closed");
         host = spawn(role, "vm", jobSandbox);
         return host;
       } finally {
-        void (host?.disposed ?? last).then(isGone);
+        void (host?.torndown ?? last).then(isGone);
       }
     };
+    const { log } = this.#options;
     return {
       lease: async (runtime, options, signal) => {
         if (closed) throw new Error("the job's VMs are closed");
         if ((scopes[options.role] ?? "job") === "job") {
-          return this.#leaseFrom(await sharedHost(options.role, signal), runtime, options, signal);
+          const host = await sharedHost(options.role, signal);
+          const vm = await this.#leaseFrom(host, runtime, options, signal);
+          return new HostedVm(vm, host, { ownsHost: false, log });
         }
         const host = await ownHost(options.role, signal);
         try {
-          return new OwnProcessVm(await this.#leaseFrom(host, runtime, options, signal), host);
+          const vm = await this.#leaseFrom(host, runtime, options, signal);
+          return new HostedVm(vm, host, { ownsHost: true, log });
         } catch (error) {
           host.kill();
           throw error;
@@ -261,9 +285,12 @@ export class ProcessPool implements VmProvider {
         for (const host of hosts) host.kill();
         void sandbox?.then(
           (jobSandbox) => {
-            const released = Promise.all([...hosts].map((host) => host.disposed))
+            // No host process starts once the job is closed.
+            const released = Promise.all([...hosts].map((host) => host.torndown))
               .then(() => jobSandbox.close())
-              .finally(() => {
+              .catch(() => false)
+              .then((removed) => {
+                if (!removed) this.#fail("a job's cgroup couldn't be removed");
                 this.#releasing.delete(released);
                 this.#endTurn();
               });
@@ -284,7 +311,8 @@ export class ProcessPool implements VmProvider {
     const job = this.forJob({ [options.role]: "vm" });
     try {
       const vm = await job.lease(runtime, options, signal);
-      void vm.exited.then(() => job.close());
+      const close = () => job.close();
+      void vm.exited.then(close, close);
       return vm;
     } catch (error) {
       await job.close();
@@ -292,7 +320,10 @@ export class ProcessPool implements VmProvider {
     }
   }
 
-  /** Stops all host processes; resolves once all they held is released. */
+  /**
+   * Stops all host processes; resolves once all they held is released, or
+   * its release has failed (see {@link failed}).
+   */
   async close(): Promise<void> {
     this.#closed = true;
     for (const wake of this.#waiting.splice(0)) wake();
@@ -302,13 +333,32 @@ export class ProcessPool implements VmProvider {
   }
 
   /**
+   * Fails the pool: what a job ran may still run (`remains`). Every host
+   * process is killed, so that nothing runs next to it, and none starts again.
+   */
+  #fail(remains: string): void {
+    if (this.#failure.signal.aborted) return;
+    const error = new TeardownError(remains);
+    this.#options.log(`stopping all sandbox processes: ${remains}`);
+    this.#failure.abort(error);
+    for (const wake of this.#waiting.splice(0)) wake();
+    for (const host of this.#hosts) host.kill(`killed: ${remains}`);
+  }
+
+  /** Throws if no host process may start. */
+  #checkOpen(): void {
+    if (this.#closed) throw new Error("process pool is closed");
+    this.#failure.signal.throwIfAborted();
+  }
+
+  /**
    * Waits for a job's turn: until fewer than `jobs` jobs have host
    * processes. Waiting is bounded by `signal` only: a busy pool is not a lost
    * host.
    */
   async #turn(signal: AbortSignal | undefined): Promise<void> {
     for (;;) {
-      if (this.#closed) throw new Error("process pool is closed");
+      this.#checkOpen();
       if (this.#jobs < this.#options.jobs) {
         this.#jobs++;
         return;
@@ -345,11 +395,21 @@ export class ProcessPool implements VmProvider {
   }
 
   #spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess {
+    // Checked right before: a job that has its turn may get here after the
+    // pool closed or failed, e.g. between two tests, and both stop only the
+    // processes they find.
+    this.#checkOpen();
     const host = new HostProcess(role, scope);
     this.#hosts.add(host);
-    // A host that ends, however, is forgotten once all it held is released.
-    void host.disposed.then(() => this.#hosts.delete(host));
     const { readPaths, inheritStderr, log } = this.#options;
+    // A host that ends, however, is forgotten once it is torn down. This is
+    // the first to learn how: a job waiting for it finds the pool failed.
+    void host.torndown.then((teardown) => {
+      this.#hosts.delete(host);
+      if (!teardown.complete) {
+        this.#fail(`the ${hostName(role)} host process may still run: ${teardown.reason}`);
+      }
+    });
     const maxMessageBytes = this.#options.maxMessageBytes[role];
     host.ready = host.start(
       { readPaths, landlock: this.#filesystemConfinement(), inheritStderr, maxMessageBytes, log },
@@ -400,23 +460,53 @@ export class ProcessPool implements VmProvider {
 }
 
 /**
- * A VM with a host process of its own: the process is killed when the VM
- * exits, and the VM reports its exit once the process is gone, so that
- * nothing that ran in it remains (see `Vm.exited`).
+ * How long a disposed VM may take to stop before its host process is killed:
+ * longer than a host process gives a VM's threads before it exits by itself
+ * (see `host-process.ts`).
  */
-class OwnProcessVm implements Vm {
+export const VM_STOP_MS = 10_000;
+
+/** What a {@link HostedVm} needs of its host process. */
+export type VmHost = Pick<HostProcess, "role" | "kill" | "torndown">;
+
+/**
+ * A VM from a host process. Its exit after {@link dispose} is bounded here,
+ * where it is trusted, not by the host: a host that hasn't stopped the VM
+ * within `VM_STOP_MS` is killed, even if it still answers heartbeats.
+ *
+ * A VM with a host process of its own (`ownsHost`) has the process killed
+ * when it exits, and reports its exit once the process is torn down, so that
+ * nothing that ran in it remains; if that can't be confirmed, its exit is a
+ * `TeardownError` (see `Vm.exited`).
+ */
+export class HostedVm implements Vm {
   readonly runtime: string;
   readonly exited: Promise<VmExit>;
   readonly #vm: Vm;
+  readonly #host: VmHost;
+  readonly #log: (message: string) => void;
+  #disposed = false;
 
-  constructor(vm: Vm, host: HostProcess) {
+  constructor(
+    vm: Vm,
+    host: VmHost,
+    { ownsHost, log }: { ownsHost: boolean; log: (message: string) => void },
+  ) {
     this.#vm = vm;
+    this.#host = host;
+    this.#log = log;
     this.runtime = vm.runtime;
-    this.exited = vm.exited.then(async (exit) => {
-      host.kill();
-      await host.disposed;
-      return exit;
-    });
+    this.exited = !ownsHost
+      ? vm.exited
+      : vm.exited.then(async (exit) => {
+          host.kill();
+          const teardown = await host.torndown;
+          if (!teardown.complete) {
+            const name = hostName(host.role);
+            throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`);
+          }
+          return exit;
+        });
   }
 
   compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
@@ -444,6 +534,17 @@ class OwnProcessVm implements Vm {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
     this.#vm.dispose();
+    const timer = setTimeout(() => {
+      const reason = `a VM didn't stop within ${String(VM_STOP_MS)} ms`;
+      this.#log(`killed a ${this.#host.role} host process: ${reason}`);
+      this.#host.kill(`killed: ${reason}`);
+    }, VM_STOP_MS);
+    const stopped = () => {
+      clearTimeout(timer);
+    };
+    void this.#vm.exited.then(stopped, stopped);
   }
 }

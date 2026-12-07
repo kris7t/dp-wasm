@@ -206,8 +206,8 @@ export class JobSandbox implements HostSandbox {
   /** Host cgroups being created or not removed yet. */
   #hosts = 0;
   #closed = false;
-  readonly #removed: Promise<void>;
-  #resolveRemoved!: () => void;
+  readonly #removed: Promise<boolean>;
+  #resolveRemoved!: (removed: boolean) => void;
 
   constructor(confiner: JobConfiner) {
     this.#confiner = confiner;
@@ -251,9 +251,10 @@ export class JobSandbox implements HostSandbox {
 
   /**
    * No more host processes will be started for the job. Resolves once its
-   * cgroup is removed, after its host processes' cgroups.
+   * cgroup is removed, after its host processes' cgroups, with whether it is
+   * gone (also without one).
    */
-  close(): Promise<void> {
+  close(): Promise<boolean> {
     if (this.#closed) return this.#removed;
     this.#closed = true;
     if (this.#hosts === 0) void this.#remove();
@@ -266,11 +267,13 @@ export class JobSandbox implements HostSandbox {
 
   async #remove(): Promise<void> {
     const job = await this.#job?.catch(() => null);
+    let removed = true;
     if (job != null) {
       await job.kill();
-      if (!(await job.remove())) this.#confiner.log(`couldn't remove ${job.path}`);
+      removed = await job.remove();
+      if (!removed) this.#confiner.log(`couldn't remove ${job.path}`);
     }
-    this.#resolveRemoved();
+    this.#resolveRemoved(removed);
   }
 }
 

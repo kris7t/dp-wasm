@@ -91,6 +91,7 @@ with your terminal.
 | 0          | Every submission was graded, whatever its verdict                                                                                                                                       |
 | 1          | Something needs a look at the grading rather than the submission: an infrastructure error, an unreadable submission, or a test with a grader error or timeout, or one that couldn't run |
 | 2          | Invalid options                                                                                                                                                                         |
+| 3          | Stopped because a sandbox process may have outlived its teardown (see the log); the results so far are written                                                                          |
 | 130 or 143 | Stopped by Ctrl+C or SIGTERM (`docker stop`); the results so far are written                                                                                                            |
 
 A second Ctrl+C or SIGTERM stops at once, without writing results.

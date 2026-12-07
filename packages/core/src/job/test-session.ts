@@ -335,13 +335,17 @@ export class TestSession implements GraderHost {
         return { ok: false, error: "test closed while leasing a VM" };
       }
       if (test.student.state === "loading") test.student = { state: "loading", vm };
-      void vm.exited.then((exit) => {
-        // A reused VM that stopped before the test could use it is replaced (below).
-        const { student } = test;
-        if (this.#isOpen(test) && student.vm === vm && (student.state !== "loading" || !reused)) {
-          this.#onExit(test, exit);
-        }
-      });
+      void vm.exited.then(
+        (exit) => {
+          // A reused VM that stopped before the test could use it is replaced (below).
+          const { student } = test;
+          if (this.#isOpen(test) && student.vm === vm && (student.state !== "loading" || !reused)) {
+            this.#onExit(test, exit);
+          }
+        },
+        // Reported once the VM is released (see `#finishTest`).
+        () => undefined,
+      );
 
       loaded = await this.#load(test, vm);
       // The VM of the previous test stopped since, or couldn't start this
@@ -542,6 +546,12 @@ export class TestSession implements GraderHost {
     const released = vm === null ? undefined : await this.#students.release(vm, clean);
     if (released?.exit !== undefined) this.#onExit(test, released.exit);
     if (released?.lost !== undefined) this.loseHosts({ student: released.lost });
+    if (released?.remains !== undefined) {
+      this.#failHost(
+        { kind: "infrastructure", detail: released.remains },
+        "The sandbox host process couldn't be torn down.",
+      );
+    }
 
     // What the host decided, e.g. that the student VM timed out, comes first:
     // a grader that then fails on the missing result didn't make a mistake.

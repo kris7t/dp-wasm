@@ -5,7 +5,14 @@
 import type { IsolationMode } from "@dp-wasm/protocol";
 
 import { Deadline, EXPIRED, within } from "../deadline.ts";
-import { HOST_EXITED, type Vm, type VmExit, type VmOptions, type VmOutputChunk } from "../vm.ts";
+import {
+  HOST_EXITED,
+  TeardownError,
+  type Vm,
+  type VmExit,
+  type VmOptions,
+  type VmOutputChunk,
+} from "../vm.ts";
 import type { Leases } from "./leases.ts";
 import { stopVm } from "./vm-results.ts";
 
@@ -17,6 +24,8 @@ export interface Released {
   exit?: VmExit | undefined;
   /** Why the VM's host process was lost, if it was. */
   lost?: string | undefined;
+  /** Why what the VM ran may still run, if its teardown failed (see {@link TeardownError}). */
+  remains?: string | undefined;
 }
 
 export interface VmPoolOptions {
@@ -91,6 +100,12 @@ export class VmPool {
 }
 
 async function stop(vm: Vm): Promise<Released> {
-  const exit = await stopVm(vm);
+  let exit;
+  try {
+    exit = await stopVm(vm);
+  } catch (error) {
+    if (!(error instanceof TeardownError)) throw error;
+    return { output: [], remains: error.message };
+  }
   return { output: exit.output ?? [], studentVmMs: exit.studentVmMs, exit };
 }

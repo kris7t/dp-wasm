@@ -81,7 +81,7 @@ void describe("HostProcess", () => {
     });
     assert.equal(error?.message, "no cgroup");
     assert.deepEqual(events, ["user", "cgroup", "releaseUser"]);
-    await host.disposed;
+    assert.deepEqual(await host.torndown, { complete: true });
   });
 
   void it("releases its cgroup, then its user, when stopped before it is spawned", async () => {
@@ -106,8 +106,8 @@ void describe("HostProcess", () => {
     },
   );
 
-  void it("keeps its user if its cgroup can't be removed", async () => {
-    const { events } = await start({
+  void it("keeps its user, and tears down incompletely, if its cgroup can't be removed", async () => {
+    const { host, events } = await start({
       uid: 5,
       removable: false,
       cgroup: (host) => {
@@ -115,6 +115,10 @@ void describe("HostProcess", () => {
       },
     });
     assert.deepEqual(events, ["user", "cgroup", "removeCgroup"]);
+    assert.deepEqual(await host.torndown, {
+      complete: false,
+      reason: "its cgroup couldn't be removed",
+    });
   });
 
   void it(
@@ -127,7 +131,7 @@ void describe("HostProcess", () => {
         confines: false,
       });
       assert.equal(error?.message, "not added");
-      await host.disposed;
+      assert.deepEqual(await host.torndown, { complete: true });
       // Given back once both the cgroup's removal and the exit are seen.
       await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(events, ["user", "cgroup", "removeCgroup", "releaseUser"]);
@@ -141,8 +145,18 @@ void describe("HostProcess", () => {
     assert.deepEqual(events, ["cgroup"]);
     host.kill();
     host.kill();
-    await host.disposed;
+    assert.deepEqual(await host.torndown, { complete: true });
     assert.equal(host.alive, false);
     assert.deepEqual(events, ["cgroup", "removeCgroup"]);
+  });
+
+  void it("tears down incompletely if its running process's cgroup can't be removed", async () => {
+    const { host, error } = await start({ removable: false });
+    assert.equal(error, undefined);
+    host.kill();
+    assert.deepEqual(await host.torndown, {
+      complete: false,
+      reason: "its cgroup couldn't be removed",
+    });
   });
 });

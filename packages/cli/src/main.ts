@@ -78,6 +78,9 @@ SIGINT (Ctrl+C) or SIGTERM stops grading: the sandbox processes are stopped,
 the results of the submissions graded so far are written, and the exit code
 is 130 or 143. The submissions being graded are left out. A second signal
 stops at once, without writing results.
+
+Grading also stops, likewise, if a sandbox process may have outlived its
+teardown, so that nothing is graded next to it: the exit code is then 3.
 `;
 
 /** The signals that stop grading, and the exit codes they lead to (128 + signal number). */
@@ -106,6 +109,8 @@ function log(message: string): void {
   process.stderr.write(`dp-grade: ${linesForTerminal(message)}\n`);
 }
 const stopCode = (): number => stop.signal.reason as number;
+/** The exit code when a sandbox process's teardown can't be confirmed. */
+const FAILED_TEARDOWN = 3;
 
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -242,7 +247,8 @@ async function main(): Promise<number> {
       // Identified by its path as given: names alone may repeat across directories.
       grade: (file, source) =>
         runJob(pool, { ...jobSpec(assignment, file, source), graders, isolation }),
-      signal: stop.signal,
+      // A pool that failed runs nothing more (see `ProcessPool.failed`).
+      signal: AbortSignal.any([stop.signal, pool.failed]),
       onResult: (result) => {
         process.stderr.write(`${summary(result, { width, plannedTests })}\n`);
         // A single submission is being worked on: show what it lost points for.
@@ -258,13 +264,15 @@ async function main(): Promise<number> {
   const json = `${jsonForTerminal(results)}\n`;
   if (report === undefined) process.stdout.write(json);
   else await report.commit(json);
+  const left = `${String(files.length - results.length)} of ${String(files.length)}`;
   if (stopped()) {
-    const left = files.length - results.length;
-    log(
-      `stopped: ${String(left)} of ${String(files.length)} submissions were not graded ` +
-        "and are left out of the results",
-    );
+    log(`stopped: ${left} submissions were not graded and are left out of the results`);
     return stopCode();
+  }
+  if (pool.failed.aborted) {
+    const { message } = pool.failed.reason as Error;
+    log(`stopped, as ${message}: ${left} submissions were not graded and are left out`);
+    return FAILED_TEARDOWN;
   }
   // The report is complete either way; 1 asks to review the grading itself.
   return results.some(needsReview) ? 1 : 0;
@@ -332,5 +340,8 @@ process.exitCode = await main().catch((error: unknown) => {
   log(error instanceof Error ? error.message : String(error));
   return 1;
 });
-// Stopped: jobs that were cut off wind down by themselves, but needn't be waited for.
-if (stopped()) setTimeout(() => process.exit(), 2_000).unref();
+// Stopped: jobs that were cut off wind down by themselves, but needn't be
+// waited for; nor need a process that outlived its teardown.
+if (stopped() || process.exitCode === FAILED_TEARDOWN) {
+  setTimeout(() => process.exit(), 2_000).unref();
+}

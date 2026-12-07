@@ -6,7 +6,8 @@ import type { Vm, VmExit, VmFailure, VmOutputChunk } from "../vm.ts";
 
 /**
  * Stops `vm` and resolves once it is torn down (see {@link Vm.exited}), which
- * its provider bounds.
+ * its provider bounds; rejects with a `TeardownError` if that can't be
+ * confirmed.
  */
 export function stopVm(vm: Vm): Promise<VmExit> {
   vm.dispose();

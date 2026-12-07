@@ -12,6 +12,7 @@ import {
   HOST_EXITED,
   HostLostError,
   type PlannedTest,
+  TeardownError,
   type Vm,
   type VmOutputChunk,
 } from "../vm.ts";
@@ -108,12 +109,14 @@ class GraderVms {
 
   /**
    * Ends `vm`'s test (see {@link VmPool.release}), and logs its output.
-   * Throws {@link HostLostError} if its host process was lost.
+   * Throws {@link HostLostError} if its host process was lost, and
+   * {@link TeardownError} if it couldn't be torn down.
    */
   async release(vm: Vm, clean: boolean): Promise<void> {
     const released = await this.#pool.release(vm, clean);
     this.#write(released.output);
     if (released.lost !== undefined) throw new HostLostError({ grader: released.lost });
+    if (released.remains !== undefined) throw new TeardownError(released.remains);
   }
 
   async close(): Promise<void> {
@@ -238,11 +241,15 @@ async function runGrader(
 /** Reports the loss of `vm`'s host process to `session`, until unsubscribed. */
 function onHostLost(vm: Vm, session: TestSession): () => void {
   let subscribed = true;
-  void vm.exited.then((exit) => {
-    if (subscribed && exit.reason === "host_lost") {
-      session.loseHosts({ grader: exit.detail ?? HOST_EXITED });
-    }
-  });
+  void vm.exited.then(
+    (exit) => {
+      if (subscribed && exit.reason === "host_lost") {
+        session.loseHosts({ grader: exit.detail ?? HOST_EXITED });
+      }
+    },
+    // Reported once the VM is released.
+    () => undefined,
+  );
   return () => {
     subscribed = false;
   };

@@ -61,6 +61,13 @@ export interface HostSandbox {
 const EXIT_WAIT_MS = 5_000;
 
 /**
+ * How a host's teardown ended: `complete` once nothing of its process can
+ * remain and all it held is released; otherwise, why that can't be told
+ * (its process may still run, and its user is kept).
+ */
+export type Teardown = { complete: true } | { complete: false; reason: string };
+
+/**
  * One sandbox host process, and everything acquired for it: its user, its
  * cgroup, the process. Each is pushed onto a stack as soon as it is
  * acquired, so whatever ends the host (its exit, a failed start, a kill, the
@@ -68,6 +75,8 @@ const EXIT_WAIT_MS = 5_000;
  * stopped, then its cgroup emptied and removed, then its user given back,
  * once nothing of the process can remain: its cgroup is removed, or, if it
  * wasn't confined yet, it has exited (which may come after the teardown).
+ * The teardown ends {@link Teardown complete} only if that is confirmed by
+ * then: whatever waits for the host to be gone must check.
  */
 export class HostProcess {
   readonly role: VmRole;
@@ -75,13 +84,15 @@ export class HostProcess {
   readonly scope: ProcessScope;
   /** Resolves once the process is started and confined; rejects if it isn't. */
   ready: Promise<void> = Promise.resolve();
-  /** Resolves once everything acquired for the host is released. */
-  readonly disposed: Promise<void>;
+  /** Resolves once the teardown has run, with how it ended. */
+  readonly torndown: Promise<Teardown>;
   alive = true;
   readonly #resources = new AsyncDisposableStack();
+  /** What the teardown couldn't confirm is gone. */
+  readonly #remaining: string[] = [];
   /** Settles when a start in progress does: teardown waits for it. */
   #started: Promise<void> = Promise.resolve();
-  #resolveDisposed!: () => void;
+  #resolveTorndown!: (teardown: Teardown) => void;
   #disposing = false;
   #provider: RemoteVmProvider | undefined;
   #channel: Channel | undefined;
@@ -90,8 +101,8 @@ export class HostProcess {
   constructor(role: VmRole, scope: ProcessScope) {
     this.role = role;
     this.scope = scope;
-    this.disposed = new Promise((resolve) => {
-      this.#resolveDisposed = resolve;
+    this.torndown = new Promise((resolve) => {
+      this.#resolveTorndown = resolve;
     });
   }
 
@@ -139,9 +150,9 @@ export class HostProcess {
     const cgroup = await sandbox.cgroup(this.role);
     if (cgroup !== null) {
       this.#resources.defer(async () => {
-        const removed = sandbox.removeCgroup(cgroup);
+        const removed = sandbox.removeCgroup(cgroup).catch(() => false);
         gone.push(removed);
-        await removed;
+        if (!(await removed)) this.#remaining.push("its cgroup couldn't be removed");
       });
     }
     // Killed meanwhile, e.g. because its job ended.
@@ -167,11 +178,16 @@ export class HostProcess {
       // which exits once its channel closes; failing that, killing its
       // cgroup stops it.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, EXIT_WAIT_MS);
+      const timedOut = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(false);
+        }, EXIT_WAIT_MS);
       });
-      await Promise.race([exited, timedOut]);
+      const exitedInTime = await Promise.race([exited, timedOut]);
       clearTimeout(timer);
+      if (!confined && !exitedInTime) {
+        this.#remaining.push(`it didn't exit within ${String(EXIT_WAIT_MS)} ms`);
+      }
     });
     child.once("exit", () => void this.dispose());
 
@@ -286,11 +302,12 @@ export class HostProcess {
   }
 
   /**
-   * Releases everything acquired for the host, once; resolves when done. A
-   * start in progress stops at its next step (the host is no longer alive)
-   * and is waited for, so that nothing it acquires is missed.
+   * Releases everything acquired for the host, once; resolves with how that
+   * ended (see {@link torndown}). A start in progress stops at its next step
+   * (the host is no longer alive) and is waited for, so that nothing it
+   * acquires is missed.
    */
-  dispose(): Promise<void> {
+  dispose(): Promise<Teardown> {
     if (!this.#disposing) {
       this.#disposing = true;
       this.alive = false;
@@ -299,15 +316,18 @@ export class HostProcess {
       void this.#started
         .then(() => this.#resources.disposeAsync())
         .then(
-          () => {
-            this.#resolveDisposed();
-          },
-          () => {
-            this.#resolveDisposed();
-          },
-        );
+          (): Teardown =>
+            this.#remaining.length === 0
+              ? { complete: true }
+              : { complete: false, reason: this.#remaining.join("; ") },
+          (error: unknown): Teardown => ({
+            complete: false,
+            reason: `its teardown failed: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+        )
+        .then(this.#resolveTorndown);
     }
-    return this.disposed;
+    return this.torndown;
   }
 }
 

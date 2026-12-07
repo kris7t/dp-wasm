@@ -123,7 +123,8 @@ export interface Vm {
   /**
    * Resolves when the VM stops for any reason, including {@link dispose},
    * once it is torn down: nothing it ran can still run. A VM with a host
-   * process of its own is torn down with that process. Providers bound how
+   * process of its own is torn down with that process. Rejects with a
+   * {@link TeardownError} if that can't be confirmed. Providers bound how
    * long this takes after {@link dispose}.
    */
   readonly exited: Promise<VmExit>;
@@ -220,6 +221,15 @@ export class HostLostError extends Error {
     super(describeLosses(losses));
     this.losses = losses;
   }
+}
+
+/**
+ * A VM's teardown couldn't be confirmed: what it ran may still run. Its job
+ * can't go on, and isn't graded again, which the job could only do next to
+ * what may remain.
+ */
+export class TeardownError extends Error {
+  override name = "TeardownError";
 }
 
 /** E.g. "the sandbox host process (out of memory)". */

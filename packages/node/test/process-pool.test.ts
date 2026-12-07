@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
+import { TeardownError, type Vm, type VmExit } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
+
+import type { Teardown } from "../src/host.ts";
+import { HostedVm, VM_STOP_MS, type VmHost } from "../src/process-pool.ts";
 
 const options = {
   role: "student",
@@ -62,6 +66,18 @@ void describe("ProcessPool", () => {
     assert.match(report[1] ?? "", /not on the main thread/);
   });
 
+  void it("starts no host process for a job once it is closed", async () => {
+    const pool = new ProcessPool({ user: "none", confine: "none" });
+    const job = pool.forJob({ student: "vm" });
+    // Takes the job's turn, then gives up before starting a process.
+    await assert.rejects(job.lease("popcorn", options, AbortSignal.abort(new Error("aborted"))), {
+      message: "aborted",
+    });
+    await pool.close();
+    await assert.rejects(job.lease("popcorn", options), { message: "process pool is closed" });
+    await job.close();
+  });
+
   void it("checks its confinement settings, wherever they come from", () => {
     assert.throws(
       () => new ProcessPool({ confine: "cgroups" as "cgroup", user: "none" }),
@@ -71,5 +87,61 @@ void describe("ProcessPool", () => {
       () => new ProcessPool({ confine: "none", user: { first: 0, last: 5 } }),
       /invalid sandbox user/,
     );
+  });
+});
+
+/** A VM that exits only when told to, from a host that records its kills. */
+function fakeHosted(ownsHost: boolean, teardown: Teardown = { complete: true }) {
+  const { promise: exited, resolve: exit } = Promise.withResolvers<VmExit>();
+  const kills: (string | undefined)[] = [];
+  const host: VmHost = {
+    role: "student",
+    kill: (reason) => kills.push(reason),
+    torndown: Promise.resolve(teardown),
+  };
+  const vm = { runtime: "fake", exited, dispose: () => undefined } as unknown as Vm;
+  const log: string[] = [];
+  const hosted = new HostedVm(vm, host, { ownsHost, log: (message) => log.push(message) });
+  return { hosted, exit, kills, log };
+}
+
+void describe("HostedVm", () => {
+  void it("kills its host process if a disposed VM doesn't stop in time", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hosted, kills, log } = fakeHosted(false);
+    hosted.dispose();
+    hosted.dispose();
+    t.mock.timers.tick(VM_STOP_MS - 1);
+    assert.deepEqual(kills, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(kills, [`killed: a VM didn't stop within ${String(VM_STOP_MS)} ms`]);
+    assert.match(log.join("\n"), /killed a student host process: a VM didn't stop/);
+  });
+
+  void it("leaves its host process alone if a disposed VM stops in time", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hosted, exit, kills } = fakeHosted(false);
+    hosted.dispose();
+    exit({ reason: "disposed" });
+    assert.deepEqual(await hosted.exited, { reason: "disposed" });
+    t.mock.timers.tick(VM_STOP_MS);
+    assert.deepEqual(kills, []);
+  });
+
+  void it("exits once its own host process is torn down", async () => {
+    const { hosted, exit, kills } = fakeHosted(true);
+    exit({ reason: "crashed" });
+    assert.deepEqual(await hosted.exited, { reason: "crashed" });
+    assert.deepEqual(kills, [undefined]);
+  });
+
+  void it("fails to exit if its own host process's teardown is incomplete", async () => {
+    const { hosted, exit } = fakeHosted(true, { complete: false, reason: "its cgroup remains" });
+    exit({ reason: "disposed" });
+    await assert.rejects(hosted.exited, (error: unknown) => {
+      assert.ok(error instanceof TeardownError);
+      assert.equal(error.message, "the sandbox host process may still run: its cgroup remains");
+      return true;
+    });
   });
 });
