@@ -56,6 +56,12 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
       unconfirmed(error);
       throw error;
     }
+    if (closed.signal.aborted) {
+      // Closed as the lease settled: the VM is still this end's to dispose of.
+      leased.dispose();
+      void leased.exited.then(undefined, unconfirmed);
+      throw closed.signal.reason as Error;
+    }
     const vmId = nextId++;
     vms.set(vmId, leased);
     void leased.exited.then((exit) => {

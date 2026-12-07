@@ -24,7 +24,7 @@ export class LocalVmProvider implements VmProvider {
   }
 
   lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    return leaseUnlessAborted(this.#boot(runtime, options), signal);
+    return leaseUnlessAborted(this.#boot(runtime, options), signal, options.role);
   }
 
   async #boot(runtime: string, options: VmOptions): Promise<Vm> {

@@ -18,7 +18,9 @@ import {
   type ProcessScope,
   TeardownError,
   type VmProvider,
+  failureOf,
   type VmRole,
+  worseFailure,
 } from "../vm.ts";
 import { compile } from "./compile.ts";
 import { grade, GRADING_STOPPED } from "./grade.ts";
@@ -136,7 +138,7 @@ async function attempt(
     };
   };
 
-  const leases = new Leases(provider, spec.runtime, jobDeadline);
+  const leases = new Leases(provider, spec.runtime, { deadline: jobDeadline, release: close });
   // Compiling gets a VM of its own: tests don't run in it.
   const students = new VmPool({
     leases,
@@ -190,10 +192,11 @@ async function attempt(
   };
 
   let ending = await run();
-  const unreleased = await release(students, leases, close);
+  const unreleased = await release(students, leases);
   jobDeadline.cancel();
-  // How the job's VMs ended decides last: a host lost then is graded
-  // again, unless one was already, and a failed teardown fails the job.
+  // How the job's VMs ended, and whether what they held was released,
+  // decides last: a host lost then is graded again, unless one was
+  // already, and anything worse fails the job (see `worseFailure`).
   if (unreleased !== undefined && !(unreleased instanceof HostLostError && ending.lost)) {
     ending = {
       status: "infrastructure_error",
@@ -207,22 +210,16 @@ async function attempt(
 }
 
 /**
- * Stops the VM `students` kept, waits until every VM of the job is torn down
- * (`leases`), then releases what they held (`close`); resolves why that
- * failed, if it did: a failed teardown first.
+ * Stops the VM `students` kept, then closes the job's `leases` (see
+ * `Leases.close`); resolves the worst of why either failed, if one did.
  */
-async function release(
-  students: VmPool,
-  leases: Leases,
-  close: () => Promise<void>,
-): Promise<unknown> {
-  let failure: unknown;
-  for (const step of [() => students.close(), () => leases.close(), close]) {
+async function release(students: VmPool, leases: Leases): Promise<Error | undefined> {
+  let failure: Error | undefined;
+  for (const step of [() => students.close(), () => leases.close()]) {
     try {
       await step();
     } catch (error) {
-      const worse = error instanceof TeardownError && !(failure instanceof TeardownError);
-      if (failure === undefined || worse) failure = error;
+      failure = worseFailure(failure, failureOf(error));
     }
   }
   return failure;

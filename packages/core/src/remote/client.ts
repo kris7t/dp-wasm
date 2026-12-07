@@ -55,6 +55,12 @@ export interface RemoteVmProviderOptions {
 export class RemoteVmProvider implements VmProvider {
   readonly #peer: RpcPeer;
   readonly #vms = new Map<number, RemoteVm>();
+  /**
+   * How VMs ended that aren't registered yet: the other end may report a
+   * VM's exit before the reply to its lease arrives, and its exit (with its
+   * output) is handed over with it.
+   */
+  readonly #earlyExits = new Map<number, VmExit>();
   readonly #exportArtifacts: boolean;
   #lost: string | undefined;
 
@@ -63,7 +69,11 @@ export class RemoteVmProvider implements VmProvider {
     this.#exportArtifacts = options.exportArtifacts ?? false;
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
-      if (event.success) this.#vms.get(event.data.vmId)?.markExited(event.data.exit);
+      if (!event.success) return;
+      const { vmId, exit } = event.data;
+      const vm = this.#vms.get(vmId);
+      if (vm === undefined) this.#earlyExits.set(vmId, exit);
+      else vm.markExited(exit);
     });
     if (options.graderRequests ?? true) {
       peer.handle("graderRequest", async (params) => {
@@ -77,6 +87,7 @@ export class RemoteVmProvider implements VmProvider {
       const detail = this.lostReason;
       for (const vm of [...this.#vms.values()]) vm.markExited({ reason: "host_lost", detail });
       this.#vms.clear();
+      this.#earlyExits.clear();
     });
   }
 
@@ -97,6 +108,12 @@ export class RemoteVmProvider implements VmProvider {
         const forget = () => this.#vms.delete(vmId);
         const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
         this.#vms.set(vmId, vm);
+        // Whatever ended it before it got here: an exit reported before the
+        // reply, or the channel closing as the reply arrived.
+        const early = this.#earlyExits.get(vmId);
+        this.#earlyExits.delete(vmId);
+        if (early !== undefined) vm.markExited(early);
+        else if (this.#peer.closed) vm.markExited({ reason: "host_lost", detail: this.lostReason });
         return vm;
       },
       (error: unknown) => {
@@ -104,7 +121,7 @@ export class RemoteVmProvider implements VmProvider {
         throw new HostLostError({ [options.role]: this.lostReason });
       },
     );
-    return leaseUnlessAborted(leasing, signal);
+    return leaseUnlessAborted(leasing, signal, options.role);
   }
 
   close(): Promise<void> {

@@ -28,7 +28,8 @@ export async function compileGraders(
   const compiled: CompiledGrader[] = [];
   for (const grader of graders) {
     const job = provider.forJob?.() ?? provider;
-    const leases = new Leases(job, runtime);
+    const release = job === provider ? undefined : () => job.close();
+    const leases = new Leases(job, runtime, release && { release });
     let failure: Error | undefined;
     try {
       compiled.push(await compileGrader(leases, grader, limits));
@@ -39,8 +40,7 @@ export async function compileGraders(
     // Its VM is torn down, and what it held released, before its artifact
     // is used: if that can't be confirmed, that matters more.
     const unreleased = await settled(leases.close());
-    const unclosed = job === provider ? undefined : await settled(job.close());
-    const error = unreleased ?? unclosed ?? failure;
+    const error = unreleased ?? failure;
     if (error !== undefined) throw error;
   }
   return compiled;

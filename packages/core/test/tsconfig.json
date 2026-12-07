@@ -2,6 +2,10 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    // Tests import internals from ../src, which belongs to another project;
+    // they run from source and emit nothing, so there is nothing to rewrite.
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
   "include": ["."],

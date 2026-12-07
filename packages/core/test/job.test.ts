@@ -1049,6 +1049,51 @@ void describe("compileGraders", () => {
     await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), HostLostError);
   });
 
+  void it("fails if the job its grader was compiled in can't be released", async () => {
+    const { provider: local } = setup({
+      g: [
+        test("t", 1, async (host) => {
+          await end(host, await begin(host, "t"), 1);
+        }),
+      ],
+    });
+    const provider: VmProvider = {
+      lease: () => Promise.reject(new Error("leases through forJob")),
+      forJob: () => ({
+        lease: (runtime, options, signal) => local.lease(runtime, options, signal),
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
+        close: () => Promise.reject(),
+      }),
+      close: () => Promise.resolve(),
+    };
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
+      message: /couldn't be released/,
+    });
+  });
+
+  void it("fails with a job that can't be released over a lost host", async () => {
+    const { provider: local } = setup({
+      g: [
+        test("t", 1, async (host) => {
+          await end(host, await begin(host, "t"), 1);
+        }),
+      ],
+    });
+    // Its one VM's host is lost, and its job's VMs can't be released.
+    const provider: VmProvider = {
+      lease: () => Promise.reject(new Error("leases through forJob")),
+      forJob: () => ({
+        lease: async (runtime, options, signal) =>
+          lostVm(await local.lease(runtime, options, signal)),
+        close: () => Promise.reject(new TeardownError("remains")),
+      }),
+      close: () => Promise.resolve(),
+    };
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), TeardownError);
+  });
+
   void it("compiles each grader once, and jobs only load the result", async () => {
     const { runtime, provider } = setup({
       g: [
@@ -1505,6 +1550,37 @@ void describe("runJob after losing a host process", () => {
     assert.equal(result.score, 1);
     assert.equal(result.retried, "the sandbox host process (host died)");
     assert.equal(jobs.attempts, 2);
+  });
+
+  void it("neither publishes nor grades again a job whose release rejected", async () => {
+    for (const reason of [undefined, new HostLostError({ student: "gone" })]) {
+      const provider = fine();
+      const unreleased: VmProvider = {
+        lease: (runtime, options, signal) => provider.lease(runtime, options, signal),
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
+        close: () => Promise.reject(reason),
+      };
+      const jobs = new JobProviders(unreleased, fine());
+      const result = await runJob(jobs, spec("S", ["g"]));
+      assert.equal(result.status, "infrastructure_error");
+      assert.equal(result.retried, undefined);
+      assert.equal(jobs.attempts, 1);
+    }
+  });
+
+  void it("grades a job again after a lost host only once its VMs are released", async () => {
+    // As above, but closing the job's VMs fails.
+    const lost = troubled((lease) => (lease === 4 ? "lose" : undefined));
+    const unreleased: VmProvider = {
+      lease: (runtime, options, signal) => lost.lease(runtime, options, signal),
+      close: () => Promise.reject(new Error("not released")),
+    };
+    const jobs = new JobProviders(unreleased, fine());
+    const result = await runJob(jobs, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.equal(result.error, "Error: what the job's VMs held couldn't be released: not released");
+    assert.equal(result.retried, undefined);
+    assert.equal(jobs.attempts, 1);
   });
 
   void it("does not turn a host lost during compilation into a compile error", async () => {

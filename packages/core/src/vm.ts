@@ -249,14 +249,16 @@ export function hostName(role: VmRole): string {
 }
 
 /**
- * The VM `leasing` gives, unless `signal` aborts first: then rejects with
- * its reason, once that VM, if any, is disposed of and torn down, so that
- * nothing of an abandoned lease remains (see {@link VmProvider.lease}); or
- * with a {@link TeardownError} if that can't be confirmed.
+ * The VM `leasing` gives, unless `signal` aborts first: then, once that VM,
+ * if any, is disposed of and torn down, so that nothing of an abandoned
+ * lease remains (see {@link VmProvider.lease}), rejects with how the lease
+ * ended badly, if it did (its host was lost, or the VM's teardown failed),
+ * for whoever owns the job's VMs to judge, or else with `signal`'s reason.
  */
 export async function leaseUnlessAborted(
   leasing: Promise<Vm>,
   signal: AbortSignal | undefined,
+  role: VmRole,
 ): Promise<Vm> {
   if (signal === undefined) return leasing;
   const { promise: aborted, resolve: abort } = Promise.withResolvers<typeof ABORTED>();
@@ -271,16 +273,45 @@ export async function leaseUnlessAborted(
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-  // A lease that failed left nothing, unless its teardown failed.
   const late = await leasing.catch((error: unknown) => {
-    if (error instanceof TeardownError) throw error;
+    if (error instanceof TeardownError || error instanceof HostLostError) throw error;
     return undefined;
   });
   if (late !== undefined) {
     late.dispose();
-    await late.exited;
+    const exit = await late.exited;
+    if (exit.reason === "host_lost")
+      throw new HostLostError({ [role]: exit.detail ?? HOST_EXITED });
   }
   throw signal.reason as Error;
+}
+
+/**
+ * Of two ways something failed (either may be `undefined`), the one that
+ * matters more: a failed teardown ({@link TeardownError}: what ran may still
+ * run), then any other failure, then a lost host ({@link HostLostError},
+ * which only has the job graded again). Of two alike, the first.
+ */
+export function worseFailure(
+  first: Error | undefined,
+  second: Error | undefined,
+): Error | undefined {
+  return severity(second) > severity(first) ? second : first;
+}
+
+/**
+ * What a rejection means as a failure: an `Error` as it is; anything else,
+ * even `undefined`, as an `Error` all the same: whatever rejected failed.
+ */
+export function failureOf(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error("failed without a reason", { cause: reason });
+}
+
+function severity(failure: Error | undefined): number {
+  if (failure === undefined) return 0;
+  if (failure instanceof HostLostError) return 1;
+  if (failure instanceof TeardownError) return 3;
+  return 2;
 }
 
 const ABORTED: unique symbol = Symbol("aborted");
