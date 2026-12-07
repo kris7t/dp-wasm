@@ -182,6 +182,10 @@ void describe("PopcornRuntime", () => {
         deinit() {
           this.failBoot?.(new Error("VM exited"));
         }
+        // A call Popcorn never ends, as one whose reply it failed on.
+        tryCall() {
+          return new Promise(() => undefined);
+        }
       }`,
     );
     const bundleUrl = pathToFileURL(`${dir}/`);
@@ -235,9 +239,28 @@ void describe("PopcornRuntime", () => {
     const long = "y".repeat(10_000);
     for (const [data, detail] of [
       [{ type: long, payload: {} }, /^the VM sent y+\n… \(truncated\), which the sandbox refuses$/],
-      [{ type: "otp:message", payload: "fail" }, /^Popcorn failed on the VM's otp:message: x+$/],
-      [{ type: "otp:error", payload: { kind: "error", data: long } }, /^error: y+$/],
-      [{ type: "otp:error", payload: { kind: "abort", data: 1n } }, /^abort: \(unprintable\)$/],
+      [
+        { type: "otp:message", payload: "fail" },
+        /^Popcorn failed on the VM's otp:message: x+\n… \(truncated\)$/,
+      ],
+      [
+        { type: "otp:error", payload: { kind: "error", data: long } },
+        /^error: y+\n… \(truncated\)$/,
+      ],
+      [{ type: "otp:error", payload: { kind: "exit", data: 3 } }, /^exit: 3$/],
+      [{ type: "otp:error", payload: { kind: "abort", data: 1n } }, /^abort: \(a bigint\)$/],
+      [{ type: "otp:error", payload: { kind: "exit", data: [1, 2] } }, /^exit: \(an array\)$/],
+      // Only known fields, one level deep, of however large an object.
+      [
+        {
+          type: "otp:error",
+          payload: {
+            kind: "error",
+            data: { huge: new Array(100_000).fill(long), data: { a: 1 }, url: long, message: "no" },
+          },
+        },
+        /^error: \{message: no, url: y+\n… \(truncated\), data: \(an object\)\}$/,
+      ],
     ] as const) {
       const { vm } = await send(data);
       const exit = await vm.exited;
@@ -262,11 +285,30 @@ void describe("PopcornRuntime", () => {
     popcorn.vmWorker.dispatchEvent(
       new MessageEvent("message", { data: { type: "popcorn:boot-fail", payload } }),
     );
-    await assert.rejects(booting, { message: "VM exited" });
+    // Its caller learns the cause too, not Popcorn's "VM exited".
+    const cause = /^boot failed: vm:exited: \{reason: exit, data: x+\n… \(truncated\)\}$/;
+    await assert.rejects(booting, { message: cause });
     const exit = await adopted[0]?.exited;
     assert.equal(exit?.reason, "crashed");
-    assert.match(exit.detail ?? "", /^boot failed: vm:exited: \{"reason":"exit","data":"x+$/);
+    assert.match(exit.detail ?? "", cause);
     assert.ok((exit.detail ?? "").length <= 1100);
     assert.deepEqual([popcorn.handled, popcorn.bootListener], [[], []]);
+  });
+
+  void it("ends an operation in progress when the VM stops, also one Popcorn leaves pending", async (t) => {
+    const { send } = await recordingBundle(t);
+    const { vm, popcorn } = await send({ type: "otp:message", payload: { a: 1 } });
+    const compiling = vm.compile("defmodule A do end", "a.ex", 60_000);
+    popcorn.vmWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "otp:message", payload: "fail" } }),
+    );
+    const detail = /^Popcorn failed on the VM's otp:message: x+/;
+    const outcome = await compiling;
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.failure.kind, "crashed");
+    assert.match(outcome.failure.detail ?? "", detail);
+    const exit = await vm.exited;
+    assert.equal(exit.reason, "crashed");
+    assert.match(exit.detail ?? "", detail);
   });
 });

@@ -154,15 +154,55 @@ const VM_EVENT_TYPES: ReadonlySet<unknown> = new Set(
 /** At most this much of anything the VM sends goes into a VM's exit detail. */
 const MAX_DETAIL = 1000;
 
-/** `data` from the VM, as text for a diagnostic, whatever it is. */
-function describe(data: unknown): string {
-  if (typeof data === "string") return data;
-  try {
-    // `undefined` for `undefined` and functions, whatever the types say.
-    const json = JSON.stringify(data) as string | undefined;
-    return json ?? String(data);
-  } catch {
-    return "(unprintable)";
+/**
+ * The fields of an object from the VM that a description shows: those of
+ * Popcorn's errors (`PopcornError` in its `index.mjs`), such as a missing
+ * asset's `url` or an exit's `reason` and code (`data`).
+ */
+const DESCRIBED_FIELDS = [
+  "reason",
+  "kind",
+  "message",
+  "url",
+  "name",
+  "targetName",
+  "operation",
+  "timeoutMs",
+  "data",
+];
+
+/** At most this much of each field goes into a description. */
+const MAX_FIELD = 200;
+
+/**
+ * `data` from the VM as text for a diagnostic, of at most `maxLength`
+ * characters, in time and memory independent of its size: a string cut
+ * short, a number or boolean as it is, and an object as its
+ * {@link DESCRIBED_FIELDS} (one level deep); anything else as what it is.
+ */
+function describe(data: unknown, maxLength = MAX_DETAIL): string {
+  switch (typeof data) {
+    case "string":
+      return truncate(data, maxLength);
+    case "number":
+    case "boolean":
+    case "undefined":
+      return String(data);
+    case "object": {
+      if (data === null) return "null";
+      if (Array.isArray(data)) return "(an array)";
+      const fields: string[] = [];
+      for (const field of DESCRIBED_FIELDS) {
+        if (!Object.hasOwn(data, field)) continue;
+        const value: unknown = (data as Record<string, unknown>)[field];
+        const nested = typeof value === "object" && value !== null;
+        fields.push(`${field}: ${nested ? "(an object)" : describe(value, MAX_FIELD)}`);
+      }
+      return truncate(fields.length === 0 ? "(an object)" : `{${fields.join(", ")}}`, maxLength);
+    }
+    default:
+      // A BigInt's digits take time to compute; functions and symbols don't clone.
+      return `(a ${typeof data})`;
   }
 }
 
@@ -235,6 +275,12 @@ class PopcornVm implements Vm {
   readonly #artifactBytes: number;
   #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
+  /**
+   * Resolves as the VM stops, with how, before its worker has: operations
+   * end then, also where Popcorn would leave them pending (it forgets a call
+   * before it reads the reply, so a reply it fails on ends nothing).
+   */
+  readonly #halted = Promise.withResolvers<VmExit>();
   /** Resolves once the VM's worker has stopped, after it was terminated. */
   readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
@@ -256,7 +302,7 @@ class PopcornVm implements Vm {
         this.#write("stderr", chunk);
       },
       onError: (event) => {
-        const data = describe(event.data).slice(0, MAX_DETAIL).trim();
+        const data = describe(event.data).trim();
         // Popcorn shuts the VM down itself after this callback, and asserts
         // that it is still running, so don't call deinit() here.
         this.#stop({ reason: "crashed", detail: `${event.kind}: ${data}` }, false);
@@ -271,9 +317,18 @@ class PopcornVm implements Vm {
       this.#filterVmEvents(worker);
       // `Popcorn.init()` would refuse to start without eval, which only the
       // (disabled) JS interop needs; `boot()` skips that check.
-      await popcorn.boot();
+      const booting = popcorn.boot();
+      booting.catch(() => undefined);
+      // Stopping the VM fails Popcorn's boot (deinit() settles it), or ends
+      // the wait if Popcorn wouldn't.
+      await Promise.race([booting, this.#halted.promise]);
+      if (this.#currentExit() !== undefined) throw new Error("the VM stopped while booting");
       workers.booted(worker);
     })().catch((error: unknown) => {
+      // Fails with the reason the VM stopped for, e.g. the worker's cause of
+      // a failed boot, rather than Popcorn's "VM exited".
+      const exit = this.#currentExit();
+      if (exit !== undefined) throw new Error(exit.detail ?? exit.reason, { cause: error });
       this.#stop({ reason: "crashed", detail: `boot failed: ${String(error)}` });
       throw error;
     });
@@ -438,9 +493,16 @@ class PopcornVm implements Vm {
     return this.#parseReply(schema, String(request[0]), result);
   }
 
+  /** Ends when the VM stops, if Popcorn doesn't end it first (see {@link #halted}). */
   #invoke(request: unknown[], timeoutMs = MAX_TIMER_MS): Promise<PopcornResult<unknown>> {
     const bridgeTimeout = Math.min(MAX_TIMER_MS, Math.ceil(timeoutMs) + BRIDGE_SLACK_MS);
-    return this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout });
+    return Promise.race([
+      this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout }),
+      this.#halted.promise.then((exit): PopcornResult<unknown> => ({
+        ok: false,
+        error: { message: exit.detail ?? exit.reason },
+      })),
+    ]);
   }
 
   #parseReply<T>(
@@ -500,7 +562,7 @@ class PopcornVm implements Vm {
         // all the same: deinit() settles it.
         event.stopImmediatePropagation();
         const { t, data: cause } = (data as { payload: { t: string; data: unknown } }).payload;
-        const detail = describe(cause).slice(0, MAX_DETAIL);
+        const detail = describe(cause);
         this.#stop({ reason: "crashed", detail: `boot failed: ${truncate(t, 100)}: ${detail}` });
         return;
       }
@@ -510,7 +572,7 @@ class PopcornVm implements Vm {
         const reason = describe(error instanceof Error ? error.message : error);
         this.#stop({
           reason: "crashed",
-          detail: `Popcorn failed on the VM's ${String(name)}: ${reason.slice(0, MAX_DETAIL)}`,
+          detail: `Popcorn failed on the VM's ${String(name)}: ${reason}`,
         });
       }
     });
@@ -538,6 +600,7 @@ class PopcornVm implements Vm {
     if (this.#exit !== undefined) return;
     const stopped = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
     this.#exit = stopped;
+    this.#halted.resolve(stopped);
     if (deinit) {
       try {
         this.#popcorn.deinit();
