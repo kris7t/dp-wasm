@@ -936,14 +936,19 @@ void describe(
           {:ok, _} = Application.ensure_all_started(:leftover)
           # Not reset, so it shows whether the next test runs in this VM.
           :persistent_term.put(:leftover_vm, true)
+          # The test's session, and a process linked to it.
+          :persistent_term.put(:leftover_session, self())
+          {:ok, _} = Agent.start_link(fn -> nil end, name: :leftover_linked)
           IO.puts("first")
           :ok
         end
 
         def found do
           IO.puts("second")
+          session = :persistent_term.get(:leftover_session, nil)
           {:persistent_term.get(:leftover_vm, false), Process.whereis(:leftover) != nil,
-           Process.whereis(:leftover_app) != nil}
+           Process.whereis(:leftover_app) != nil, session != nil and Process.alive?(session),
+           Process.whereis(:leftover_linked) != nil}
         end
       end
       `;
@@ -970,10 +975,11 @@ void describe(
         `,
       });
       const modes = [
-        ["process", "{false, false, false}"],
-        ["vm", "{false, false, false}"],
-        ["reset", "{true, false, false}"],
-        ["none", "{true, true, true}"],
+        ["process", "{false, false, false, false, false}"],
+        ["vm", "{false, false, false, false, false}"],
+        ["reset", "{true, false, false, false, false}"],
+        // The last test's session is over, but what it linked to lives on.
+        ["none", "{true, true, true, false, true}"],
       ] as const;
       for (const [student, expected] of modes) {
         const result = await runJob(pool, {

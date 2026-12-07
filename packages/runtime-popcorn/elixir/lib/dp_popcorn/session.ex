@@ -18,6 +18,31 @@ defmodule DpPopcorn.Session do
     end)
   end
 
+  @stop_timeout 1_000
+
+  @doc """
+  Ends the session, with the values it keeps, and returns once it is gone.
+  It exits normally, so processes the submission linked to it live on, as
+  they would after a normal program's caller returned. Between tests it has
+  no request to finish; if it doesn't end in time anyway, it is killed.
+  """
+  @spec stop(pid()) :: :ok
+  def stop(session) do
+    ref = Process.monitor(session)
+    send(session, :dp_stop)
+
+    receive do
+      {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+    after
+      @stop_timeout ->
+        Process.exit(session, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+        end
+    end
+  end
+
   @doc "Runs a request in the session and returns the encoded result."
   @spec request(pid(), tuple()) :: {:ok | :error, term()}
   def request(session, request) do
@@ -40,6 +65,9 @@ defmodule DpPopcorn.Session do
         {result, table} = run(request, table)
         send(from, {:dp_reply, ref, result})
         loop(table)
+
+      :dp_stop ->
+        :ok
     end
   end
 

@@ -6,7 +6,7 @@ defmodule DpPopcorn.Server do
 
     * `["compile", source, file]` (student VM)
     * `["load", artifact]` (student VM): loads the submission, unless this
-      VM already has it, and starts the test's session
+      VM already has it, and starts the test's session, ending the last one
     * `["call", payload]` (student VM): a call, next or fetch request
     * `["compileGrader", source, file, include, compile_only]` (grader VM),
       with files as `[file, source]` pairs: compiles the compile-only files
@@ -30,7 +30,7 @@ defmodule DpPopcorn.Server do
   """
   use GenServer
 
-  alias DpPopcorn.{Reset, Student}
+  alias DpPopcorn.{Reset, Session, Student}
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: :dp_runner)
 
@@ -42,10 +42,13 @@ defmodule DpPopcorn.Server do
     do: async(from, fn -> Student.compile(source, file) end, state)
 
   def handle_call(["load", artifact], _from, state) do
+    # Without a reset since, the last test's session would otherwise keep
+    # what it kept for that test (see `DpPopcorn.Session.stop/1`).
+    if state.session, do: Session.stop(state.session)
     # Before the submission loads, so that resetting unloads it.
     scope = state.scope || Reset.scope()
     hash = :erlang.md5(artifact)
-    state = %{state | scope: scope}
+    state = %{state | session: nil, scope: scope}
 
     case Student.load(artifact, scope, state.loaded == hash) do
       {:ok, session} -> {:reply, %{ok: true}, %{state | session: session, loaded: hash}}
