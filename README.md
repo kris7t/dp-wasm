@@ -1,5 +1,9 @@
 # dp-wasm
 
+[![CI](https://github.com/kris7t/dp-wasm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kris7t/dp-wasm/actions/workflows/ci.yml?query=branch%3Amain)
+[![Container image](https://img.shields.io/badge/ghcr.io-kris7t%2Fdp--wasm-blue?logo=docker&logoColor=white)](https://github.com/kris7t/dp-wasm/pkgs/container/dp-wasm)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Sandboxed grading of student programs in WebAssembly language runtimes
 (Elixir via Popcorn now, SWI-Prolog next).
 
