@@ -27,7 +27,46 @@ const worker = new Worker(new URL("instantiate.mjs", location.href));
 worker.onmessage = (event) => postMessage(event.data);
 `;
 
+/** Starts `instantiate.mjs` when asked to, and passes its answer on. */
+const ON_REQUEST = `
+onmessage = () => {
+  const worker = new Worker(new URL("instantiate.mjs", location.href));
+  worker.onmessage = (event) => postMessage(event.data);
+};
+postMessage("ready");
+`;
+
+/**
+ * Tries to start a worker of its own, without the permission model, then
+ * through the shim, and posts how each went.
+ */
+const ESCAPE = `
+const { Worker: NodeWorker } = await import("node:worker_threads");
+let direct;
+try {
+  new NodeWorker("0", { eval: true, execArgv: [] }).terminate();
+  direct = "started";
+} catch (error) {
+  direct = error.code;
+}
+const worker = new Worker(new URL("instantiate.mjs", location.href));
+worker.onmessage = (event) => postMessage({ direct, shim: event.data });
+`;
+
 type Compile = (bytes: Uint8Array) => Promise<unknown>;
+
+/** The first `error` event of `worker`'s, within 10 s. */
+function firstError(worker: ShimWorker): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("no error from the worker"));
+    }, 10_000);
+    worker.addEventListener("error", (event) => {
+      clearTimeout(timer);
+      resolve((event as Event & { message: string }).message);
+    });
+  });
+}
 
 /** The first message from `worker`, within 10 s. */
 function firstMessage(worker: ShimWorker): Promise<unknown> {
@@ -56,6 +95,8 @@ void describe("web worker shim", () => {
     await writeFile(join(dir, "answer.wasm"), ANSWER_WASM);
     await writeFile(join(dir, "instantiate.mjs"), INSTANTIATE);
     await writeFile(join(dir, "nested.mjs"), NESTED);
+    await writeFile(join(dir, "on-request.mjs"), ON_REQUEST);
+    await writeFile(join(dir, "escape.mjs"), ESCAPE);
   });
 
   after(async () => {
@@ -125,6 +166,35 @@ void describe("web worker shim", () => {
       assert.deepEqual(await firstMessage(worker), [1, "a"]);
     } finally {
       worker.terminate();
+    }
+  });
+
+  void it("stops a sealed worker whose thread asks for another", async () => {
+    const worker = new ShimWorker(pathToFileURL(join(dir, "on-request.mjs")));
+    assert.equal(await firstMessage(worker), "ready");
+    worker.seal();
+    const error = firstError(worker);
+    worker.postMessage("start");
+    assert.match(await error, /asked for a worker .*instantiate\.mjs.* after the VM booted/);
+    await worker.stopped;
+  });
+
+  void it("starts threads that can't start workers themselves under the permission model", async () => {
+    const root = join(import.meta.dirname, "../../..");
+    installWebWorkerGlobals({
+      execArgv: [
+        "--permission",
+        `--allow-fs-read=${join(root, "*")}`,
+        `--allow-fs-read=${join(dir, "*")}`,
+      ],
+    });
+    const worker = new ShimWorker(pathToFileURL(join(dir, "escape.mjs")));
+    try {
+      assert.deepEqual(await firstMessage(worker), { direct: "ERR_ACCESS_DENIED", shim: 42 });
+    } finally {
+      worker.terminate();
+      installWebWorkerGlobals();
+      await worker.stopped;
     }
   });
 });

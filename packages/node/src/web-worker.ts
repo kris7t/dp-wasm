@@ -3,324 +3,292 @@
  * Emscripten-built runtimes (`-sENVIRONMENT=worker`), such as Popcorn's VM
  * worker and its pthread workers.
  *
- * On the main thread, {@link installWebWorkerGlobals} provides `Worker` and a
- * `fetch` that serves `file:` URLs (and nothing else). Started as a
- * worker_threads entry point, this module emulates a
- * `DedicatedWorkerGlobalScope` and then imports the real worker module.
+ * Only the main thread starts threads. There, {@link installWebWorkerGlobals}
+ * provides `Worker` ({@link ShimWorker}) and a `fetch` that serves `file:`
+ * URLs (and nothing else). Threads run `worker-scope.ts`, which emulates a
+ * `DedicatedWorkerGlobalScope`. A thread's `Worker` asks the main thread to
+ * start the thread for it, which it does until the {@link ShimWorker} the
+ * thread descends from is sealed; threads can't start one themselves when
+ * the permission model denies them (see {@link WebWorkerOptions.execArgv}).
  */
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isMainThread,
   MessageChannel,
   MessagePort,
-  parentPort,
   Worker as NodeWorker,
-  workerData,
 } from "node:worker_threads";
 
-const MIME_TYPES: Record<string, string> = {
-  ".wasm": "application/wasm",
-  ".mjs": "text/javascript",
-  ".js": "text/javascript",
-  ".json": "application/json",
-};
+import * as z from "zod";
 
-interface ShimWorkerData {
-  url: string;
-  name: string;
-  /** Where to ask for compiled Wasm modules: {@link compiledWasm}. */
-  wasmPort: MessagePort;
+import {
+  contain,
+  errorEvent,
+  installWebGlobals,
+  type MainReply,
+  type MainRequest,
+  ShimMessageEvent,
+  type ThreadData,
+  type Transfer,
+  transferList,
+} from "./worker-scope.ts";
+
+export interface WebWorkerOptions {
+  /**
+   * Node options for every thread that {@link ShimWorker}s start, in place
+   * of this process's. Under the permission model, `["--permission"]` gives
+   * threads the files this process may read and nothing else: no workers,
+   * child processes or writes. A worker's options replace the process's
+   * permissions rather than narrowing them, so a thread that may start
+   * workers can start one with any permissions, or none.
+   */
+  execArgv?: readonly string[];
 }
 
-interface WasmRequest {
-  id: number;
-  href: string;
-}
+/** A thread's {@link MainRequest}: untrusted, since threads run VMs. */
+const ThreadRequest = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wasm"), id: z.number(), href: z.string() }),
+  z.object({
+    kind: z.literal("start"),
+    id: z.number(),
+    url: z.string(),
+    name: z.string(),
+    link: z.instanceof(MessagePort),
+  }),
+  z.object({ kind: z.literal("terminate"), id: z.number() }),
+]) satisfies z.ZodType<MainRequest>;
 
-type WasmReply = { id: number; module: WebAssembly.Module } | { id: number; error: string };
+/** The module threads run. */
+const THREAD_ENTRY = join(
+  import.meta.dirname,
+  `worker-scope${import.meta.filename.endsWith(".ts") ? ".ts" : ".js"}`,
+);
 
-/** The `file:` URL each response of the `fetch` shim was read from. */
-const fileResponses = new WeakMap<Response, string>();
-
-/** Compiled modules by `file:` URL, on the main thread. */
+/** Compiled modules by `file:` URL. */
 const wasmModules = new Map<string, Promise<WebAssembly.Module>>();
 
-/** This worker's channel to its parent's {@link compiledWasm}, or `null` on the main thread. */
-let wasmParent: {
-  port: MessagePort;
-  nextId: number;
-  pending: Map<number, PromiseWithResolvers<WebAssembly.Module>>;
-} | null = null;
+/** Options for threads ({@link installWebWorkerGlobals}). */
+let threadExecArgv: readonly string[] | undefined;
 
 /**
  * The compiled module of the `.wasm` file at `href`, compiled once per
- * process and shared by every worker in it. Compiling a runtime takes more
+ * process and shared by every thread in it. Compiling a runtime takes more
  * CPU than starting it: V8 compiles it in the background, and optimizes its
  * hot functions again in each new module. A shared module keeps the
  * optimized code, so each VM after the first starts with it. Compiled code is
  * immutable; each instance still gets its own memory.
  */
 function compiledWasm(href: string): Promise<WebAssembly.Module> {
-  if (wasmParent !== null) {
-    const id = wasmParent.nextId++;
-    const request = Promise.withResolvers<WebAssembly.Module>();
-    wasmParent.pending.set(id, request);
-    wasmParent.port.postMessage({ id, href } satisfies WasmRequest);
-    return request.promise;
-  }
   let module = wasmModules.get(href);
   if (module === undefined) {
-    module = readFile(fileURLToPath(href)).then((bytes) => WebAssembly.compile(bytes));
+    // Rejects, rather than throws, for a URL that isn't a file's: threads ask for these.
+    module = (async () => WebAssembly.compile(await readFile(fileURLToPath(href))))();
     module.catch(() => wasmModules.delete(href));
     wasmModules.set(href, module);
   }
   return module;
 }
 
-/** Answers a child worker's requests for compiled modules. */
-function serveWasm(port: MessagePort): void {
-  port.on("message", (request: WasmRequest) => {
-    compiledWasm(request.href).then(
-      (module) => {
-        port.postMessage({ id: request.id, module } satisfies WasmReply);
-      },
-      (error: unknown) => {
-        port.postMessage({ id: request.id, error: String(error) } satisfies WasmReply);
-      },
-    );
-  });
-  port.unref();
-}
-
-/** Lets the worker ask its parent, through `port`, for compiled modules. */
-function useParentWasm(port: MessagePort): void {
-  const parent = {
-    port,
-    nextId: 0,
-    pending: new Map<number, PromiseWithResolvers<WebAssembly.Module>>(),
-  };
-  port.on("message", (reply: WasmReply) => {
-    const request = parent.pending.get(reply.id);
-    parent.pending.delete(reply.id);
-    if ("module" in reply) request?.resolve(reply.module);
-    else request?.reject(new WebAssembly.CompileError(reply.error));
-  });
-  port.unref();
-  wasmParent = parent;
-}
-
 /**
- * Makes `WebAssembly.instantiateStreaming` and `compileStreaming` use
- * {@link compiledWasm} for responses of the `fetch` shim.
+ * The threads of a {@link ShimWorker}: its own, and those started for it and
+ * for them, all by the main thread. Node would stop a thread's nested
+ * workers with it; these aren't nested, so the tree stops them itself.
  */
-function installWasmCache(): void {
-  const { instantiateStreaming, compileStreaming } = WebAssembly;
-  const fileHref = async (source: Response | PromiseLike<Response>) => {
-    const response = await source;
-    return { response, href: fileResponses.get(response) };
-  };
-  WebAssembly.compileStreaming = async (source) => {
-    const { response, href } = await fileHref(source);
-    return href === undefined ? compileStreaming(response) : compiledWasm(href);
-  };
-  WebAssembly.instantiateStreaming = async (source, imports) => {
-    const { response, href } = await fileHref(source);
-    if (href === undefined) return instantiateStreaming(response, imports);
-    const module = await compiledWasm(href);
-    return { module, instance: await WebAssembly.instantiate(module, imports) };
-  };
-}
+class ThreadTree {
+  /** Resolves once the tree is terminated and all of its threads have stopped. */
+  readonly stopped: Promise<void>;
+  readonly #threads = new Set<NodeWorker>();
+  /** Fails the tree's worker: called once at most, and not after it is terminated. */
+  readonly #fail: (reason: string) => void;
+  #resolveStopped!: () => void;
+  #sealed = false;
+  #closed = false;
 
-type Transfer = Transferable[] | StructuredSerializeOptions | undefined;
+  constructor(fail: (reason: string) => void) {
+    this.#fail = fail;
+    this.stopped = new Promise((resolve) => {
+      this.#resolveStopped = resolve;
+    });
+  }
 
-function transferList(transfer: Transfer): readonly Transferable[] {
-  if (transfer === undefined) return [];
-  if (Array.isArray(transfer)) return transfer;
-  return transfer.transfer ?? [];
-}
+  /**
+   * Starts a thread running `url`, which talks to the thread that asked for
+   * it over `link`, or to the main thread over `parentPort` if `null`.
+   */
+  start(url: string, name: string, link: MessagePort | null): NodeWorker {
+    const main = new MessageChannel();
+    const data: ThreadData = { url, name, main: main.port2, link };
+    const thread = new NodeWorker(THREAD_ENTRY, {
+      workerData: data,
+      transferList: link === null ? [main.port2] : [main.port2, link],
+      ...(threadExecArgv === undefined ? {} : { execArgv: [...threadExecArgv] }),
+    });
+    this.#threads.add(thread);
+    const started = this.#serve(main.port1);
+    thread.once("exit", () => {
+      main.port1.close();
+      // The threads it started stop with it, as nested workers would; and
+      // the whole tree with the worker's own thread.
+      for (const child of started.values()) void child.terminate();
+      if (link === null) this.terminate();
+      this.#threads.delete(thread);
+      this.#settle();
+    });
+    // A running VM must not keep the process alive on its own.
+    thread.unref();
+    return thread;
+  }
 
-/**
- * Runs an event handler without letting its exceptions escape: in a browser
- * they would only be reported, while in Node they would end the process and
- * every other VM in it.
- */
-function contain(handler: () => unknown): void {
-  try {
-    handler();
-  } catch (error) {
-    console.error("[worker] event handler failed:", error);
+  /** Refuses the tree's threads any more threads: a thread that asks for one fails the tree. */
+  seal(): void {
+    this.#sealed = true;
+  }
+
+  terminate(): void {
+    this.#closed = true;
+    for (const thread of this.#threads) void thread.terminate();
+    this.#settle();
+  }
+
+  #settle(): void {
+    if (this.#closed && this.#threads.size === 0) this.#resolveStopped();
+  }
+
+  /** Fails the tree's worker and stops it, unless it is already stopping. */
+  #refuse(reason: string): void {
+    if (this.#closed) return;
+    this.#fail(reason);
+    this.terminate();
+  }
+
+  /** Answers a thread's requests; returns the threads started for it, by request id. */
+  #serve(port: MessagePort): Map<number, NodeWorker> {
+    const started = new Map<number, NodeWorker>();
+    port.on("message", (message: unknown) => {
+      const parsed = ThreadRequest.safeParse(message);
+      if (!parsed.success) {
+        this.#refuse("a thread sent the main thread an invalid request");
+        return;
+      }
+      const request = parsed.data;
+      switch (request.kind) {
+        case "wasm":
+          compiledWasm(request.href).then(
+            (module) => {
+              port.postMessage({ kind: "wasm", id: request.id, module } satisfies MainReply);
+            },
+            (error: unknown) => {
+              const reply: MainReply = { kind: "wasm", id: request.id, error: String(error) };
+              port.postMessage(reply);
+            },
+          );
+          return;
+        case "start":
+          this.#startFor(port, started, request);
+          return;
+        case "terminate":
+          void started.get(request.id)?.terminate();
+          return;
+      }
+    });
+    port.unref();
+    return started;
+  }
+
+  #startFor(
+    port: MessagePort,
+    started: Map<number, NodeWorker>,
+    request: Extract<MainRequest, { kind: "start" }>,
+  ): void {
+    const { id, url, name, link } = request;
+    let problem: string | null = null;
+    if (this.#sealed) problem = `a thread asked for a worker (${url}) after the VM booted`;
+    else if (!URL.canParse(url) || new URL(url).protocol !== "file:")
+      problem = `a thread asked for a worker that isn't a file (${url})`;
+    else if (started.has(id)) problem = "a thread reused a worker id";
+    if (this.#closed || problem !== null) {
+      link.close();
+      if (problem !== null) this.#refuse(problem);
+      return;
+    }
+    let child: NodeWorker;
+    try {
+      child = this.start(url, name, link);
+    } catch (error) {
+      port.postMessage({ kind: "error", id, message: String(error) } satisfies MainReply);
+      return;
+    }
+    started.set(id, child);
+    child.on("error", (error: Error) => {
+      port.postMessage({ kind: "error", id, message: error.message } satisfies MainReply);
+    });
+    child.once("exit", () => started.delete(id));
   }
 }
 
-/** `self.location` inside shimmed workers; undefined on the main thread. */
-function baseHref(): string | undefined {
-  return (globalThis as unknown as { location?: { href: string } }).location?.href;
-}
-
 /**
- * The part of `MessageEvent` that workers use. Node's own `MessageEvent`
- * loads undici on first use, which costs every new worker thread about as
- * much CPU as starting it.
+ * A Web `Worker` backed by worker threads: its own, and those it asks for,
+ * which the main thread starts too. Main thread only.
  */
-class ShimMessageEvent extends Event {
-  readonly data: unknown;
-
-  constructor(data: unknown) {
-    super("message");
-    this.data = data;
-  }
-}
-
-/** A Web `Worker` backed by a worker thread. */
 export class ShimWorker extends EventTarget {
   /**
-   * Resolves once the thread has stopped, after the workers it started:
-   * Node stops them with it. Not part of the Web API, where `terminate()`
-   * gives no sign of when that is.
+   * Resolves once the worker's threads have stopped, after it was
+   * terminated: its own and the ones started for it. Not part of the Web
+   * API, where `terminate()` gives no sign of when that is.
    */
   readonly stopped: Promise<void>;
-  readonly #worker: NodeWorker;
+  readonly #tree: ThreadTree;
+  readonly #thread: NodeWorker;
   onmessage: ((event: ShimMessageEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
 
   constructor(url: string | URL, options: { name?: string } = {}) {
     super();
-    const href = new URL(url, baseHref()).href;
-    const wasm = new MessageChannel();
-    serveWasm(wasm.port1);
-    const data: ShimWorkerData = { url: href, name: options.name ?? "", wasmPort: wasm.port2 };
-    this.#worker = new NodeWorker(new URL(import.meta.url), {
-      workerData: data,
-      transferList: [wasm.port2],
+    if (!isMainThread) throw new Error("only the main thread starts worker threads");
+    this.#tree = new ThreadTree((reason) => {
+      this.#error(new Error(reason));
     });
-    this.stopped = new Promise((resolve) => {
-      this.#worker.once("exit", () => {
-        wasm.port1.close();
-        resolve();
-      });
-    });
-    this.#worker.on("message", (data: unknown) => {
+    this.#thread = this.#tree.start(new URL(url).href, options.name ?? "", null);
+    this.stopped = this.#tree.stopped;
+    this.#thread.on("message", (data: unknown) => {
       const event = new ShimMessageEvent(data);
       contain(() => this.onmessage?.(event));
       contain(() => this.dispatchEvent(event));
     });
-    this.#worker.on("error", (error: Error) => {
-      const event = Object.assign(new Event("error"), { error, message: error.message });
-      contain(() => this.onerror?.(event));
-      contain(() => this.dispatchEvent(event));
+    this.#thread.on("error", (error: Error) => {
+      this.#error(error);
     });
-    // A running VM must not keep the process alive on its own.
-    this.#worker.unref();
+  }
+
+  /**
+   * Refuses the worker's threads any more workers from now on: one that asks
+   * for one stops the worker, with an `error` event. Not part of the Web API.
+   */
+  seal(): void {
+    this.#tree.seal();
   }
 
   postMessage(message: unknown, transfer?: Transfer): void {
-    this.#worker.postMessage(message, transferList(transfer) as never);
+    this.#thread.postMessage(message, transferList(transfer) as never);
   }
 
   terminate(): void {
-    void this.#worker.terminate();
+    this.#tree.terminate();
+  }
+
+  #error(error: Error): void {
+    const event = errorEvent(error);
+    contain(() => this.onerror?.(event));
+    contain(() => this.dispatchEvent(event));
   }
 }
 
-/** `fetch` for `file:` URLs; everything else is refused. */
-function installFileFetch(): void {
-  globalThis.fetch = async (input: RequestInfo | URL): Promise<Response> => {
-    const url = new URL(input instanceof Request ? input.url : String(input), baseHref());
-    if (url.protocol !== "file:") throw new TypeError(`fetch is disabled: ${url.href}`);
-    const path = fileURLToPath(url);
-    try {
-      const body = await readFile(path);
-      const type = MIME_TYPES[extname(path)] ?? "application/octet-stream";
-      const response = new Response(body, { status: 200, headers: { "Content-Type": type } });
-      fileResponses.set(response, url.href);
-      return response;
-    } catch {
-      return new Response(null, { status: 404 });
-    }
-  };
-}
-
-/** Removes network APIs that nothing in a VM legitimately needs. */
-function removeNetworkApis(): void {
-  const scope = globalThis as Record<string, unknown>;
-  for (const api of ["WebSocket", "EventSource", "XMLHttpRequest"])
-    Reflect.deleteProperty(scope, api);
-}
-
-/** Installs `Worker` and a `file:`-only `fetch` on the main thread. */
-export function installWebWorkerGlobals(): void {
+/** Installs `Worker` and a `file:`-only `fetch`, and removes network APIs. */
+export function installWebWorkerGlobals(options: WebWorkerOptions = {}): void {
+  if (!isMainThread) throw new Error("only the main thread starts worker threads");
+  threadExecArgv = options.execArgv;
   (globalThis as { Worker?: unknown }).Worker = ShimWorker;
-  installFileFetch();
-  installWasmCache();
-  removeNetworkApis();
-}
-
-async function runAsWorker(
-  data: ShimWorkerData,
-  port: NonNullable<typeof parentPort>,
-): Promise<void> {
-  const scope = globalThis as Record<string, unknown>;
-  const events = new EventTarget();
-  // Only its existence matters: Emscripten checks for it to detect workers.
-  // eslint-disable-next-line @typescript-eslint/no-extraneous-class
-  class WorkerGlobalScope {}
-
-  scope["WorkerGlobalScope"] = WorkerGlobalScope;
-  scope["self"] = globalThis;
-  // Emscripten recognizes its pthread workers by name ("em-pthread").
-  scope["name"] = data.name;
-  scope["location"] = new URL(data.url);
-  scope["Worker"] = ShimWorker;
-  scope["addEventListener"] = events.addEventListener.bind(events);
-  scope["removeEventListener"] = events.removeEventListener.bind(events);
-  scope["dispatchEvent"] = events.dispatchEvent.bind(events);
-  scope["postMessage"] = (message: unknown, transfer?: Transfer) => {
-    port.postMessage(message, transferList(transfer) as never);
-  };
-  scope["close"] = () => process.exit(0);
-  scope["onmessage"] = null;
-  installFileFetch();
-  useParentWasm(data.wasmPort);
-  installWasmCache();
-  removeNetworkApis();
-
-  // Browsers deliver messages only after the worker script has evaluated.
-  let queue: unknown[] | null = [];
-  const deliver = (message: unknown) => {
-    const event = new ShimMessageEvent(message);
-    const handler = scope["onmessage"];
-    if (typeof handler === "function") (handler as (event: ShimMessageEvent) => void)(event);
-    events.dispatchEvent(event);
-  };
-  port.on("message", (message: unknown) => {
-    if (queue === null) deliver(message);
-    else queue.push(message);
-  });
-  process.on("unhandledRejection", (reason) => {
-    const handler = scope["onunhandledrejection"];
-    if (typeof handler === "function")
-      (handler as (event: { reason: unknown }) => void)({ reason });
-    else throw reason;
-  });
-
-  await import(data.url);
-  const pending = queue;
-  queue = null;
-  for (const message of pending) deliver(message);
-}
-
-function isShimWorkerData(value: unknown): value is ShimWorkerData {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as ShimWorkerData).url === "string" &&
-    typeof (value as ShimWorkerData).name === "string" &&
-    (value as ShimWorkerData).wasmPort instanceof MessagePort
-  );
-}
-
-if (!isMainThread && parentPort !== null && isShimWorkerData(workerData)) {
-  await runAsWorker(workerData, parentPort);
+  installWebGlobals(compiledWasm);
 }

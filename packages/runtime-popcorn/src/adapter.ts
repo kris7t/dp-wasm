@@ -57,6 +57,13 @@ export interface PopcornRuntimeOptions {
    * without it, a VM reports its exit as soon as its worker is terminated.
    */
   workerStopped?: (worker: Worker) => Promise<void>;
+  /**
+   * Called once a VM has booted, before it runs anything but the runtime's
+   * own code (such as compiling a submission). Popcorn starts all of its
+   * threads while booting, so a host can refuse the worker any more from
+   * then on.
+   */
+  workerBooted?: (worker: Worker) => void;
 }
 
 /**
@@ -66,11 +73,14 @@ export interface PopcornRuntimeOptions {
 export class PopcornRuntime implements RuntimeAdapter {
   readonly id = RUNTIME_ID;
   readonly #bundleUrl: URL;
-  readonly #workerStopped: (worker: Worker) => Promise<void>;
+  readonly #workers: WorkerHooks;
 
   constructor(options: PopcornRuntimeOptions = {}) {
     this.#bundleUrl = options.bundleUrl ?? defaultBundleUrl;
-    this.#workerStopped = options.workerStopped ?? (() => Promise.resolve());
+    this.#workers = {
+      booted: options.workerBooted ?? (() => undefined),
+      stopped: options.workerStopped ?? (() => Promise.resolve()),
+    };
   }
 
   /** Rejects memory Popcorn can't enforce exactly, which the assignment should have refused. */
@@ -78,10 +88,40 @@ export class PopcornRuntime implements RuntimeAdapter {
     const problem = memoryProblem(POPCORN_RUNTIME, options.memoryBytes);
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const Popcorn = await loadPopcorn(this.#bundleUrl);
-    const vm = new PopcornVm(Popcorn, options, this.#workerStopped);
+    const vm = new PopcornVm(Popcorn, options, this.#workers);
     await vm.booted;
     return vm;
   }
+}
+
+/** {@link PopcornRuntimeOptions.workerBooted} and {@link PopcornRuntimeOptions.workerStopped}. */
+interface WorkerHooks {
+  booted: (worker: Worker) => void;
+  stopped: (worker: Worker) => Promise<void>;
+}
+
+/**
+ * The messages from a VM's worker that Popcorn may handle (see
+ * `readWorkerEvent` in its `index.mjs`). The others serve JS interop, which
+ * the sandbox disables (`run_js`, the values it tracks for Elixir, and
+ * `await_ready`), and terminal input, which the adapter never sends.
+ */
+const VM_EVENTS: ReadonlySet<unknown> = new Set([
+  "popcorn:boot-vm-ready",
+  "popcorn:boot-end",
+  "popcorn:boot-fail",
+  "popcorn:send-end",
+  "otp:stdout",
+  "otp:stderr",
+  "otp:error",
+  "otp:message",
+]);
+
+/** The `type` of a message from a VM's worker, if it is one Popcorn may handle. */
+function vmEventType(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const type = (data as { type?: unknown }).type;
+  return typeof type === "string" && VM_EVENTS.has(type) ? type : undefined;
 }
 
 /** Popcorn's `maxMemory`, for memory {@link POPCORN_RUNTIME} takes. */
@@ -157,11 +197,7 @@ class PopcornVm implements Vm {
   readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
 
-  constructor(
-    Popcorn: PopcornClass,
-    options: VmOptions,
-    workerStopped: (worker: Worker) => Promise<void>,
-  ) {
+  constructor(Popcorn: PopcornClass, options: VmOptions, workers: WorkerHooks) {
     this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
@@ -189,11 +225,14 @@ class PopcornVm implements Vm {
       beam: { maxMemory: { desktop: memory, mobile: memory }, emulatorArgs: EMULATOR_ARGS },
     });
     const worker = this.#popcorn.vmWorker;
-    this.#stopped = () => workerStopped(worker);
+    this.#stopped = () => workers.stopped(worker);
+    this.#filterVmEvents(worker);
     // `Popcorn.init()` would refuse to start without eval, which only the
     // (disabled) JS interop needs; `boot()` skips that check.
     this.booted = this.#popcorn.boot().then(
-      () => undefined,
+      () => {
+        workers.booted(worker);
+      },
       (error: unknown) => {
         this.#stop({ reason: "crashed", detail: `boot failed: ${String(error)}` });
         throw error;
@@ -382,6 +421,30 @@ class PopcornVm implements Vm {
     return parsed.success
       ? { ok: true, value: parsed.data }
       : protocolError(`unexpected ${operation} reply`);
+  }
+
+  /**
+   * Lets Popcorn handle only the worker's messages in {@link VM_EVENTS}, and
+   * stops the VM on any other: whatever the VM sends is untrusted, and
+   * Popcorn would act on all of them, e.g. evaluate JS for `run_js`.
+   */
+  #filterVmEvents(worker: Worker): void {
+    const handle = this.#popcorn.onWorkerMessage;
+    if (typeof handle !== "function") throw new Error("unexpected Popcorn API: no onWorkerMessage");
+    worker.removeEventListener("message", handle);
+    worker.addEventListener("message", (event: MessageEvent) => {
+      if (this.#exit !== undefined) return;
+      if (vmEventType(event.data) !== undefined) {
+        handle(event);
+        return;
+      }
+      const type: unknown = (event.data as { type?: unknown } | null)?.type;
+      const refused = typeof type === "string" ? truncate(type, 100) : "a malformed message";
+      this.#stop({
+        reason: "crashed",
+        detail: `the VM sent ${refused}, which the sandbox refuses`,
+      });
+    });
   }
 
   /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */

@@ -25,15 +25,17 @@ export interface ProcessIds {
 /**
  * Why a host process must not run on this runtime, or `null` if it may: Node
  * must be recent enough to deny network access under its permission model,
- * the process must have been started with that model and without
- * `--allow-net`, and not as root, neither its real nor its effective user
- * (the coordinator never starts one so, but a mistake elsewhere must not
- * give VMs root).
+ * the process must have been started with that model, without
+ * `--allow-net` and unable to compile code from strings (see
+ * {@link compilesStrings}), and not as root, neither its real nor its
+ * effective user (the coordinator never starts one so, but a mistake
+ * elsewhere must not give VMs root).
  */
 export function sandboxRuntimeProblem(
   version: string,
   permission: Permission | undefined,
   ids: ProcessIds,
+  compilesStrings: boolean,
 ): string | null {
   if (ids.uid === 0 || ids.euid === 0) return "it runs as root";
   const major = Number(version.split(".")[0]);
@@ -46,5 +48,24 @@ export function sandboxRuntimeProblem(
   } catch (error) {
     return `checking the network permission failed: ${String(error)}`;
   }
+  if (compilesStrings) {
+    return "it can compile code from strings (needs --disallow-code-generation-from-strings)";
+  }
   return null;
+}
+
+/**
+ * Whether this process can compile code from strings: `eval`, `Function`.
+ * Popcorn evaluates JS that Elixir sends it this way, which the adapter
+ * refuses, and nothing in a VM's worker needs it. V8 applies
+ * `--disallow-code-generation-from-strings` to every thread.
+ */
+export function compilesStrings(): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    new Function("");
+    return true;
+  } catch {
+    return false;
+  }
 }

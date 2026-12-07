@@ -9,19 +9,21 @@ import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
-import { sandboxRuntimeProblem } from "./sandbox-runtime.ts";
+import { compilesStrings, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 import { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
 
 /** How long a terminated VM's threads may take to stop. */
 const WORKER_STOP_MS = 5_000;
 
 // Refuse to serve VMs on a runtime, or with flags, that would let them reach
-// the network, or as root.
+// the network or evaluate JS, or as root.
 // (`process.permission` is only present under --permission, whatever the types say.)
-const problem = sandboxRuntimeProblem(process.versions.node, process.permission, {
-  uid: process.getuid?.(),
-  euid: process.geteuid?.(),
-});
+const problem = sandboxRuntimeProblem(
+  process.versions.node,
+  process.permission,
+  { uid: process.getuid?.(), euid: process.geteuid?.() },
+  compilesStrings(),
+);
 if (problem !== null) {
   console.error(`[host] refusing to run: ${problem}`);
   process.exit(1);
@@ -33,7 +35,11 @@ if (problem !== null) {
 // process was lost. It exits when its channel closes, or is killed.
 process.on("SIGINT", () => undefined);
 
-installWebWorkerGlobals();
+// Only this thread may start threads: it needs --allow-worker, which a VM's
+// threads would inherit, and with it they could start threads with any
+// permissions, or none. Threads it starts get the permission model again,
+// with the files this process may read and nothing else.
+installWebWorkerGlobals({ execArgv: ["--permission"] });
 
 /**
  * Resolves once a terminated VM's worker has stopped, with its threads and
@@ -51,10 +57,22 @@ async function workerStopped(worker: Worker): Promise<void> {
   clearTimeout(timer);
 }
 
+/**
+ * Seals a VM's worker once it has booted: it has all of its threads by then,
+ * and a thread that asks for another after that, when the VM runs untrusted
+ * code, stops the VM.
+ */
+function workerBooted(worker: Worker): void {
+  if (!(worker instanceof ShimWorker)) throw new Error("not a worker of this process");
+  worker.seal();
+}
+
 // One VM at a time, booted when leased: a VM booting next to a running one
 // would take CPU from its student code (see `JobCgroup`), and one booting
 // before the last one's threads have stopped would need memory for both.
-const provider = new LocalVmProvider({ adapters: [new PopcornRuntime({ workerStopped })] });
+const provider = new LocalVmProvider({
+  adapters: [new PopcornRuntime({ workerStopped, workerBooted })],
+});
 // The coordinator is trusted: what it sends is not limited.
 const channel = streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD }), {
   maxMessageBytes: Infinity,

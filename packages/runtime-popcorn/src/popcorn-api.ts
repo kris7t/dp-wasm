@@ -1,7 +1,8 @@
 /**
  * The parts of Popcorn's JS API (`index.mjs` in the cooked bundle) that the
- * adapter uses, including two private methods it overrides. Pinned to
- * Popcorn 1.0.2; check these when upgrading.
+ * adapter uses, including private members it overrides or replaces. Pinned to
+ * Popcorn 1.0.2 (`test/bundle.test.ts` checks the bundle); check these when
+ * upgrading.
  */
 
 export type PopcornResult<T> = { ok: true; data: T } | { ok: false; error: { message?: string } };
@@ -34,9 +35,17 @@ export interface PopcornInstance {
   deinit(): void;
   /** Private: the worker running the VM, created by the constructor. */
   readonly vmWorker: Worker;
+  /**
+   * Private: handles the worker's messages; the constructor adds it to
+   * `vmWorker` as a `message` listener, and `deinit()` removes it.
+   */
+  readonly onWorkerMessage: (event: MessageEvent) => void;
 }
 
-/** Private: evaluates JS sent by Elixir (`:wasm.run_js/2`). Overridden to refuse. */
+/**
+ * Private: evaluates JS sent by Elixir (`:wasm.run_js/2`). Overridden to
+ * refuse, although the adapter stops a VM that asks before it gets here.
+ */
 interface RunJsPrototype {
   runJs(this: RunJsPrototype, request: unknown): Promise<void>;
   sendRunJsReply(request: unknown, payload: { ok: false; error: string }): void;

@@ -91,8 +91,10 @@ void describe(
         test("evil", "fib(20)").detail ?? "",
         /Cannot allocate \d+ bytes of memory \(of type "heap"\)/,
       );
-      // Asking the host to run JavaScript is refused.
-      assert.match(test("evil", "square_all").feedback ?? "", /JavaScript interop is disabled/);
+      // Asking the host to run JavaScript ends the VM.
+      const runJs = test("evil", "square_all");
+      assert.equal(runJs.status, "crashed");
+      assert.match(runJs.detail ?? "", /the VM sent otp:run_js, which the sandbox refuses/);
       const flood = test("evil", "greet returns :ok");
       assert.equal(flood.status, "crashed");
       assert.equal(flood.detail, "Output limit exceeded.");
