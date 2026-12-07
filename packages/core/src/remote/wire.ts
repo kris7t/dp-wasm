@@ -55,7 +55,7 @@ export const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 const Output = z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()]));
 
 export const VmExitSchema = z.strictObject({
-  reason: z.enum(["disposed", "crashed", "output_limit", "timeout", "host_lost"]),
+  reason: z.enum(["disposed", "crashed", "output_limit", "timeout", "host_lost", "unconfirmed"]),
   detail: z.string().max(10_000).optional(),
   output: Output.optional(),
   studentVmMs: z.number().nonnegative().optional(),

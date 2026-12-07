@@ -775,7 +775,7 @@ void describe("runJob", () => {
     assert.equal(begun, false);
   });
 
-  void it("has a host whose VM can't be torn down close its channel", async () => {
+  void it("reports a VM a host can't confirm tearing down as unconfirmed", async () => {
     const { provider, runtime } = setup({ g: [] });
     runtime.failTeardown = () => true;
     const { port1, port2 } = new MessageChannel();
@@ -783,10 +783,10 @@ void describe("runJob", () => {
     const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
     const vm = await remote.lease("fake", vmOptions("student", DEFAULT_LIMITS), own());
     vm.dispose();
-    assert.equal((await vm.exited).reason, "host_lost");
+    assert.equal((await vm.exited).reason, "unconfirmed");
   });
 
-  void it("grades again a job whose last kept grader VM's host is lost", async () => {
+  void it("fails a job whose last kept grader VM its host can't confirm tearing down", async () => {
     const { provider: local, runtime } = setup({
       g: [
         test("a", 1, async (host) => {
@@ -794,15 +794,16 @@ void describe("runJob", () => {
         }),
       ],
     });
-    // Not the VM that compiles the grader, but the one kept after its test,
-    // whose host process then closes its channel.
+    // Not the VM that compiles the grader, but the one kept after its test:
+    // its host reports that, then closes its channel.
     runtime.failTeardown = (role, index) => role === "grader" && index === 1;
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
     const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
     const result = await runJob(remote, spec("S", ["g"]));
-    assert.notEqual(result.status, "graded");
-    assert.match(result.retried ?? "", /the grader host process/);
+    assert.equal(result.status, "infrastructure_error");
+    assert.equal(result.retried, undefined);
+    assert.match(result.error ?? "", /what the VM ran may remain/);
   });
 
   void it("disposes of a VM a host was leasing when its channel closed", async () => {
@@ -1022,7 +1023,7 @@ void describe("compileGraders", () => {
     await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), TeardownError);
   });
 
-  void it("fails if a grader VM's host is lost as it is torn down", async () => {
+  void it("fails if a grader VM's host can't confirm tearing it down", async () => {
     const { provider: local, runtime } = setup({
       g: [
         test("t", 1, async (host) => {
@@ -1035,7 +1036,7 @@ void describe("compileGraders", () => {
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
     const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
     const job = spec("S", ["g"]);
-    await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), HostLostError);
+    await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), TeardownError);
   });
 
   void it("fails if the job its grader was compiled in can't be released", async () => {

@@ -10,6 +10,7 @@ import {
   abortable,
   type Channel,
   HostLostError,
+  LocalVmProvider,
   messagePortChannel,
   RemoteVmProvider,
   RpcPeer,
@@ -229,6 +230,25 @@ void describe("a host process serving VMs", () => {
     });
   }
 
+  void it("disposes of a VM its owner disposes of as it adopts it", async () => {
+    const provider = new ControlledProvider();
+    const { server, client } = served(provider);
+    const adopted: Vm[] = [];
+    const disposing: VmOwner = {
+      signal: new AbortController().signal,
+      adopt: (vm) => {
+        adopted.push(vm);
+        vm.dispose();
+        return vm;
+      },
+    };
+    void client.lease("fake", options, disposing).catch(() => undefined);
+    await asked(provider);
+    assert.equal((await adopted[0]?.exited)?.reason, "disposed");
+    assert.ok(provider.leases[0]?.vm.disposed);
+    server.close();
+  });
+
   void it("disposes of a VM it is asked to before its lease is answered", async () => {
     const provider = new ControlledProvider();
     const { server, client } = served(provider);
@@ -265,6 +285,37 @@ void describe("the coordinator's end of a host process", () => {
     close();
     await assert.rejects(leasing, HostLostError);
     assert.deepEqual(await adopted[0]?.exited, exit);
+  });
+
+  void it("keeps that a VM's teardown is unconfirmed, as its host reports it", async () => {
+    const unconfirmed: VmExit = { reason: "unconfirmed", detail: "its worker may still run" };
+    const provider = new ControlledProvider(() => new ControlledVm(() => unconfirmed));
+    const { server, client } = served(provider);
+    const leasing = client.lease("fake", options, owner().own);
+    await asked(provider);
+    provider.leases[0]?.ready.resolve(undefined);
+    const vm = await leasing;
+    vm.dispose();
+    // The host then closes its channel, which doesn't make it a lost host.
+    assert.deepEqual(await vm.exited, unconfirmed);
+    server.close();
+  });
+
+  void it("takes a channel it closed on purpose as no lost host", async () => {
+    for (const stopped of [true, false]) {
+      const { channel, sent, deliver, close } = controlledChannel();
+      const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+      const leasing = client.lease("fake", options, owner().own);
+      deliver({ t: "res", id: sent[0]?.id, ok: true, result: null });
+      const vm = await leasing;
+      const pending = client.lease("fake", options, owner().own);
+      // Recorded before the channel closes, whatever closes it.
+      if (stopped) client.stop();
+      close();
+      assert.equal((await vm.exited).reason, stopped ? "disposed" : "host_lost");
+      if (stopped) await assert.rejects(pending, { message: "its host was stopped" });
+      else await assert.rejects(pending, HostLostError);
+    }
   });
 
   void it("counts a host that reports a VM it wasn't asked for as lost", async () => {
@@ -342,6 +393,28 @@ void describe("what a job's VMs' ends mean", () => {
     const cleanup = await leases.close();
     assert.deepEqual(cleanup.kind, "failed");
     assert.match((cleanup as { detail: string }).detail, /couldn't be disposed of/);
+  });
+
+  void it("waits for a VM its runtime creates after its lease was given up", async () => {
+    // A runtime that creates its VM, which can't be disposed of, late.
+    const late = new LocalVmProvider({
+      adapters: [
+        {
+          id: "fake",
+          boot: async (_options, own) => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            own.adopt(new ControlledVm("throws"));
+            throw new Error("given up");
+          },
+        },
+      ],
+    });
+    const leases = new Leases(late, "fake");
+    const giveUp = new AbortController();
+    const lease = leases.lease(options, giveUp.signal);
+    giveUp.abort(new Error("gave up"));
+    await assert.rejects(lease.vm, { message: "gave up" });
+    assert.equal((await leases.close()).kind, "failed");
   });
 
   void it("stops the job at once when a VM ends badly", async () => {

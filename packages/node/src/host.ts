@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 
 import {
   type Channel,
+  HOST_EXITED,
   type ProcessScope,
   RemoteVmProvider,
   RpcPeer,
@@ -95,6 +96,12 @@ export class HostProcess {
   #started: Promise<void> = Promise.resolve();
   #resolveTorndown!: (teardown: Teardown) => void;
   #disposing = false;
+  /**
+   * How the process came to end, as the coordinator first recorded it:
+   * stopped by it on purpose (`kill()` without a reason, or disposing of
+   * it), or lost (killed with a reason, or exited by itself).
+   */
+  #ended: { stopped: true } | { lost: string } | undefined;
   #provider: RemoteVmProvider | undefined;
   #channel: Channel | undefined;
   #heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -190,7 +197,10 @@ export class HostProcess {
         this.#remaining.push(`it didn't exit within ${String(EXIT_WAIT_MS)} ms`);
       }
     });
-    child.once("exit", () => void this.dispose());
+    child.once("exit", () => {
+      this.#ended ??= { lost: HOST_EXITED };
+      void this.dispose();
+    });
 
     const input = child.stdio[CHANNEL_FD];
     if (!(input instanceof Readable) || child.stdin === null) {
@@ -305,6 +315,7 @@ export class HostProcess {
    * dropped): a host process exits by itself when it closes.
    */
   kill(reason?: string): void {
+    this.#ended ??= reason === undefined ? { stopped: true } : { lost: reason };
     if (reason !== undefined) this.#provider?.lose(reason);
     void this.dispose();
   }
@@ -316,10 +327,13 @@ export class HostProcess {
    * acquires is missed.
    */
   dispose(): Promise<Teardown> {
+    this.#ended ??= { stopped: true };
     if (!this.#disposing) {
       this.#disposing = true;
       this.alive = false;
       clearInterval(this.#heartbeat);
+      // Said before the channel closes: its closing then tells nothing new.
+      if ("stopped" in this.#ended) this.#provider?.stop();
       this.#channel?.close();
       void this.#started
         .then(() => this.#resources.disposeAsync())

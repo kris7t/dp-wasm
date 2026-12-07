@@ -1,4 +1,3 @@
-import { abortable } from "./deadline.ts";
 import type { RuntimeAdapter, Vm, VmOptions, VmOwner, VmProvider } from "./vm.ts";
 
 export interface LocalVmProviderOptions {
@@ -22,9 +21,10 @@ export class LocalVmProvider implements VmProvider {
     if (this.#closed) throw new Error("provider is closed");
     const adapter = this.#adapters.get(runtime);
     if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);
-    // The VM, once it exists, is the owner's: it is disposed of if the lease
-    // is given up meanwhile, which stops its boot.
-    return abortable(adapter.boot(options, owner), owner.signal);
+    // Settles only once the adapter is done: until then it may still adopt
+    // a VM. (Its owner disposes of it if the lease was given up, which
+    // stops its boot; whoever waits for the lease needn't.)
+    return adapter.boot(options, owner);
   }
 
   close(): Promise<void> {

@@ -146,7 +146,10 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     return vm(p.vmId).recycle(p.reset, p.timeoutMs);
   });
   peer.handle("dispose", async (params) => {
-    const record = served.get(VmParams.parse(params).vmId);
+    const { vmId } = VmParams.parse(params);
+    // Asked for after its lease, always: anything else can't be confirmed.
+    if (vmId > lastId) throw new Error(`VM ${String(vmId)} wasn't leased`);
+    const record = served.get(vmId);
     if (record !== undefined) {
       record.giveUp.abort(new Error("disposed of"));
       record.vm?.dispose();

@@ -63,7 +63,12 @@ export class RemoteVmProvider implements VmProvider {
   readonly #vms = new Map<number, RemoteVm>();
   #nextId = 0;
   readonly #exportArtifacts: boolean;
-  #lost: string | undefined;
+  /**
+   * Why the channel is closing, as this end decided it before closing it:
+   * the other end was lost, or is being stopped on purpose. The first
+   * recorded wins (see {@link lose} and {@link stop}).
+   */
+  #ending: { lost: string } | { stopped: true } | undefined;
 
   constructor(peer: RpcPeer, options: RemoteVmProviderOptions = {}) {
     this.#peer = peer;
@@ -90,24 +95,42 @@ export class RemoteVmProvider implements VmProvider {
       });
     }
     peer.onClose(() => {
-      const detail = this.lostReason;
-      for (const vm of [...this.#vms.values()]) vm.markExited({ reason: "host_lost", detail });
+      const exit = this.closedExit;
+      for (const vm of [...this.#vms.values()]) vm.markExited(exit);
       this.#vms.clear();
     });
   }
 
   /** Why the other end is gone, as reported to its VMs. */
   get lostReason(): string {
-    return this.#lost ?? HOST_EXITED;
+    return this.#ending !== undefined && "lost" in this.#ending ? this.#ending.lost : HOST_EXITED;
+  }
+
+  /**
+   * How a VM still there ended once the channel closed: `disposed` if this
+   * end stopped the other on purpose (the closing then tells nothing new;
+   * that it is gone is for whoever tears it down to confirm), else as lost
+   * with it.
+   */
+  get closedExit(): VmExit {
+    return this.#ending !== undefined && "stopped" in this.#ending
+      ? { reason: "disposed", detail: "its host was stopped" }
+      : { reason: "host_lost", detail: this.lostReason };
   }
 
   /** Records why the other end is about to be closed; its VMs report this. */
   lose(reason: string): void {
-    this.#lost ??= reason;
+    this.#ending ??= { lost: reason };
+  }
+
+  /** Records that this end is about to close the channel on purpose, the other end not lost. */
+  stop(): void {
+    this.#ending ??= { stopped: true };
   }
 
   /**
-   * The VM exists here, and is `owner`'s, before it is asked for: whatever
+   * The VM exists here before it is asked for, and is `owner`'s as it is:
+   * whatever
    * becomes of the lease, it ends, with what the other end reports of it,
    * or as lost with the other end. One whose lease fails is disposed of by
    * its owner, which the other end confirms once nothing of it is left.
@@ -117,13 +140,17 @@ export class RemoteVmProvider implements VmProvider {
     const forget = () => this.#vms.delete(vmId);
     const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
     this.#vms.set(vmId, vm);
-    if (this.#peer.closed) vm.markExited({ reason: "host_lost", detail: this.lostReason });
+    if (this.#peer.closed) vm.markExited(this.closedExit);
+    // Asked for before it is adopted (nothing is awaited in between): an
+    // owner that disposes of it at once asks the other end to after.
+    const leasing = this.#peer.request("lease", { vmId, runtime, options });
     const adopted = owner.adopt(vm);
-    owner.signal.throwIfAborted();
     try {
-      await abortable(this.#peer.request("lease", { vmId, runtime, options }), owner.signal);
+      await abortable(leasing, owner.signal);
     } catch (error) {
       if (!(error instanceof RpcClosedError)) throw error;
+      const exit = this.closedExit;
+      if (exit.reason !== "host_lost") throw new Error("its host was stopped", { cause: error });
       throw new HostLostError({ [options.role]: this.lostReason });
     }
     return adopted;
@@ -258,7 +285,7 @@ class RemoteVm implements Vm {
       (error: unknown) => {
         this.markExited(
           error instanceof RpcClosedError
-            ? { reason: "host_lost", detail: this.#provider.lostReason }
+            ? this.#provider.closedExit
             : {
                 reason: "unconfirmed",
                 detail: `its host didn't dispose of it: ${reasonOf(error)}`,
@@ -284,7 +311,7 @@ class RemoteVm implements Vm {
       const exit = this.#currentExit();
       if (exit !== undefined) return exitFailure(exit);
       if (error instanceof RpcClosedError) {
-        return { ok: false, failure: { kind: "host_lost", detail: this.#provider.lostReason } };
+        return exitFailure(this.#provider.closedExit);
       }
       return { ok: false, failure: { kind: "crashed", detail: String(error) } };
     }

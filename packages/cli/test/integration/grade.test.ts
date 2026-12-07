@@ -921,6 +921,20 @@ void describe(
       assert.match(result.log ?? "", /output of the test/);
     });
 
+    void it("keeps a grader timeout as such when its test gave up a host of its own", async () => {
+      const source = await readFile(join(example, "submissions", "good.exs"), "utf8");
+      const spec = jobSpec(assignment, "good", source);
+      // Expires while each test's student VM boots in a process of its own.
+      spec.limits = { ...spec.limits, graderTimeoutMs: 150 };
+      const result = await runJob(pool, {
+        ...spec,
+        isolation: { student: "process", grader: "reset" },
+      });
+      assert.equal(result.retried, undefined);
+      assert.equal(result.status, "graded");
+      assert.ok(result.tests.some((t) => t.status === "grader_timeout"));
+    });
+
     void it("runs a job's tests in student VMs as its isolation allows", async () => {
       const source = `
       defmodule Solution.App do

@@ -219,8 +219,9 @@ export interface VmProvider {
    * be used; rejects if it can't: with {@link HostLostError} if the process
    * that would run it is lost (or, for providers that bound it, takes too
    * long to hand out the VM), or with `owner.signal`'s reason once it is
-   * aborted. Either way, the VMs `owner` adopted are its to dispose of, and
-   * their ends tell how they ended.
+   * aborted. It settles only once it adopts nothing more: whoever cleans up
+   * after it relies on that. Either way, the VMs `owner` adopted are its to
+   * dispose of, and their ends tell how they ended.
    */
   lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
   /**

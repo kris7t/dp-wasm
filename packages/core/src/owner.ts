@@ -82,7 +82,12 @@ export class VmScope {
           ended.resolve(undefined);
         });
         // Given up already, or adopted after the lease settled, which only
-        // a provider breaking its contract does: it won't be handed out.
+        // a provider breaking its contract does: it won't be handed out, and
+        // the scope waits for its end all the same.
+        if (settled) {
+          this.#pending.add(ended.promise);
+          void ended.promise.then(() => this.#pending.delete(ended.promise));
+        }
         if (leaseSignal.aborted || settled) guarded.dispose();
         return guarded;
       },
