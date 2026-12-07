@@ -21,6 +21,7 @@ import {
 import type { SandboxCgroup } from "./cgroup.ts";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 import { type Landlock, probeLandlock } from "./landlock.ts";
+import { DISABLED_FEATURES } from "./sandbox-runtime.ts";
 import type { UserId } from "./sandbox-users.ts";
 
 const HEARTBEAT_MS = 5_000;
@@ -234,6 +235,7 @@ export class HostProcess {
       // A signal must not start the inspector (Node refuses it under the
       // permission model, but that is incidental).
       "--disable-sigusr1",
+      ...DISABLED_FEATURES,
       "--no-warnings",
       ...conditionFlags(),
       fileURLForSibling("host-process"),

@@ -9,7 +9,7 @@ import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
-import { compilesStrings, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
+import { compilesStrings, DISABLED_FEATURES, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 import { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
 
 /** How long a terminated VM's threads may take to stop. */
@@ -46,6 +46,7 @@ installWebWorkerGlobals({
   execArgv: [
     "--permission",
     ...process.execArgv.filter((arg) => arg.startsWith("--allow-fs-read=")),
+    ...DISABLED_FEATURES,
   ],
 });
 

@@ -55,5 +55,6 @@ WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/dp-wasm-init", "container-init", "/nodejs/bin/node", \
     "--permission", "--allow-fs-read=*", "--allow-fs-write=/work/*", \
     "--allow-fs-write=/sys/fs/cgroup/*", "--allow-child-process", "--disable-warning=PERM0002", \
-    "--disable-sigusr1", "--disallow-code-generation-from-strings", \
+    "--disable-sigusr1", "--disallow-code-generation-from-strings", "--no-experimental-ffi", \
+    "--no-experimental-sqlite", "--no-experimental-websocket", "--no-addons", \
     "/app/packages/cli/dist/main.js"]

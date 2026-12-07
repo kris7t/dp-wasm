@@ -11,6 +11,19 @@
  */
 export const MIN_NODE_MAJOR = 26;
 
+/**
+ * Node options that leave out what nothing in a host process needs, for the
+ * process and the threads it starts (whose options replace the process's):
+ * native code reachable from JS (`node:ffi`, which the permission model also
+ * guards; `node:sqlite`; addons) and the `WebSocket` client.
+ */
+export const DISABLED_FEATURES: readonly string[] = [
+  "--no-experimental-ffi",
+  "--no-experimental-sqlite",
+  "--no-experimental-websocket",
+  "--no-addons",
+];
+
 /** The part of `process.permission` this checks. */
 export interface Permission {
   has(scope: string): boolean;
