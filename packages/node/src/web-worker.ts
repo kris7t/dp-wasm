@@ -175,6 +175,12 @@ class ShimMessageEvent extends Event {
 
 /** A Web `Worker` backed by a worker thread. */
 export class ShimWorker extends EventTarget {
+  /**
+   * Resolves once the thread has stopped, after the workers it started:
+   * Node stops them with it. Not part of the Web API, where `terminate()`
+   * gives no sign of when that is.
+   */
+  readonly stopped: Promise<void>;
   readonly #worker: NodeWorker;
   onmessage: ((event: ShimMessageEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
@@ -189,8 +195,11 @@ export class ShimWorker extends EventTarget {
       workerData: data,
       transferList: [wasm.port2],
     });
-    this.#worker.once("exit", () => {
-      wasm.port1.close();
+    this.stopped = new Promise((resolve) => {
+      this.#worker.once("exit", () => {
+        wasm.port1.close();
+        resolve();
+      });
     });
     this.#worker.on("message", (data: unknown) => {
       const event = new ShimMessageEvent(data);

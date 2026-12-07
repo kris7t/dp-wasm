@@ -50,6 +50,13 @@ export const defaultBundleUrl = new URL("../bundle/", import.meta.url);
 export interface PopcornRuntimeOptions {
   /** Directory of the cooked Popcorn bundle (`index.mjs`, `otp/`, ...); must end with `/`. */
   bundleUrl?: URL;
+  /**
+   * Resolves once a terminated worker has stopped, with the workers it
+   * started (Emscripten's pthreads) and the memory they held: a VM reports
+   * its exit only then (see `Vm.exited`). Browsers can't tell when that is;
+   * without it, a VM reports its exit as soon as its worker is terminated.
+   */
+  workerStopped?: (worker: Worker) => Promise<void>;
 }
 
 /**
@@ -59,9 +66,11 @@ export interface PopcornRuntimeOptions {
 export class PopcornRuntime implements RuntimeAdapter {
   readonly id = RUNTIME_ID;
   readonly #bundleUrl: URL;
+  readonly #workerStopped: (worker: Worker) => Promise<void>;
 
   constructor(options: PopcornRuntimeOptions = {}) {
     this.#bundleUrl = options.bundleUrl ?? defaultBundleUrl;
+    this.#workerStopped = options.workerStopped ?? (() => Promise.resolve());
   }
 
   /** Rejects memory Popcorn can't enforce exactly, which the assignment should have refused. */
@@ -69,7 +78,7 @@ export class PopcornRuntime implements RuntimeAdapter {
     const problem = memoryProblem(POPCORN_RUNTIME, options.memoryBytes);
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const Popcorn = await loadPopcorn(this.#bundleUrl);
-    const vm = new PopcornVm(Popcorn, options);
+    const vm = new PopcornVm(Popcorn, options, this.#workerStopped);
     await vm.booted;
     return vm;
   }
@@ -144,9 +153,15 @@ class PopcornVm implements Vm {
   readonly #artifactBytes: number;
   #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
+  /** Resolves once the VM's worker has stopped, after it was terminated. */
+  readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
 
-  constructor(Popcorn: PopcornClass, options: VmOptions) {
+  constructor(
+    Popcorn: PopcornClass,
+    options: VmOptions,
+    workerStopped: (worker: Worker) => Promise<void>,
+  ) {
     this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
@@ -173,6 +188,8 @@ class PopcornVm implements Vm {
       },
       beam: { maxMemory: { desktop: memory, mobile: memory }, emulatorArgs: EMULATOR_ARGS },
     });
+    const worker = this.#popcorn.vmWorker;
+    this.#stopped = () => workerStopped(worker);
     // `Popcorn.init()` would refuse to start without eval, which only the
     // (disabled) JS interop needs; `boot()` skips that check.
     this.booted = this.#popcorn.boot().then(
@@ -380,6 +397,11 @@ class PopcornVm implements Vm {
     if (retained.text.length < chunk.length) this.#stop({ reason: "output_limit" });
   }
 
+  /**
+   * Stops the VM: at once for its operations, and for {@link exited} once
+   * its worker has stopped. Without `deinit`, Popcorn terminates the worker
+   * itself.
+   */
   #stop(exit: VmExit, deinit = true): void {
     if (this.#exit !== undefined) return;
     const stopped = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
@@ -391,7 +413,11 @@ class PopcornVm implements Vm {
         // Already stopped.
       }
     }
-    this.#resolveExited(this.#output.length === 0 ? stopped : { ...stopped, output: this.#output });
+    const report = this.#output.length === 0 ? stopped : { ...stopped, output: this.#output };
+    const resolve = () => {
+      this.#resolveExited(report);
+    };
+    void this.#stopped().then(resolve, resolve);
   }
 }
 

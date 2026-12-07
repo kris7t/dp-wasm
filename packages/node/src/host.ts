@@ -52,7 +52,7 @@ export interface HostSandbox {
   /** Gives back a user, once nothing of its process can remain. */
   releaseUser(user: UserId): void;
   /** A cgroup to confine the process in, or `null` without confinement. */
-  cgroup(role: VmRole, scope: ProcessScope): Promise<SandboxCgroup | null>;
+  cgroup(role: VmRole): Promise<SandboxCgroup | null>;
   /** Kills what is left in a cgroup and removes it; resolves whether it is gone. */
   removeCgroup(cgroup: SandboxCgroup): Promise<boolean>;
 }
@@ -136,7 +136,7 @@ export class HostProcess {
       });
     }
     if (this.#stopping()) throw stopped();
-    const cgroup = await sandbox.cgroup(this.role, this.scope);
+    const cgroup = await sandbox.cgroup(this.role);
     if (cgroup !== null) {
       this.#resources.defer(async () => {
         const removed = sandbox.removeCgroup(cgroup);

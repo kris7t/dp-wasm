@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,9 +79,38 @@ void describe("web worker shim", () => {
     } finally {
       for (const worker of workers) worker.terminate();
       wasm.compile = compile;
+      await Promise.all(workers.map((worker) => worker.stopped));
     }
     assert.equal(compiled, 1);
   });
+
+  void it(
+    "reports a terminated worker as stopped once the workers it started have too",
+    { skip: process.platform !== "linux" && "counts threads in /proc" },
+    async () => {
+      // Read at once, without giving threads time to stop meanwhile.
+      const threads = () => {
+        const status = readFileSync("/proc/self/status", "utf8");
+        return Number(/^Threads:\s+(\d+)$/m.exec(status)?.[1]);
+      };
+      const start = async () => {
+        const worker = new ShimWorker(pathToFileURL(join(dir, "nested.mjs")));
+        assert.equal(await firstMessage(worker), 42);
+        return worker;
+      };
+      // Node starts some threads of its own on first use, and keeps them.
+      const first = await start();
+      first.terminate();
+      await first.stopped;
+
+      const before = threads();
+      const worker = await start();
+      assert.equal(threads(), before + 2, "the worker and the one it started");
+      worker.terminate();
+      await worker.stopped;
+      assert.equal(threads(), before);
+    },
+  );
 
   void it("delivers messages as events with data", async () => {
     const message = new URL(`data:text/javascript,${encodeURIComponent("postMessage([1, 'a']);")}`);

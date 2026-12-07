@@ -32,6 +32,8 @@ export interface PopcornInstance {
   trySend(target: unknown, payload: unknown): Promise<PopcornResult<null>>;
   onEvent(handler: (event: unknown) => void): () => void;
   deinit(): void;
+  /** Private: the worker running the VM, created by the constructor. */
+  readonly vmWorker: Worker;
 }
 
 /** Private: evaluates JS sent by Elixir (`:wasm.run_js/2`). Overridden to refuse. */

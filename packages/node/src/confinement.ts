@@ -5,7 +5,7 @@
  */
 import { isMainThread } from "node:worker_threads";
 
-import type { ProcessScope, VmRole } from "@dp-wasm/core";
+import type { VmRole } from "@dp-wasm/core";
 import * as z from "zod";
 
 import {
@@ -144,9 +144,9 @@ export class Confiner {
     return delegation.createJob({ cpus: this.#options.jobCpus });
   }
 
-  /** A cgroup for a new host process of a job, running VMs of `role` for `scope`. */
-  hostCgroup(job: JobCgroup, role: VmRole, scope: ProcessScope): Promise<SandboxCgroup> {
-    return job.create(role, limits(role, scope, this.#options));
+  /** A cgroup for a new host process of a job. */
+  hostCgroup(job: JobCgroup, role: VmRole): Promise<SandboxCgroup> {
+    return job.create(role, limits(role, this.#options));
   }
 
   /**
@@ -224,7 +224,7 @@ export class JobSandbox implements HostSandbox {
     this.#confiner.releaseUser(user);
   }
 
-  async cgroup(role: VmRole, scope: ProcessScope): Promise<SandboxCgroup | null> {
+  async cgroup(role: VmRole): Promise<SandboxCgroup | null> {
     if (this.#closed) throw new Error("the job is over");
     this.#hosts++;
     try {
@@ -234,7 +234,7 @@ export class JobSandbox implements HostSandbox {
         this.#hostGone();
         return null;
       }
-      return await this.#confiner.hostCgroup(job, role, scope);
+      return await this.#confiner.hostCgroup(job, role);
     } catch (error) {
       this.#hostGone();
       throw error;
@@ -275,19 +275,13 @@ export class JobSandbox implements HostSandbox {
 }
 
 /**
- * A host process runs one VM at a time. One that runs a job's VMs one after
- * another holds two at once, since a disposed VM frees its memory only once
- * its threads have terminated, while the next one already runs.
+ * A host process runs one VM at a time: the next one boots only once the
+ * last one's threads have stopped and freed its memory (see `Vm.exited`).
  */
-function limits(
-  role: VmRole,
-  scope: ProcessScope,
-  { vmMemoryBytes, vmOverheadBytes }: ConfinerOptions,
-): CgroupLimits {
-  const vms = scope === "vm" ? 1 : 2;
+function limits(role: VmRole, { vmMemoryBytes, vmOverheadBytes }: ConfinerOptions): CgroupLimits {
   return {
-    memoryBytes: vms * (vmMemoryBytes[role] + vmOverheadBytes) + BASE_MEMORY,
+    memoryBytes: vmMemoryBytes[role] + vmOverheadBytes + BASE_MEMORY,
     // Threads count as well: about a dozen per VM.
-    pids: 64 + 16 * vms,
+    pids: 80,
   };
 }
