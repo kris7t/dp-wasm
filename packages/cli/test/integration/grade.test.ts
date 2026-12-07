@@ -863,6 +863,7 @@ void describe(
                 :ets.new(:leftover_table, [:named_table, :public])
                 Code.compile_string("defmodule Leftover do\n  def x, do: 1\nend\n")
                 Application.put_env(:elixir, :leftover, true)
+                {:ok, _} = Application.ensure_all_started(:ex_unit)
                 # Not reset, so it shows that the next test runs in this VM.
                 :persistent_term.put(:leftover_vm, true)
                 IO.puts("output of the test")
@@ -876,6 +877,8 @@ void describe(
                 assert :ets.whereis(:leftover_table) == :undefined
                 refute Code.ensure_loaded?(Leftover)
                 assert Application.get_env(:elixir, :leftover) == nil
+                refute List.keymember?(Application.started_applications(), :ex_unit, 0)
+                assert Process.whereis(ExUnit.Server) == nil
                 :pass
             end
             `,
@@ -895,9 +898,19 @@ void describe(
 
     void it("runs a job's tests in student VMs as its isolation allows", async () => {
       const source = `
+      defmodule Solution.App do
+        use Application
+        def start(_, _), do: Agent.start_link(fn -> nil end, name: :leftover_app)
+      end
+
       defmodule Solution do
         def leave do
           Process.register(spawn(fn -> Process.sleep(:infinity) end), :leftover)
+          # An application's processes aren't the test's, but its application master's.
+          spec = [description: ~c"leftover", vsn: ~c"1", modules: [], registered: [],
+                  applications: [:kernel, :stdlib], mod: {Solution.App, []}]
+          :ok = :application.load({:application, :leftover, spec})
+          {:ok, _} = Application.ensure_all_started(:leftover)
           # Not reset, so it shows whether the next test runs in this VM.
           :persistent_term.put(:leftover_vm, true)
           IO.puts("first")
@@ -906,7 +919,8 @@ void describe(
 
         def found do
           IO.puts("second")
-          {:persistent_term.get(:leftover_vm, false), Process.whereis(:leftover) != nil}
+          {:persistent_term.get(:leftover_vm, false), Process.whereis(:leftover) != nil,
+           Process.whereis(:leftover_app) != nil}
         end
       end
       `;
@@ -933,10 +947,10 @@ void describe(
         `,
       });
       const modes = [
-        ["process", "{false, false}"],
-        ["vm", "{false, false}"],
-        ["reset", "{true, false}"],
-        ["none", "{true, true}"],
+        ["process", "{false, false, false}"],
+        ["vm", "{false, false, false}"],
+        ["reset", "{true, false, false}"],
+        ["none", "{true, true, true}"],
       ] as const;
       for (const [student, expected] of modes) {
         const result = await runJob(pool, {
@@ -953,6 +967,63 @@ void describe(
           student,
         );
       }
+    });
+
+    void it("discards a student VM whose application doesn't stop", async () => {
+      const source = `
+      defmodule Solution.App do
+        use Application
+        def start(_, _), do: Agent.start_link(fn -> nil end, name: :stuck_app)
+        def stop(_), do: Process.sleep(:infinity)
+      end
+
+      defmodule Solution do
+        def start do
+          spec = [description: ~c"stuck", vsn: ~c"1", modules: [], registered: [],
+                  applications: [:kernel, :stdlib], mod: {Solution.App, []}]
+          :ok = :application.load({:application, :stuck, spec})
+          {:ok, _} = Application.ensure_all_started(:stuck)
+          :ok
+        end
+
+        def running, do: Process.whereis(:stuck_app) != nil
+      end
+      `;
+      const result = await runJob(pool, {
+        ...jobSpec(assignment, "stuck", source),
+        graders: [
+          {
+            kind: "source" as const,
+            name: "stuck",
+            fileName: "stuck.exs",
+            include: [],
+            source: `
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "starts an application" do
+              t ->
+                assert :ok = Sandbox.call!(t, Solution.start())
+                :pass
+            end
+
+            Sandbox.test "runs in a fresh VM" do
+              t ->
+                refute Sandbox.call!(t, Solution.running())
+                :pass
+            end
+            `,
+          },
+        ],
+        isolation: { student: "reset", grader: "reset" },
+      });
+      assert.deepEqual(
+        result.tests.map((t) => [t.status, t.feedback ?? t.detail]),
+        [
+          ["passed", undefined],
+          ["passed", undefined],
+        ],
+      );
     });
 
     void it("frees the heaps of a test's processes for the next test in the VM", async () => {

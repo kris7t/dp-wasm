@@ -83,11 +83,11 @@ test that runs for milliseconds.
 | `reset`   | the VM of the test before, after undoing what that test left behind (the default for grader VMs; `vm` where unsupported) |
 | `none`    | the VM of the test before, as that test left it                                                                          |
 
-A Popcorn reset kills the processes the test started (taking their ETS tables
-and registered names with them), deletes modules defined since, and restores
-the application environment. Persistent terms, applications started, files
-written and atoms are not undone; only code that keeps state on purpose
-notices. The VM of a test that failed (crashed, timed out, exceeded its output
+A Popcorn reset stops the applications the test started, kills the processes
+it started (taking their ETS tables and registered names with them), deletes
+modules defined since, and restores the application environment. Persistent
+terms, files written and atoms are not undone; only code that keeps state on
+purpose notices. The VM of a test that failed (crashed, timed out, exceeded its output
 limit, or the grader failed or timed out) is never reused.
 
 Only `process` protects against a submission that keeps state on purpose: in

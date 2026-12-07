@@ -3,6 +3,10 @@ defmodule DpPopcorn.Reset do
   Lets a VM run another test: undoes what tests left behind, so that the
   next one finds the VM as it was before them.
 
+    * Applications: those the test started are stopped, newest first, and
+      those it loaded are unloaded. An application's processes have its
+      application master as their group leader, not the test's, so only
+      stopping it ends them.
     * Processes: the test runs under a group leader of its own, which the
       processes it starts inherit; all of them are killed afterwards (as OTP
       does with an application's processes when it stops). Their ETS tables,
@@ -12,25 +16,39 @@ defmodule DpPopcorn.Reset do
     * The application environment is restored.
 
   Not undone: persistent terms, ETS tables handed to processes that were
-  there before, applications started, files written to the in-memory file
-  system, and atoms. These only matter to code that keeps state on purpose.
+  there before, files written to the in-memory file system, and atoms. These
+  only matter to code that keeps state on purpose.
   A reset cleans up after code that is trusted (graders) or honest
   (submissions); nothing stops a submission from keeping state on purpose, or
   from redefining this module.
   """
 
-  defstruct [:leader, :modules, :env]
+  defstruct [:leader, :modules, :env, :started, :loaded]
 
-  @opaque t :: %__MODULE__{leader: pid(), modules: MapSet.t(module()), env: map()}
+  @opaque t :: %__MODULE__{
+            leader: pid(),
+            modules: MapSet.t(module()),
+            env: map(),
+            started: MapSet.t(atom()),
+            loaded: MapSet.t(atom())
+          }
 
   @kill_timeout 5_000
+  @stop_timeout 5_000
 
   @doc "Records the state to return to, before a test starts."
   @spec scope() :: t()
   def scope do
     gl = Process.group_leader()
     leader = spawn(fn -> forward(gl) end)
-    %__MODULE__{leader: leader, modules: loaded_modules(), env: env()}
+
+    %__MODULE__{
+      leader: leader,
+      modules: loaded_modules(),
+      env: env(),
+      started: started_applications() |> MapSet.new(),
+      loaded: loaded_applications() |> MapSet.new()
+    }
   end
 
   @doc "Makes the calling process, and the processes it starts, part of the test."
@@ -40,13 +58,9 @@ defmodule DpPopcorn.Reset do
   @doc "Returns to the state of `scope/0`. `:error` if that failed: discard the VM."
   @spec restore(t()) :: :ok | :error
   def restore(%__MODULE__{} = scope) do
-    started =
-      for pid <- Process.list(),
-          pid != self(),
-          Process.info(pid, :group_leader) == {:group_leader, scope.leader},
-          do: pid
-
-    with :ok <- kill(started),
+    # First, while their modules and the processes they may rely on are there.
+    with :ok <- stop_applications(scope),
+         :ok <- kill(test_processes(scope)),
          :ok <- kill([scope.leader]) do
       purge(scope.modules)
       restore_env(scope.env)
@@ -55,6 +69,63 @@ defmodule DpPopcorn.Reset do
   catch
     _, _ -> :error
   end
+
+  defp test_processes(scope) do
+    for pid <- Process.list(),
+        pid != self(),
+        Process.info(pid, :group_leader) == {:group_leader, scope.leader},
+        do: pid
+  end
+
+  # Stops the applications started since `scope`, newest first, and unloads
+  # those loaded since. An application's `stop/1` runs in the application
+  # controller, which has no timeout: one that hangs fails the reset, and the
+  # VM is discarded.
+  defp stop_applications(scope) do
+    started = Enum.reject(started_applications(), &MapSet.member?(scope.started, &1))
+    loaded = Enum.reject(loaded_applications(), &MapSet.member?(scope.loaded, &1))
+
+    # The application controller logs each stop: not the test's output.
+    :ok = :logger.add_primary_filter(__MODULE__, {&drop_stop_notice/2, started})
+
+    try do
+      {pid, ref} =
+        spawn_monitor(fn ->
+          for app <- started, do: :ok = stopped(Application.stop(app))
+          for app <- loaded, do: :ok = unloaded(Application.unload(app))
+        end)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, :normal} -> :ok
+        {:DOWN, ^ref, :process, ^pid, _} -> :error
+      after
+        @stop_timeout ->
+          Process.exit(pid, :kill)
+          :error
+      end
+    after
+      :logger.remove_primary_filter(__MODULE__)
+    end
+  end
+
+  defp drop_stop_notice(
+         %{msg: {:report, %{label: {:application_controller, :exit}, report: report}}} = event,
+         apps
+       ) do
+    if report[:exited] == :stopped and report[:application] in apps, do: :stop, else: event
+  end
+
+  defp drop_stop_notice(event, _), do: event
+
+  # Stopping an application may have stopped another already.
+  defp stopped({:error, {:not_started, _}}), do: :ok
+  defp stopped(result), do: result
+  defp unloaded({:error, {:not_loaded, _}}), do: :ok
+  defp unloaded(result), do: result
+
+  # Newest first.
+  defp started_applications, do: for({app, _, _} <- Application.started_applications(), do: app)
+  defp loaded_applications, do: for({app, _, _} <- Application.loaded_applications(), do: app)
 
   # Passes output on, so that the test's output reaches the VM's as before.
   defp forward(gl) do
@@ -99,11 +170,8 @@ defmodule DpPopcorn.Reset do
     end
   end
 
-  defp env do
-    for {app, _, _} <- Application.loaded_applications(),
-        into: %{},
-        do: {app, Application.get_all_env(app)}
-  end
+  defp env,
+    do: for(app <- loaded_applications(), into: %{}, do: {app, Application.get_all_env(app)})
 
   defp restore_env(before) do
     for {app, now} <- env() do
