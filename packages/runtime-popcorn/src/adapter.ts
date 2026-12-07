@@ -488,7 +488,10 @@ class PopcornVm implements Vm {
       }
     }
     const report = this.#output.length === 0 ? stopped : { ...stopped, output: this.#output };
-    void this.#stopped().then(
+    // A hook that throws, or rejects, may have left the worker running.
+    void new Promise<void>((resolve) => {
+      resolve(this.#stopped());
+    }).then(
       () => {
         this.#resolveExited(report);
       },

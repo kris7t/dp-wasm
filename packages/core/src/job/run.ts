@@ -192,8 +192,15 @@ async function attempt(
   let ending = await run();
   const unreleased = await release(students, leases, close);
   jobDeadline.cancel();
-  if (unreleased !== undefined) {
-    ending = { status: "infrastructure_error", compile: ending.compile, error: unreleased };
+  // How the job's VMs ended decides last: a host lost then is graded
+  // again, unless one was already, and a failed teardown fails the job.
+  if (unreleased !== undefined && !(unreleased instanceof HostLostError && ending.lost)) {
+    ending = {
+      status: "infrastructure_error",
+      compile: ending.compile,
+      error: describeError(unreleased),
+      lost: unreleased instanceof HostLostError ? unreleased.message : undefined,
+    };
   }
   const result = finish(ending.status, ending.compile, ending.error);
   return ending.lost === undefined ? { result } : { result, lost: ending.lost };
@@ -202,19 +209,20 @@ async function attempt(
 /**
  * Stops the VM `students` kept, waits until every VM of the job is torn down
  * (`leases`), then releases what they held (`close`); resolves why that
- * failed, if it did.
+ * failed, if it did: a failed teardown first.
  */
 async function release(
   students: VmPool,
   leases: Leases,
   close: () => Promise<void>,
-): Promise<string | undefined> {
-  let failure: string | undefined;
+): Promise<unknown> {
+  let failure: unknown;
   for (const step of [() => students.close(), () => leases.close(), close]) {
     try {
       await step();
     } catch (error) {
-      failure ??= describeError(error);
+      const worse = error instanceof TeardownError && !(failure instanceof TeardownError);
+      if (failure === undefined || worse) failure = error;
     }
   }
   return failure;

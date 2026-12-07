@@ -100,4 +100,14 @@ void describe("PopcornRuntime", () => {
       return true;
     });
   });
+
+  void it("reports a stop hook that throws as a failed teardown", async (t) => {
+    const failing = new PopcornRuntime({
+      bundleUrl: await fakeBundle(t, `return Promise.reject(new Error("no boot"));`),
+      workerStopped: () => {
+        throw new Error("no hook");
+      },
+    });
+    await assert.rejects(failing.boot(options), TeardownError);
+  });
 });

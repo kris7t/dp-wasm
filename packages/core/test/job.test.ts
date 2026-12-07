@@ -797,6 +797,43 @@ void describe("runJob", () => {
     assert.equal((await vm.exited).reason, "host_lost");
   });
 
+  void it("grades again a job whose last kept grader VM's host is lost", async () => {
+    const { provider: local, runtime } = setup({
+      g: [
+        test("a", 1, async (host) => {
+          await end(host, await begin(host, "a"), 1);
+        }),
+      ],
+    });
+    // Not the VM that compiles the grader, but the one kept after its test,
+    // whose host process then closes its channel.
+    runtime.failTeardown = (role, index) => role === "grader" && index === 1;
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const result = await runJob(remote, spec("S", ["g"]));
+    assert.notEqual(result.status, "graded");
+    assert.match(result.retried ?? "", /the grader host process/);
+  });
+
+  void it("disposes of a VM a host was leasing when its channel closed", async () => {
+    const { provider: local, runtime } = setup({ g: [] });
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const options = vmOptions("student", DEFAULT_LIMITS);
+    // The first VM's teardown fails, so the host process closes its channel.
+    runtime.failTeardown = (_role, index) => index === 0;
+    const first = await remote.lease("fake", options);
+    runtime.bootMs.student = 50;
+    const second = remote.lease("fake", options);
+    first.dispose();
+    await assert.rejects(second, HostLostError);
+    await delay(100);
+    assert.equal(runtime.booting, 0);
+    assert.ok(runtime.vms.every((vm) => vm.torndown));
+  });
+
   void it("fails a job whose last kept grader VM can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [
@@ -994,6 +1031,22 @@ void describe("compileGraders", () => {
     runtime.failTeardown = (role) => role === "grader";
     const job = spec("S", ["g"]);
     await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), TeardownError);
+  });
+
+  void it("fails if a grader VM's host is lost as it is torn down", async () => {
+    const { provider: local, runtime } = setup({
+      g: [
+        test("t", 1, async (host) => {
+          await end(host, await begin(host, "t"), 1);
+        }),
+      ],
+    });
+    runtime.failTeardown = (role) => role === "grader";
+    const { port1, port2 } = new MessageChannel();
+    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
+    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const job = spec("S", ["g"]);
+    await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), HostLostError);
   });
 
   void it("compiles each grader once, and jobs only load the result", async () => {

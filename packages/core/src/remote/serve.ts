@@ -23,12 +23,15 @@ import {
 } from "./wire.ts";
 
 /**
- * Exposes `provider` to the other end of `peer`. If a VM's teardown fails
- * here, this end can't tell what may still run in it: it closes `peer`, so
- * that the other end, which tears this one down, counts it as lost.
+ * Exposes `provider` to the other end of `peer`, owning the VMs it leases
+ * for it until `peer` closes: then the VMs are disposed of, and leases still
+ * going abandoned (see `VmProvider.lease`). If a VM's teardown fails here,
+ * this end can't tell what may still run in it: it closes `peer`, so that
+ * the other end, which tears this one down, counts it as lost.
  */
 export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   const vms = new Map<number, Vm>();
+  const closed = new AbortController();
   const unconfirmed = (error: unknown) => {
     if (error instanceof TeardownError) peer.close();
   };
@@ -48,7 +51,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     const { runtime, options } = LeaseParams.parse(params);
     let leased: Vm;
     try {
-      leased = await provider.lease(runtime, options);
+      leased = await provider.lease(runtime, options, closed.signal);
     } catch (error) {
       unconfirmed(error);
       throw error;
@@ -111,6 +114,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   });
   peer.handle("ping", () => "pong");
   peer.onClose(() => {
+    closed.abort(new Error("the channel closed"));
     for (const leased of vms.values()) leased.dispose();
     vms.clear();
   });
