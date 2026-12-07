@@ -31,6 +31,7 @@ import {
   RpcPeer,
   runJob,
   serveVmProvider,
+  TeardownError,
   type Vm,
   type VmExit,
   type VmOptions,
@@ -1242,6 +1243,23 @@ void describe("runJob after losing a host process", () => {
     const jobs = new JobProviders(fine());
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "graded");
+    assert.equal(jobs.attempts, 1);
+  });
+
+  void it("fails a graded job whose VMs couldn't be released", async () => {
+    const provider = fine();
+    const unreleased: VmProvider = {
+      lease: (runtime, options, signal) => provider.lease(runtime, options, signal),
+      close: () => Promise.reject(new TeardownError("the sandbox host process may still run")),
+    };
+    const jobs = new JobProviders(unreleased);
+    const result = await runJob(jobs, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.equal(
+      result.error,
+      "The job's VMs couldn't be torn down: the sandbox host process may still run.",
+    );
+    assert.equal(result.retried, undefined);
     assert.equal(jobs.attempts, 1);
   });
 

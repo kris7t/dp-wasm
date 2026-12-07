@@ -192,7 +192,9 @@ export interface VmProvider {
   /**
    * A provider for the VMs of one job, run by processes that no other job
    * uses, so that what happens there can only affect that job. Close it after
-   * the job. `scopes` says, per role, whether the job's VMs share a host
+   * the job: closing resolves once what its VMs held is released, and rejects
+   * if that can't be confirmed, which fails the job; closing again does the
+   * same. `scopes` says, per role, whether the job's VMs share a host
    * process (`job`, the default) or each have one of their own (`vm`); a VM
    * of the latter is leased only once the previous VM of its role and its
    * process are gone, so lease them one at a time. Without this method, jobs

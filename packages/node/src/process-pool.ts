@@ -195,8 +195,10 @@ export class ProcessPool implements VmProvider {
    * one of its own (`vm`), started once the previous VM's is gone and killed
    * when the VM exits, which the VM reports once the process is gone. The
    * job takes its turn with its first lease; closing it kills its processes,
-   * and the next job's turn comes once all they held is released. A
-   * teardown that can't be confirmed fails the pool (see {@link failed}).
+   * and the next job's turn comes once all they held is released, which
+   * closing resolves once it is. A teardown that can't be confirmed fails
+   * the pool (see {@link failed}), and the close of every job not closed by
+   * then rejects: what it ran may have run next to what remains.
    */
   forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
     /** The job's host processes not torn down yet. */
@@ -211,6 +213,7 @@ export class ProcessPool implements VmProvider {
     const previous = new Map<VmRole, Promise<unknown>>();
     let sandbox: Promise<JobSandbox> | undefined;
     let closed = false;
+    let closing: Promise<void> | undefined;
     // Not narrowed by TypeScript across awaits, unlike reading `closed` directly.
     const isClosed = () => closed;
     const turn = async (signal: AbortSignal | undefined): Promise<JobSandbox> => {
@@ -280,25 +283,27 @@ export class ProcessPool implements VmProvider {
         }
       },
       close: () => {
-        if (closed) return Promise.resolve();
-        closed = true;
-        for (const host of hosts) host.kill();
-        void sandbox?.then(
-          (jobSandbox) => {
-            // No host process starts once the job is closed.
-            const released = Promise.all([...hosts].map((host) => host.torndown))
-              .then(() => jobSandbox.close())
-              .catch(() => false)
-              .then((removed) => {
-                if (!removed) this.#fail("a job's cgroup couldn't be removed");
-                this.#releasing.delete(released);
-                this.#endTurn();
-              });
-            this.#releasing.add(released);
-          },
-          () => undefined,
-        );
-        return Promise.resolve();
+        closing ??= (async () => {
+          closed = true;
+          for (const host of hosts) host.kill();
+          // Without a turn, the job started nothing.
+          const jobSandbox = await sandbox?.catch(() => undefined);
+          if (jobSandbox === undefined) return;
+          // No host process starts once the job is closed.
+          const released = (async () => {
+            await Promise.all([...hosts].map((host) => host.torndown));
+            const removed = await jobSandbox.close().catch(() => false);
+            if (!removed) this.#fail("a job's cgroup couldn't be removed");
+            this.#endTurn();
+          })();
+          this.#releasing.add(released);
+          await released;
+          this.#releasing.delete(released);
+          // Whether something the job ran may still run is known as far as
+          // the pool knows it, which then fails as a whole.
+          this.#failure.signal.throwIfAborted();
+        })();
+        return closing;
       },
     };
   }
@@ -311,11 +316,12 @@ export class ProcessPool implements VmProvider {
     const job = this.forJob({ [options.role]: "vm" });
     try {
       const vm = await job.lease(runtime, options, signal);
-      const close = () => job.close();
+      // A failed release is reported by the VM's exit, and by `failed`.
+      const close = () => job.close().catch(() => undefined);
       void vm.exited.then(close, close);
       return vm;
     } catch (error) {
-      await job.close();
+      await job.close().catch(() => undefined);
       throw error;
     }
   }

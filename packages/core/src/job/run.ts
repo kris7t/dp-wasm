@@ -13,7 +13,13 @@ import {
 
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
-import { HostLostError, type ProcessScope, type VmProvider, type VmRole } from "../vm.ts";
+import {
+  HostLostError,
+  type ProcessScope,
+  TeardownError,
+  type VmProvider,
+  type VmRole,
+} from "../vm.ts";
 import { compile } from "./compile.ts";
 import { grade, GRADING_STOPPED } from "./grade.ts";
 import { Leases } from "./leases.ts";
@@ -59,11 +65,8 @@ async function attemptFor(
     return attempt(provider, spec, retried, refused);
   }
   const job = provider.forJob(processScopes(spec.isolation));
-  try {
-    return await attempt(job, spec, retried);
-  } finally {
-    await job.close();
-  }
+  // Which closes it, and never throws.
+  return attempt(job, spec, retried, undefined, () => job.close());
 }
 
 /** Where a job's VMs of each role run, for its isolation. */
@@ -72,16 +75,27 @@ function processScopes(isolation: Isolation): Record<VmRole, ProcessScope> {
   return { student: scope("student"), grader: scope("grader") };
 }
 
+/** How an attempt ended, before its VMs are released. */
+interface Ending {
+  status: JobStatus;
+  compile: CompileResult;
+  error?: string | undefined;
+  /** Why a host process was lost, if one was. */
+  lost?: string | undefined;
+}
+
 /**
  * A job's result, or, if a host process was lost, why (and a result to
  * report if final). An attempt `refused` reports why as an infrastructure
- * error.
+ * error. The result is final only once the job's VMs are stopped and
+ * `close` has released what they held: if that fails, so does the job.
  */
 async function attempt(
   provider: VmProvider,
   spec: JobSpec,
-  retried?: string,
+  retried: string | undefined,
   refused?: string,
+  close: () => Promise<void> = () => Promise.resolve(),
 ): Promise<{ result: JobResult; lost?: string }> {
   const started = performance.now();
   const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
@@ -131,54 +145,84 @@ async function attempt(
     recycleTimeoutMs: spec.limits.loadTimeoutMs,
     jobDeadline,
   });
-  try {
-    if (refused !== undefined) {
-      return { result: finish("infrastructure_error", compileResult, refused) };
-    }
-    // The caller may have read only the first `maxBytes + 1` bytes.
-    if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
-      return {
-        result: finish("compile_error", {
-          ok: false,
-          diagnostics: [`The submission exceeds the limit of ${String(spec.maxBytes)} bytes.`],
-        }),
-      };
-    }
-
-    const compiled = await compile(leases, spec, jobDeadline);
-    compileResult = compiled.result;
-    if (!compiled.ok) return { result: finish("compile_error", compiled.result) };
-
-    gradingStarted = performance.now();
-    for (const grader of spec.graders) {
-      const outcome = await grade(
-        leases,
-        spec,
-        grader,
-        compiled,
-        students,
-        jobDeadline,
-        tests,
-        log,
-        plans,
-      );
-      if (outcome.kind === "infrastructure") {
-        return { result: finish("infrastructure_error", compiled.result, outcome.error) };
+  const run = async (): Promise<Ending> => {
+    try {
+      if (refused !== undefined) {
+        return { status: "infrastructure_error", compile: compileResult, error: refused };
       }
-      if (outcome.kind === "error") {
-        const error = `${grader.name}: ${outcome.error}`;
-        return { result: finish("grader_error", compiled.result, error) };
+      // The caller may have read only the first `maxBytes + 1` bytes.
+      if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
+        const diagnostics = [`The submission exceeds the limit of ${String(spec.maxBytes)} bytes.`];
+        return { status: "compile_error", compile: { ok: false, diagnostics } };
       }
+
+      const compiled = await compile(leases, spec, jobDeadline);
+      compileResult = compiled.result;
+      if (!compiled.ok) return { status: "compile_error", compile: compiled.result };
+
+      gradingStarted = performance.now();
+      for (const grader of spec.graders) {
+        const outcome = await grade(
+          leases,
+          spec,
+          grader,
+          compiled,
+          students,
+          jobDeadline,
+          tests,
+          log,
+          plans,
+        );
+        if (outcome.kind === "infrastructure") {
+          return { status: "infrastructure_error", compile: compiled.result, error: outcome.error };
+        }
+        if (outcome.kind === "error") {
+          const error = `${grader.name}: ${outcome.error}`;
+          return { status: "grader_error", compile: compiled.result, error };
+        }
+      }
+      return { status: "graded", compile: compiled.result };
+    } catch (error) {
+      const detail = describeError(error);
+      const lost = error instanceof HostLostError ? error.message : undefined;
+      return { status: "infrastructure_error", compile: compileResult, error: detail, lost };
     }
-    return { result: finish("graded", compiled.result) };
-  } catch (error) {
-    if (error instanceof HostLostError) {
-      const detail = `Lost ${error.message}.`;
-      return { result: finish("infrastructure_error", compileResult, detail), lost: error.message };
-    }
-    return { result: finish("infrastructure_error", compileResult, String(error)) };
-  } finally {
-    await students.close();
-    jobDeadline.cancel();
+  };
+
+  let ending = await run();
+  const unreleased = await release(students, close);
+  jobDeadline.cancel();
+  if (unreleased !== undefined) {
+    ending = { status: "infrastructure_error", compile: ending.compile, error: unreleased };
   }
+  const result = finish(ending.status, ending.compile, ending.error);
+  return ending.lost === undefined ? { result } : { result, lost: ending.lost };
+}
+
+/**
+ * Stops the VM `students` kept, then releases what the job's VMs held
+ * (`close`); resolves why that failed, if it did.
+ */
+async function release(students: VmPool, close: () => Promise<void>): Promise<string | undefined> {
+  let failure: string | undefined;
+  try {
+    const remains = (await students.close())?.remains;
+    if (remains !== undefined) failure = describeError(new TeardownError(remains));
+  } catch (error) {
+    failure = describeError(error);
+  }
+  try {
+    await close();
+  } catch (error) {
+    failure ??= describeError(error);
+  }
+  return failure;
+}
+
+/** An attempt's failure, as its result's `error`. */
+function describeError(error: unknown): string {
+  if (error instanceof HostLostError) return `Lost ${error.message}.`;
+  if (error instanceof TeardownError)
+    return `The job's VMs couldn't be torn down: ${error.message}.`;
+  return String(error);
 }
