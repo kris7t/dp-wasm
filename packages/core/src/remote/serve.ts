@@ -9,6 +9,8 @@ import {
   GraderRequest,
 } from "@dp-wasm/protocol";
 
+import { MAX_TEXT } from "../bounds.ts";
+import { truncate } from "../deadline.ts";
 import type { RpcPeer } from "../rpc.ts";
 import { guardVm } from "../owner.ts";
 import type { Artifact, Vm, VmOwner, VmProvider } from "../vm.ts";
@@ -72,7 +74,11 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
         const adopted = guardVm(created);
         record.vm = adopted;
         void adopted.exited.then((exit) => {
-          peer.emit("exited", { vmId, exit });
+          // Cut to fit: a report the other end can't read would be lost.
+          const reported =
+            exit.detail === undefined ? exit : { ...exit, detail: truncate(exit.detail, MAX_TEXT) };
+          peer.emit("exited", { vmId, exit: reported });
+          // Closing still delivers the report (see `Channel.close`).
           if (exit.reason === "unconfirmed") peer.close();
           ended.resolve(undefined);
         });

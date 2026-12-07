@@ -318,6 +318,60 @@ void describe("the coordinator's end of a host process", () => {
     }
   });
 
+  void it("keeps an unconfirmed end whose diagnostic is too long to send", async () => {
+    const detail = "x".repeat(20_000);
+    const provider = new ControlledProvider(
+      () => new ControlledVm(() => ({ reason: "unconfirmed", detail })),
+    );
+    const { server, client } = served(provider);
+    const leasing = client.lease("fake", options, owner().own);
+    await asked(provider);
+    provider.leases[0]?.ready.resolve(undefined);
+    const vm = await leasing;
+    vm.dispose();
+    const exit = await vm.exited;
+    assert.equal(exit.reason, "unconfirmed");
+    assert.ok((exit.detail ?? "").length <= 10_000);
+    server.close();
+  });
+
+  void it("takes a report it can't read as an unconfirmed end", async () => {
+    const { channel, sent, deliver } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const { own, adopted } = owner();
+    void client.lease("fake", options, own).catch(() => undefined);
+    const vmId = sent[0]?.params?.vmId;
+    deliver({ t: "evt", name: "exited", params: { vmId, exit: { reason: "gone missing" } } });
+    assert.equal((await adopted[0]?.exited)?.reason, "unconfirmed");
+  });
+
+  void it("gives a VM and its lease the same cause when its host is lost", async () => {
+    const { channel, close } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const { own, adopted } = owner();
+    const leasing = client.lease("fake", options, own);
+    // Lost, and only then stopped, e.g. as its VM is cleaned up.
+    close();
+    client.stop();
+    await assert.rejects(leasing, HostLostError);
+    assert.equal((await adopted[0]?.exited)?.reason, "host_lost");
+  });
+
+  void it("disposes of a VM its owner refused to take", async () => {
+    const provider = new ControlledProvider();
+    const { server, client } = served(provider);
+    const refusing: VmOwner = {
+      signal: new AbortController().signal,
+      adopt: () => {
+        throw new Error("refused");
+      },
+    };
+    await assert.rejects(client.lease("fake", options, refusing), { message: "refused" });
+    await asked(provider);
+    while (!provider.leases[0]?.vm.disposed) await tick();
+    server.close();
+  });
+
   void it("counts a host that reports a VM it wasn't asked for as lost", async () => {
     const { channel, deliver } = controlledChannel();
     const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));

@@ -36,6 +36,10 @@ export interface StreamChannelOptions {
 /**
  * A {@link Channel} over a pair of byte streams (see `frames.ts`). Closing
  * either end, or a host process exiting, closes the channel on both sides.
+ * Closing it ends the output once what was sent is written out, so that a
+ * last message, e.g. a host process's report of how a VM ended, reaches
+ * the other end; only an invalid message from the other end, or the other
+ * end not reading, aborts it, dropping what wasn't written yet.
  */
 export function streamChannel(
   input: Readable,
@@ -51,17 +55,28 @@ export function streamChannel(
   }
   let handler: ((message: unknown) => void) | undefined;
   const closeHandlers: (() => void)[] = [];
+  /** Nothing more is sent or received. */
   let closed = false;
-  const close = () => {
-    if (closed) return;
+  /** The streams are gone, and the close handlers ran. */
+  let ended = false;
+  const end = () => {
     closed = true;
+    if (ended) return;
+    ended = true;
     input.destroy();
     output.destroy();
     for (const closeHandler of closeHandlers.splice(0)) closeHandler();
   };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    input.destroy();
+    // Ends once what was sent is written out, or writing it fails.
+    output.end(end);
+  };
   const invalid = (reason: string) => {
     options.onInvalid?.(reason);
-    close();
+    end();
   };
 
   const read = frameReader(options.maxMessageBytes, (body) => {
@@ -83,11 +98,12 @@ export function streamChannel(
       invalid(error.message);
     }
   });
-  for (const stream of [input, output]) {
-    stream.on("close", close);
-    stream.on("error", close);
-  }
+  // The other end closing its side: what this end sent is still written out.
   input.on("end", close);
+  input.on("close", close);
+  input.on("error", close);
+  output.on("close", end);
+  output.on("error", end);
 
   const { maxQueuedBytes } = options;
   // Sizes of the messages being written, oldest first, and their sum.
@@ -113,7 +129,7 @@ export function streamChannel(
       handler = messageHandler;
     },
     onClose: (closeHandler) => {
-      if (closed) closeHandler();
+      if (ended) closeHandler();
       else closeHandlers.push(closeHandler);
     },
     close,

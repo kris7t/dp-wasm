@@ -4,6 +4,8 @@
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
 import { Bytes, Required } from "@dp-wasm/protocol";
+
+import { MAX_TEXT } from "../bounds.ts";
 import * as z from "zod";
 
 export const VmOptionsSchema = z.strictObject({
@@ -54,9 +56,13 @@ export const GraderRequestParams = VmParams.extend({ request: z.unknown() });
 
 const Output = z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()]));
 
+/** Which VM a message is about, whatever else it holds. */
+export const VmRef = z.object({ vmId: z.int().nonnegative() });
+
+/** A VM's end; its `detail` is cut to fit (see `serveVmProvider`). */
 export const VmExitSchema = z.strictObject({
   reason: z.enum(["disposed", "crashed", "output_limit", "timeout", "host_lost", "unconfirmed"]),
-  detail: z.string().max(10_000).optional(),
+  detail: z.string().max(MAX_TEXT).optional(),
   output: Output.optional(),
   studentVmMs: z.number().nonnegative().optional(),
 });

@@ -188,7 +188,9 @@ export interface VmOwner {
   readonly signal: AbortSignal;
   /**
    * Takes `vm` on, and returns the VM to hand out for it: the creator uses
-   * that from then on (it may be `vm`, or the owner's handle on it).
+   * that from then on (it may be `vm`, or the owner's handle on it). If it
+   * throws, the owner didn't take it: the creator still has it, and
+   * disposes of it.
    */
   adopt(vm: Vm): Vm;
 }

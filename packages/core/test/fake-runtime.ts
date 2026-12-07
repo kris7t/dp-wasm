@@ -86,7 +86,13 @@ export class FakeRuntime implements RuntimeAdapter {
     // It exists, and is the owner's, before it boots.
     const vm = new FakeVm(this, options);
     this.vms.push(vm);
-    const adopted = owner.adopt(vm);
+    let adopted: Vm;
+    try {
+      adopted = owner.adopt(vm);
+    } catch (error) {
+      vm.dispose();
+      throw error;
+    }
     this.#booting[role]++;
     try {
       // Its boot stops with it, as a worker's does.

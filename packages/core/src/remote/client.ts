@@ -34,6 +34,7 @@ import {
   GraderRunOutcome,
   LoadOutcome,
   RecycleOutcome,
+  VmRef,
 } from "./wire.ts";
 
 export interface RemoteVmProviderOptions {
@@ -75,16 +76,25 @@ export class RemoteVmProvider implements VmProvider {
     this.#exportArtifacts = options.exportArtifacts ?? false;
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
-      if (!event.success) return;
-      const { vmId, exit } = event.data;
-      const vm = this.#vms.get(vmId);
-      if (vm !== undefined) {
-        vm.markExited(exit);
-      } else if (vmId >= this.#nextId || vmId < 0) {
-        // Not a VM it was asked for (one that ended already may be reported again).
-        this.lose("reported a VM it wasn't asked for");
-        peer.close();
+      if (event.success) {
+        const { vmId, exit } = event.data;
+        const vm = this.#vms.get(vmId);
+        if (vm !== undefined) {
+          vm.markExited(exit);
+        } else if (vmId >= this.#nextId) {
+          // Not a VM it was asked for (one that ended already may be reported again).
+          this.lose("reported a VM it wasn't asked for");
+          peer.close();
+        }
+        return;
       }
+      // A report this end can't read tells only that the VM ended somehow:
+      // whatever it ran may still run.
+      const vmId = VmRef.safeParse(params).data?.vmId;
+      const vm = vmId === undefined ? undefined : this.#vms.get(vmId);
+      vm?.markExited({ reason: "unconfirmed", detail: "its host's report of its end was invalid" });
+      this.lose("sent an invalid report of a VM's end");
+      peer.close();
     });
     if (options.graderRequests ?? true) {
       peer.handle("graderRequest", async (params) => {
@@ -95,6 +105,9 @@ export class RemoteVmProvider implements VmProvider {
       });
     }
     peer.onClose(() => {
+      // Recorded when it closes, unless this end decided why before: the
+      // VMs and leases still there all see the same cause.
+      this.#ending ??= { lost: HOST_EXITED };
       const exit = this.closedExit;
       for (const vm of [...this.#vms.values()]) vm.markExited(exit);
       this.#vms.clear();
@@ -144,7 +157,16 @@ export class RemoteVmProvider implements VmProvider {
     // Asked for before it is adopted (nothing is awaited in between): an
     // owner that disposes of it at once asks the other end to after.
     const leasing = this.#peer.request("lease", { vmId, runtime, options });
-    const adopted = owner.adopt(vm);
+    let adopted: Vm;
+    try {
+      adopted = owner.adopt(vm);
+    } catch (error) {
+      // Handed over to no one: still this end's to dispose of (which fails
+      // its lease, now of no one's concern).
+      leasing.catch(() => undefined);
+      vm.dispose();
+      throw error;
+    }
     try {
       await abortable(leasing, owner.signal);
     } catch (error) {

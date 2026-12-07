@@ -92,8 +92,15 @@ export class PopcornRuntime implements RuntimeAdapter {
     const Popcorn = await loadPopcorn(this.#bundleUrl);
     owner.signal.throwIfAborted();
     const vm = new PopcornVm(Popcorn, options, this.#workers);
-    // Its worker runs from here: the owner's from here.
-    const adopted = owner.adopt(vm);
+    // Its worker runs from here: the owner's from here, or still this
+    // one's to dispose of if the owner doesn't take it.
+    let adopted: Vm;
+    try {
+      adopted = owner.adopt(vm);
+    } catch (error) {
+      vm.dispose();
+      throw error;
+    }
     await vm.booted;
     return adopted;
   }

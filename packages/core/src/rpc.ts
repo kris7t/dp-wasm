@@ -12,8 +12,16 @@ export interface Channel {
   send(message: unknown): void;
   /** Registers the (single) message handler. */
   onMessage(handler: (message: unknown) => void): void;
-  /** Registers a handler for the channel closing from either side. */
+  /**
+   * Registers a handler for the channel closing from either side: once it
+   * is closed, also what was sent before delivered, as far as it goes.
+   */
   onClose(handler: () => void): void;
+  /**
+   * Closes the channel: nothing more is sent or received, but what was sent
+   * before is still delivered (unless the transport fails), and then the
+   * channel is closed.
+   */
   close(): void;
 }
 
@@ -66,7 +74,10 @@ export class RpcPeer {
   readonly #onViolation: ((reason: string) => void) | undefined;
   #incomingRequests = 0;
   #nextId = 0;
+  /** Whether nothing more is sent or served. */
   #closed = false;
+  /** Whether the channel is closed, and the close handlers ran. */
+  #ended = false;
 
   constructor(channel: Channel, options: RpcPeerOptions) {
     this.#channel = channel;
@@ -105,21 +116,27 @@ export class RpcPeer {
     this.#eventHandlers.set(name, handler);
   }
 
+  /** Runs `handler` once the channel is closed (see `Channel.onClose`). */
   onClose(handler: () => void): void {
-    if (this.#closed) handler();
+    if (this.#ended) handler();
     else this.#closeHandlers.push(handler);
   }
 
+  /**
+   * Closes the channel: requests still waiting for a reply fail at once,
+   * nothing more is sent, but what was sent is still delivered; the close
+   * handlers run once the channel is closed.
+   */
   close(): void {
+    this.#stop();
     this.#channel.close();
-    this.#shutdown();
   }
 
   #send(message: Message): void {
     try {
       this.#channel.send(message);
     } catch {
-      this.#shutdown();
+      this.close();
     }
   }
 
@@ -172,11 +189,19 @@ export class RpcPeer {
     this.close();
   }
 
-  #shutdown(): void {
+  /** Sends and serves nothing more. */
+  #stop(): void {
     if (this.#closed) return;
     this.#closed = true;
     for (const { reject } of this.#pending.values()) reject(new RpcClosedError("channel closed"));
     this.#pending.clear();
+  }
+
+  /** The channel is closed. */
+  #shutdown(): void {
+    this.#stop();
+    if (this.#ended) return;
+    this.#ended = true;
     for (const handler of this.#closeHandlers.splice(0)) handler();
   }
 }
