@@ -721,6 +721,29 @@ void describe(
       );
     });
 
+    void it("transfers only structs the grader loads when tests run", async () => {
+      const grader = {
+        kind: "source" as const,
+        name: "structs",
+        fileName: "structs.exs",
+        include: [],
+        compileOnly: [{ fileName: "lib/point.ex", source: "defmodule Point, do: defstruct [:x]" }],
+        source: `
+        require Sandbox
+
+        Sandbox.transfer_structs([Point])
+
+        Sandbox.test "point" do
+          _t -> :pass
+        end
+        `,
+      };
+      await assert.rejects(
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
+        { message: /Sandbox\.transfer_structs\/1: Point isn't defined in the grader script/ },
+      );
+    });
+
     void it("only accepts remote calls in Sandbox.call/2", async () => {
       const grader = {
         kind: "source" as const,
@@ -1403,6 +1426,10 @@ void describe(
           defstruct [:x, :y]
         end
 
+        defmodule Line do
+          defstruct [:from, :to]
+        end
+
         defmodule Solution do
           defmodule State do
             defstruct [:x]
@@ -1412,7 +1439,10 @@ void describe(
           def size(set), do: MapSet.size(set)
           def date, do: ~D[2026-12-05]
           def range, do: 1..3//1
+          def by_date, do: %{~D[2026-12-05] => 1, ~D[2026-12-06] => 2}
+          def bad_range, do: %{__struct__: Range, first: 1, last: "3", step: 1}
           def point, do: %Point{x: 1, y: 2}
+          def line, do: %Line{from: 1, to: 2}
           def bad_point, do: %{__struct__: Point, x: 1}
           def exception, do: ArgumentError.exception("no")
           def state, do: %State{x: 1}
@@ -1426,10 +1456,18 @@ void describe(
             kind: "source" as const,
             name: "structs",
             fileName: "structs.exs",
-            include: [{ fileName: "point.ex", source: "defmodule Point, do: defstruct [:x, :y]" }],
+            include: [
+              {
+                fileName: "point.ex",
+                source:
+                  "defmodule Point, do: defstruct [:x, :y]\ndefmodule Line, do: defstruct [:from, :to]",
+              },
+            ],
             source: `
             import ExUnit.Assertions
             require Sandbox
+
+            Sandbox.transfer_structs([Point])
 
             Sandbox.test "structs" do
               t ->
@@ -1438,7 +1476,16 @@ void describe(
                 assert {:ok, 2} == Sandbox.call(t, Solution.size(set))
                 assert {:ok, ~D[2026-12-05]} == Sandbox.call(t, Solution.date())
                 assert {:ok, 1..3//1} == Sandbox.call(t, Solution.range())
+
+                assert {:ok, %{~D[2026-12-05] => 1}} ==
+                         Sandbox.call(t, Solution.by_date(), return: %{~D[2026-12-05] => :value})
+
+                assert {:error, {:unsupported_struct, "Range"}} =
+                         Sandbox.call(t, Solution.bad_range())
+
                 assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(t, Solution.point())
+                # Defined in an included file, but not listed.
+                assert {:error, {:unsupported_struct, "Line"}} = Sandbox.call(t, Solution.line())
 
                 assert {:error, {:unsupported_struct, "Point"}} =
                          Sandbox.call(t, Solution.bad_point())
@@ -1461,7 +1508,7 @@ void describe(
       assert.equal(structs?.status, "passed", structs?.feedback ?? "");
     });
 
-    void it("rejects replies outside the transfer encoding", async () => {
+    void it("rejects replies outside the transfer encoding, and ends the student VM", async () => {
       // A student-side stub replaced at run time answers each call with a crafted reply.
       const spec = jobSpec(
         assignment,
@@ -1472,14 +1519,24 @@ void describe(
           @stub ~S"""
           defmodule DpPopcorn.Student do
             def call(_session, payload) do
-              {:call, _mod, fun, _args, _shape} =
-                payload |> Base.decode64!() |> :erlang.binary_to_term()
+              reply =
+                case payload |> Base.decode64!() |> :erlang.binary_to_term() do
+                  {:call, _mod, fun, _args, _shape} -> reply(fun)
+                  {:stream_open, _source} -> :erlang.term_to_binary({:ok, 1})
+                  # A stream where the item's shape is :value.
+                  {:stream_next, _cursor} -> :erlang.term_to_binary({:ok, [{:"$s", 2}]})
+                end
 
-              %{payload: Base.encode64(reply(fun))}
+              %{payload: Base.encode64(reply)}
             end
 
             defp reply(:compressed),
               do: :erlang.term_to_binary({:ok, String.duplicate("a", 10_000)}, [:compressed])
+
+            defp reply(:trailing), do: :erlang.term_to_binary({:ok, 1}) <> <<0>>
+
+            defp reply(:too_deep),
+              do: :erlang.term_to_binary({:ok, Enum.reduce(1..10_001, 1, &{&1, &2})})
 
             defp reply(:raw_struct),
               do: :erlang.term_to_binary({:ok, %{__struct__: MapSet, map: %{}}})
@@ -1490,14 +1547,38 @@ void describe(
               :erlang.term_to_binary({:ok, stream})
             end
 
+            defp reply(:stream_then_forged),
+              do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
+
+            # A struct the grader doesn't accept comes first, but doesn't hide the
+            # rest: a stream marker where the shape is :value, which only
+            # restoring the reply finds.
+            defp reply(:struct_then_forged) do
+              a = &{:"$a", Atom.to_string(&1)}
+              range = %{a.(:__struct__) => a.(Range), a.(:first) => 1, a.(:last) => 2, a.(:step) => 0}
+              :erlang.term_to_binary({:ok, [range, {:"$s", 1}]})
+            end
+
+            # No atom has such a name.
+            defp reply(:bad_atom), do: :erlang.term_to_binary({:ok, {:"$a", <<255>>}})
+
+            # A stream where the shape is :value.
+            defp reply(:stream_in_value), do: :erlang.term_to_binary({:ok, [{:"$s", 1}]})
+            defp reply(:stream), do: :erlang.term_to_binary({:ok, {:"$s", 1}})
+
+            # Outcomes only the host decides.
+            defp reply(:timeout), do: :erlang.term_to_binary({:error, {:"$a", "timeout"}})
+
+            defp reply(:raise_atom) do
+              reason = {{:"$a", "raise"}, {:"$a", "Elixir.ArgumentError"}, "no"}
+              :erlang.term_to_binary({:error, reason})
+            end
+
             defp reply(:handle_struct) do
               a = &{:"$a", Atom.to_string(&1)}
               handle = %{a.(:__struct__) => a.(Sandbox.Handle), a.(:test) => "1", a.(:id) => 1}
               :erlang.term_to_binary({:ok, handle})
             end
-
-            defp reply(:stream_then_forged),
-              do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
 
             defp reply(:fine), do: :erlang.term_to_binary({:ok, [{:"$a", "ok"}, {:"$h", 1}]})
           end
@@ -1510,6 +1591,18 @@ void describe(
         end
         `,
       );
+      const forged = [
+        "compressed",
+        "trailing",
+        "bad_atom",
+        "raw_struct",
+        "fun_in_struct",
+        "stream_then_forged",
+        "struct_then_forged",
+        "stream_in_value",
+        "timeout",
+        "raise_atom",
+      ];
       const result = await runJob(pool, {
         ...spec,
         graders: [
@@ -1522,26 +1615,67 @@ void describe(
             import ExUnit.Assertions
             require Sandbox
 
-            Sandbox.test "forged" do
+            # A struct the grader doesn't accept, which a submission can return as well.
+            Sandbox.test "handle struct" do
               t ->
                 assert {:ok, :ok} = Sandbox.call(t, Solution.install())
-
-                for fun <- [:compressed, :raw_struct, :fun_in_struct, :stream_then_forged] do
-                  assert {fun, {:error, :protocol_error}} == {fun, Sandbox.call(t, Solution, fun, [])}
-                end
 
                 assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
                          Sandbox.call(t, Solution.handle_struct())
 
                 assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(t, Solution.fine())
+
+                # A key that wouldn't arrive back as it was sent.
+                assert_raise ArgumentError, ~r/invalid shape/, fn ->
+                  Sandbox.call(t, Solution.fine(), return: %{make_ref() => :value})
+                end
+            end
+
+            for fun <- ~w(${forged.join(" ")})a do
+              Sandbox.test "#{fun}" do
+                t ->
+                  assert {:ok, :ok} = Sandbox.call(t, Solution.install())
+                  assert {:error, :protocol_error} = Sandbox.call(t, Solution, fun, [])
+                  # The student VM is gone.
+                  assert {:error, :protocol_error} = Sandbox.call(t, Solution.fine())
+                  {:fail, "rejected"}
+              end
+            end
+
+            Sandbox.test "too_deep" do
+              t ->
+                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
+                assert {:error, :protocol_error} = Sandbox.call(t, Solution.too_deep())
+                {:fail, "rejected"}
+            end
+
+            Sandbox.test "stream item" do
+              t ->
+                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
+                assert {:ok, items} = Sandbox.call(t, Solution.stream(), return: {:stream, :value})
+                error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(items) end
+                assert error.reason == :protocol_error
+                {:fail, "rejected"}
             end
             `,
           },
         ],
       });
       assert.equal(result.status, "graded");
-      const [forged] = result.tests;
-      assert.equal(forged?.status, "passed", forged?.feedback ?? "");
+      const [honest, ...rejected] = result.tests;
+      assert.equal(honest?.status, "passed", honest?.feedback ?? "");
+      const invalid = "The VM sent an invalid reply:";
+      assert.deepEqual(
+        rejected.map((t) => [t.name, t.status, t.feedback, t.detail]),
+        [...forged, "too_deep", "stream item"].map((name) => [
+          name,
+          "crashed",
+          "rejected",
+          name === "too_deep"
+            ? `${invalid} the reply exceeds the transfer limits (1000000 terms, nested 10000 deep).`
+            : `${invalid} not in the transfer encoding, or not a reply to the request.`,
+        ]),
+      );
     });
 
     void it("enumerates shaped Elixir streams on demand in the student session", async () => {

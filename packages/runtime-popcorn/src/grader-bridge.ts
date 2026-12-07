@@ -41,6 +41,13 @@ const Event = z.discriminatedUnion("type", [
     payload: z.string(),
   }),
   z.strictObject({
+    type: z.literal("rejectReply"),
+    id: z.number(),
+    reply_to: z.unknown(),
+    test_id: z.string(),
+    detail: z.string(),
+  }),
+  z.strictObject({
     type: z.literal("endTest"),
     id: z.number(),
     reply_to: z.unknown(),
@@ -114,6 +121,8 @@ function toRequest(
       if (payload.kind !== "decoded") return payload.kind;
       return { type: "call", testId: event.test_id, payload: payload.bytes };
     }
+    case "rejectReply":
+      return { type: "rejectReply", testId: event.test_id, detail: event.detail.slice(0, 1000) };
     case "endTest":
       return {
         type: "endTest",
@@ -134,6 +143,8 @@ async function dispatch(host: GraderHost, request: GraderRequest): Promise<Reply
       return beginTestReply(await host.beginTest(request));
     case "call":
       return callReply(await host.call(request));
+    case "rejectReply":
+      return await host.rejectReply(request);
     case "endTest":
       return endTestReply(await host.endTest(request));
   }

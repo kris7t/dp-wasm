@@ -110,6 +110,7 @@ function graderHostProxy(peer: RpcPeer, vmId: number): GraderHost {
   return {
     beginTest: (request) => send(request) as ReturnType<GraderHost["beginTest"]>,
     call: (request) => send(request) as ReturnType<GraderHost["call"]>,
+    rejectReply: (request) => send(request) as ReturnType<GraderHost["rejectReply"]>,
     endTest: (request) => send(request) as ReturnType<GraderHost["endTest"]>,
   };
 }

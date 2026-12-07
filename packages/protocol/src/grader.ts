@@ -95,9 +95,24 @@ export const EndTestRequest = z.strictObject({
 });
 export type EndTestRequest = z.infer<typeof EndTestRequest>;
 
+/**
+ * Reports that a call's `ok` payload was invalid, as only the grader can
+ * tell: not in the codec, or not a reply to the call. Like an invalid reply
+ * the host detects itself, it is the student VM's doing: the host records the
+ * test as crashed and stops the VM, so later calls in the test fail with
+ * `protocol_error`.
+ */
+export const RejectReplyRequest = z.strictObject({
+  type: z.literal("rejectReply"),
+  testId: z.string(),
+  detail: z.string().max(1000),
+});
+export type RejectReplyRequest = z.infer<typeof RejectReplyRequest>;
+
 export const GraderRequest = z.discriminatedUnion("type", [
   BeginTestRequest,
   CallRequest,
+  RejectReplyRequest,
   EndTestRequest,
 ]);
 export type GraderRequest = z.infer<typeof GraderRequest>;
@@ -122,16 +137,20 @@ export const CallReply = z.union([
 ]);
 export type CallReply = z.infer<typeof CallReply>;
 
+export const RejectReplyReply = z.union([z.strictObject({ ok: z.literal(true) }), ErrorReply]);
+export type RejectReplyReply = z.infer<typeof RejectReplyReply>;
+
 export const EndTestReply = z.union([z.strictObject({ ok: z.literal(true) }), ErrorReply]);
 export type EndTestReply = z.infer<typeof EndTestReply>;
 
-export const GraderReply = z.union([BeginTestReply, CallReply, EndTestReply]);
+export const GraderReply = z.union([BeginTestReply, CallReply, RejectReplyReply, EndTestReply]);
 export type GraderReply = z.infer<typeof GraderReply>;
 
 /** The host side of the grader protocol. */
 export interface GraderHost {
   beginTest(request: BeginTestRequest): Promise<BeginTestReply>;
   call(request: CallRequest): Promise<CallReply>;
+  rejectReply(request: RejectReplyRequest): Promise<RejectReplyReply>;
   endTest(request: EndTestRequest): Promise<EndTestReply>;
 }
 
@@ -145,6 +164,8 @@ export function dispatchGraderRequest(
       return host.beginTest(request);
     case "call":
       return host.call(request);
+    case "rejectReply":
+      return host.rejectReply(request);
     case "endTest":
       return host.endTest(request);
   }
@@ -157,6 +178,8 @@ export function graderReplySchema(type: GraderRequest["type"]): z.ZodType<Grader
       return BeginTestReply;
     case "call":
       return CallReply;
+    case "rejectReply":
+      return RejectReplyReply;
     case "endTest":
       return EndTestReply;
   }

@@ -20,8 +20,8 @@ defmodule Sandbox do
   Transferred values are untrusted data. Atoms the grader VM doesn't know
   arrive as `Sandbox.UnknownAtom`s, and maps with a struct name the grader
   doesn't know as plain maps. Of the structs the grader knows, a transferred
-  value can contain `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime`,
-  `DateTime` and the structs defined in the assignment's included files;
+  value can contain `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime` and
+  `DateTime`, with valid fields, and those listed with `transfer_structs/1`;
   other structs fail the call with `{:unsupported_struct, name}`.
   """
 
@@ -428,8 +428,11 @@ defmodule Sandbox do
       traversal of the student enumerable and transfers each element on demand.
       Errors during enumeration raise `Sandbox.StreamError`.
 
-  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` the student
-  VM is gone, and every later call in the same test fails the same way.
+  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` (a reply
+  over the size or transfer limits, or one that isn't a reply to the call,
+  which only a submission that tampers with the student VM sends) the
+  student VM is gone, and every later call in the same
+  test fails the same way. The test then fails, whatever its body returns.
   """
   @spec call(Test.t(), module(), atom(), list(), keyword()) :: result()
   def call(%Test{} = test, mod, fun, args, opts \\ [])
@@ -437,15 +440,29 @@ defmodule Sandbox do
     opts = Keyword.validate!(opts, return: :value)
     shape = Shape.validate!(opts[:return])
     Term.check_args!(args, test.id)
-    request(test, {:call, mod, fun, args, shape})
+    request(test, {:call, mod, fun, args, shape}, shape)
   end
 
   @doc "Transfers (part of) a kept value, without running student code."
   @spec fetch(Test.t(), Handle.t(), Shape.t()) :: result()
   def fetch(%Test{} = test, %Handle{} = handle, shape \\ :value) do
     Term.check_args!(handle, test.id)
-    request(test, {:fetch, handle.id, Shape.validate!(shape)})
+    shape = Shape.validate!(shape)
+    request(test, {:fetch, handle.id, shape}, shape)
   end
+
+  @doc """
+  Lets transferred values contain the structs of `modules`: call it at the
+  top level of a grader script, with modules from its included files (or the
+  script itself), e.g. `Sandbox.transfer_structs([Point])`.
+
+  A struct is restored only with exactly its keys, but its fields are the
+  submission's: the grader VM runs the struct's protocol implementations,
+  such as `Inspect` when an assertion fails, on whatever they hold. List only
+  structs whose implementations handle any data in their fields.
+  """
+  @spec transfer_structs([module()]) :: :ok
+  def transfer_structs(modules), do: Sandbox.Plan.transfer_structs(modules)
 
   @doc """
   Like `call/2`, but returns the result's value, and fails the test (as a
@@ -516,41 +533,39 @@ defmodule Sandbox do
   defp describe_error(reason), do: "failed: #{inspect(reason)}"
 
   @doc false
-  def remote_stream(%Test{} = test, source) do
+  # A stream the student VM returned where the shape is `{:stream, element}`:
+  # its items are transferred with the `element` shape.
+  def remote_stream(%Test{} = test, source, element) do
     Stream.resource(
-      fn ->
-        case stream_result!(test, {:stream_open, source}) do
-          id when is_integer(id) and id > 0 -> id
-          _ -> raise StreamError, reason: :protocol_error
-        end
-      end,
+      fn -> stream_result!(test, {:stream_open, source}, :stream_cursor) end,
       fn cursor ->
-        case stream_result!(test, {:stream_next, cursor}) do
+        case stream_result!(test, {:stream_next, cursor}, {:stream_item, element}) do
           [item] -> {[item], cursor}
           [] -> {:halt, nil}
-          _ -> raise StreamError, reason: :protocol_error
         end
       end,
       fn
         nil -> :ok
-        cursor -> stream_result!(test, {:stream_close, cursor})
+        cursor -> stream_result!(test, {:stream_close, cursor}, :stream_closed)
       end
     )
   end
 
-  defp stream_result!(test, operation) do
-    case request(test, operation) do
+  defp stream_result!(test, operation, expected) do
+    case request(test, operation, expected) do
       {:ok, result} -> result
       {:error, reason} -> raise StreamError, reason: reason
     end
   end
 
-  defp request(%Test{id: id} = test, request) do
+  # Sends a request to the student VM, and decodes its reply as `expected`
+  # (see `Sandbox.Term.decode/3`).
+  defp request(%Test{id: id} = test, request, expected) do
     payload = request |> :erlang.term_to_binary() |> Base.encode64()
 
     case host_request(%{type: "call", test_id: id, payload: payload}) do
       %{"outcome" => "ok", "payload" => payload} ->
-        decode_result(payload, test)
+        decode_result(payload, test, expected)
 
       %{"outcome" => "timeout"} ->
         {:error, :timeout}
@@ -569,13 +584,20 @@ defmodule Sandbox do
     end
   end
 
-  defp decode_result(payload, test) do
-    with {:ok, etf} <- Base.decode64(payload),
-         {:ok, result} <- Term.decode(etf, test) do
-      result
-    else
-      {:error, {:unsupported_struct, _}} = error -> error
-      _ -> {:error, :protocol_error}
+  defp decode_result(payload, test, expected) do
+    case Term.decode(Base.decode64!(payload), test, expected) do
+      {:ok, result} ->
+        result
+
+      {:error, {:unsupported_struct, _}} = error ->
+        error
+
+      {:rejected, detail} ->
+        # A reply over the limits, or from a forged student-side stub: like an
+        # invalid reply the host detects, it ends the student VM, and fails
+        # the test.
+        host_request(%{type: "rejectReply", test_id: test.id, detail: detail})
+        {:error, :protocol_error}
     end
   end
 

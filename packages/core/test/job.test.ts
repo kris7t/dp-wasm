@@ -284,6 +284,28 @@ void describe("runJob", () => {
     );
   });
 
+  void it("charges a reply the grader rejects to the submission, and stops its VM", async () => {
+    const { provider } = setup({
+      g: [
+        test("forged", 1, async (host) => {
+          const a = await begin(host, "forged");
+          assert.equal(await call(host, a, "echo:forged"), "forged");
+          assert.deepEqual(
+            await host.rejectReply({ type: "rejectReply", testId: a, detail: "not a reply" }),
+            { ok: true },
+          );
+          assert.equal(await call(host, a, "echo:later"), "protocol_error");
+          await end(host, a, 1, "rejected");
+        }),
+      ],
+    });
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.score, t.detail, t.feedback, t.calls]),
+      [["crashed", 0, "The VM sent an invalid reply: not a reply.", "rejected", 1]],
+    );
+  });
+
   void it("skips graders when compilation fails", async () => {
     let ran = false;
     const { provider } = setup({

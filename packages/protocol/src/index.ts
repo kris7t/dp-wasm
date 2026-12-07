@@ -28,6 +28,8 @@ export {
   graderReplySchema,
   GraderRequest,
   PlannedTest,
+  RejectReplyReply,
+  RejectReplyRequest,
   Required,
   TestOutcome,
 } from "./grader.ts";

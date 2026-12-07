@@ -6,7 +6,9 @@ defmodule Sandbox.Plan do
   # the body as a function of them in the script's module: directly at its
   # top level, or when a function called there runs (see `register/5`), as if
   # the function were a macro. `__tests__/0` is the plan the host gets;
-  # `run_test/1` runs one test, in a grader VM reset after each test.
+  # `run_test/1` runs one test, in a grader VM reset after each test;
+  # `__structs__/0` lists the structs the script lets transferred values
+  # contain (see `Sandbox.transfer_structs/1`).
 
   @compiling {__MODULE__, :compiling}
   # The environment of the grader module being compiled, at its top level.
@@ -22,6 +24,7 @@ defmodule Sandbox.Plan do
           @moduledoc false
           @before_compile Sandbox.Plan
           Module.register_attribute(__MODULE__, :sandbox_tests, accumulate: true)
+          Module.register_attribute(__MODULE__, :sandbox_structs, accumulate: true)
           Sandbox.Plan.__grader__(__ENV__)
           unquote(script)
         end
@@ -55,8 +58,34 @@ defmodule Sandbox.Plan do
   @spec compiling?() :: boolean()
   def compiling?, do: Process.get(@compiling, false)
 
+  @doc "Lets transferred values contain the structs of `modules` (see `Sandbox.transfer_structs/1`)."
+  @spec transfer_structs([module()]) :: :ok
+  def transfer_structs(modules) do
+    grader = Process.get(@grader)
+
+    unless grader && Module.open?(grader.module) do
+      raise ArgumentError,
+            "Sandbox.transfer_structs/1 must be called at the top level of a grader " <>
+              "script, while it is compiled"
+    end
+
+    unless is_list(modules), do: raise(ArgumentError, "expected a list of modules")
+
+    for mod <- modules do
+      unless is_atom(mod) and Code.ensure_compiled(mod) == {:module, mod} and
+               function_exported?(mod, :__struct__, 0) do
+        raise ArgumentError, "Sandbox.transfer_structs/1: #{inspect(mod)} isn't a struct"
+      end
+
+      Module.put_attribute(grader.module, :sandbox_structs, mod)
+    end
+
+    :ok
+  end
+
   defmacro __before_compile__(env) do
     tests = env.module |> Module.get_attribute(:sandbox_tests) |> Enum.reverse()
+    structs = env.module |> Module.get_attribute(:sandbox_structs) |> Enum.uniq()
 
     plan =
       for {_body, name, opts, _values} <- tests do
@@ -69,6 +98,9 @@ defmodule Sandbox.Plan do
     quote do
       @doc false
       def __tests__, do: unquote(Macro.escape(plan))
+
+      @doc false
+      def __structs__, do: unquote(structs)
 
       @doc false
       def run_test(index) do

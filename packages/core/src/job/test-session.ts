@@ -11,6 +11,8 @@ import {
   type EndTestReply,
   type EndTestRequest,
   type GraderHost,
+  type RejectReplyReply,
+  type RejectReplyRequest,
   roundScore,
   type TestOutcome,
   type TestResult,
@@ -463,6 +465,19 @@ export class TestSession implements GraderHost {
       );
     }
     return { outcome: "ok", payload: result.value };
+  }
+
+  rejectReply(request: RejectReplyRequest): Promise<RejectReplyReply> {
+    const test = this.#openTest();
+    if (test?.id !== request.testId)
+      return Promise.resolve({ ok: false, error: "no such open test" });
+    this.#fail(
+      test,
+      "crashed",
+      { outcome: "protocol_error" },
+      `The VM sent an invalid reply: ${request.detail}.`,
+    );
+    return Promise.resolve({ ok: true });
   }
 
   async endTest(request: EndTestRequest): Promise<EndTestReply> {

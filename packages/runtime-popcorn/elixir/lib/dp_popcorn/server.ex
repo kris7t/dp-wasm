@@ -89,9 +89,9 @@ defmodule DpPopcorn.Server do
           compile_only = for {mod, _} <- compile_files(compile_only), do: mod
           modules = compile_files(include) ++ compile_script(source, file)
 
-          case calls_into(modules, compile_only) do
+          case calls_into(modules, compile_only) ++ missing_structs(modules) do
             [] -> {:ok, modules}
-            calls -> {:error, Enum.join(calls, "\n")}
+            errors -> {:error, Enum.join(errors, "\n")}
           end
         rescue
           error -> {:error, Exception.message(error)}
@@ -130,6 +130,17 @@ defmodule DpPopcorn.Server do
         "e.g. to compute expected answers that tests capture"
     end
     |> Enum.uniq()
+  end
+
+  # Structs the script lets transferred values contain must be in the
+  # artifact, so that they are loaded when tests run.
+  defp missing_structs(modules) do
+    loaded = for {mod, _} <- modules, do: mod
+
+    for mod <- apply(DpGrader.Script, :__structs__, []), mod not in loaded do
+      "Sandbox.transfer_structs/1: #{inspect(mod)} isn't defined in the grader script " <>
+        "or its included files (compile-only modules aren't loaded when tests run)"
+    end
   end
 
   # The script becomes the body of a module: its top level runs now, once,
@@ -172,7 +183,8 @@ defmodule DpPopcorn.Server do
       end
 
       loaded = for {mod, _} <- modules, do: mod
-      Sandbox.Term.allow_structs(loaded)
+      # Defined by the artifact, so not known when this module is compiled.
+      Sandbox.Term.allow_structs(apply(DpGrader.Script, :__structs__, []))
       Sandbox.Plan.loaded(loaded)
       :persistent_term.put(@loaded_grader, hash)
     end
