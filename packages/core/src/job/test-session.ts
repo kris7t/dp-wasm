@@ -343,17 +343,13 @@ export class TestSession implements GraderHost {
         return { ok: false, error: "test closed while leasing a VM" };
       }
       if (test.student.state === "loading") test.student = { state: "loading", vm };
-      void vm.exited.then(
-        (exit) => {
-          // A reused VM that stopped before the test could use it is replaced (below).
-          const { student } = test;
-          if (this.#isOpen(test) && student.vm === vm && (student.state !== "loading" || !reused)) {
-            this.#onExit(test, exit);
-          }
-        },
-        // Reported once the VM is released (see `#finishTest`).
-        () => undefined,
-      );
+      void vm.exited.then((exit) => {
+        // A reused VM that stopped before the test could use it is replaced (below).
+        const { student } = test;
+        if (this.#isOpen(test) && student.vm === vm && (student.state !== "loading" || !reused)) {
+          this.#onExit(test, exit);
+        }
+      });
 
       loaded = await this.#load(test, vm);
       // The VM of the previous test stopped since, or couldn't start this
@@ -613,6 +609,12 @@ export class TestSession implements GraderHost {
     if (exit.reason === "disposed") return;
     if (exit.reason === "host_lost") {
       this.loseHosts({ student: exit.detail ?? HOST_EXITED });
+    } else if (exit.reason === "unconfirmed") {
+      // Not the submission's doing: the job fails (see `Leases`).
+      this.#failHost(
+        { kind: "infrastructure", detail: exit.detail ?? "a VM's teardown is unconfirmed" },
+        "The sandbox host process couldn't be torn down.",
+      );
     } else if (exit.reason === "timeout") {
       this.#timedOut(test);
     } else if (exit.reason === "output_limit") {

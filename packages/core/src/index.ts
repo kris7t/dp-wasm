@@ -40,6 +40,7 @@ export type {
   VmFailure,
   VmOptions,
   VmOutputChunk,
+  VmOwner,
   VmProvider,
   VmRole,
 } from "./vm.ts";

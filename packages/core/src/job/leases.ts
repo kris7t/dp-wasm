@@ -1,17 +1,20 @@
 /**
- * The VMs of a job attempt, or of compiling a grader, from their leases
- * until they are torn down.
+ * The VMs of a job attempt, or of compiling a grader: their owner, and what
+ * their ends mean for the job.
  */
-import { Deadline } from "../deadline.ts";
+import { MAX_TEXT } from "../bounds.ts";
+import { Deadline, truncate } from "../deadline.ts";
+import { type Lease, VmScope } from "../owner.ts";
 import {
   HOST_EXITED,
   HostLostError,
+  type HostLosses,
+  reasonOf,
   TeardownError,
-  type Vm,
+  type VmExit,
   type VmOptions,
   type VmProvider,
   type VmRole,
-  worseFailure,
 } from "../vm.ts";
 
 /** The job deadline passed while waiting for a VM. */
@@ -20,42 +23,48 @@ export class JobExpiredError extends Error {
 }
 
 /**
- * Leases the VMs of one job attempt (or of compiling a grader), within the
- * job deadline if there is one, and keeps track of each until it is torn
- * down, and what they held released (`release`, e.g. closing the job's
- * provider): the result is final only once all is ({@link close}).
+ * How a job's VMs ended, and whether what they held was released: decides
+ * whether its result may be published, or it may be graded again.
  *
- * This is where how the VMs ended is judged, however each was stopped,
- * also one disposed of by its provider because its lease was abandoned. A
- * VM ends badly if its host process was lost (it exits `host_lost`, or its
- * lease fails with a {@link HostLostError}): the attempt is then graded
- * again. Or worse, if its teardown failed ({@link TeardownError}): what it
- * ran may still run, and the job fails. Either way, no VM is used after,
- * and leases still going are abandoned, so the job stops at its next VM.
- * Callers may notice such ends earlier, to stop sooner; this is what makes
- * sure none is missed. (Providers bound the time a host process may take
- * to hand out a VM, and report a host that doesn't as lost; only they can
- * tell that apart from waiting for capacity.)
+ * - `clean`: all was released, and no host was lost;
+ * - `lost`: all was released, but a host process was lost: the job may be
+ *   graded again;
+ * - `failed`: something the job ran may still run, or what its VMs held
+ *   wasn't released (releasing didn't fulfill, whatever it rejected with):
+ *   the job fails, and isn't graded again.
+ */
+export type Cleanup =
+  { kind: "clean" } | { kind: "lost"; losses: HostLosses } | { kind: "failed"; detail: string };
+
+/**
+ * Owns the VMs of one job attempt (or of compiling a grader): leases them,
+ * within the job deadline if there is one, keeps track of each until it
+ * ends, and judges what their ends mean ({@link close}).
+ *
+ * The ends it learns of are reports: a VM that ended `host_lost` or
+ * `unconfirmed`, or a lease that failed because its host was lost, is
+ * reason enough to stop, and the job stops at once: no VM is leased or
+ * handed out again, and the VMs still there are disposed of. But no VM's
+ * report proves that what it ran is gone: only releasing (`release`, e.g.
+ * closing the job's provider, which tears its host processes down) does.
  */
 export class Leases {
   readonly #provider: VmProvider;
   readonly #runtime: string;
   readonly #jobDeadline: Deadline | undefined;
   readonly #release: (() => Promise<void>) | undefined;
-  /**
-   * Aborted once no VM may be used: when closing, or once one ended badly
-   * (with {@link #failure}). Abandons the leases still going.
-   */
-  readonly #stopped = new AbortController();
-  /** Settle once a lease has failed, or its VM is torn down (or given up on). */
-  readonly #pending = new Set<Promise<void>>();
-  /**
-   * VMs leased and not torn down yet, each with how to give up waiting for
-   * it: when it can't even be disposed of, its exit may never come.
-   */
-  readonly #vms = new Map<Vm, () => void>();
-  /** The worst way a VM ended badly, if one did (see `worseFailure`). */
-  #failure: Error | undefined;
+  readonly #scope = new VmScope({
+    ended: (exit, role) => {
+      this.#ended(exit, role);
+    },
+    failed: (error) => {
+      if (error instanceof HostLostError) this.#lose(error.losses);
+    },
+  });
+  /** Hosts lost, by role. */
+  readonly #lost: HostLosses = {};
+  /** Why a VM's teardown is unconfirmed, for the first of them; and how many. */
+  #unconfirmed: { detail: string; count: number } | undefined;
 
   constructor(
     provider: VmProvider,
@@ -69,27 +78,29 @@ export class Leases {
   }
 
   /**
-   * A VM, unless the job deadline passes first (then rejects with
-   * {@link JobExpiredError}) or `signal` aborts: as for any lease (see
-   * `VmProvider.lease`), nothing of it remains then.
+   * Leases a VM, given up if the job deadline passes first (its `vm` then
+   * rejects with {@link JobExpiredError}), or `signal` aborts.
    */
-  async lease(options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    this.throwIfStopped();
-    const expired = new AbortController();
-    const deadline =
-      this.#jobDeadline &&
-      new Deadline(this.#jobDeadline.remaining(), () => {
+  lease(options: VmOptions, signal?: AbortSignal): Lease {
+    const signals: AbortSignal[] = [];
+    if (signal !== undefined) signals.push(signal);
+    let deadline: Deadline | undefined;
+    if (this.#jobDeadline !== undefined) {
+      const expired = new AbortController();
+      deadline = new Deadline(this.#jobDeadline.remaining(), () => {
         expired.abort(new JobExpiredError("the job deadline passed while waiting for a VM"));
       });
-    const signals = [expired.signal, this.#stopped.signal];
-    if (signal !== undefined) signals.push(signal);
-    const leasing = this.#provider.lease(this.#runtime, options, AbortSignal.any(signals));
-    this.#track(leasing, options.role);
-    try {
-      return await leasing;
-    } finally {
-      deadline?.cancel();
+      signals.push(expired.signal);
     }
+    const lease = this.#scope.lease(
+      this.#provider,
+      this.#runtime,
+      options,
+      signals.length === 0 ? undefined : AbortSignal.any(signals),
+    );
+    const done = () => deadline?.cancel();
+    void lease.vm.then(done, done);
+    return lease;
   }
 
   /**
@@ -97,96 +108,52 @@ export class Leases {
    * once one ended badly (why), or when closing.
    */
   throwIfStopped(): void {
-    this.#stopped.signal.throwIfAborted();
+    this.#scope.signal.throwIfAborted();
   }
 
   /**
-   * Disposes of the VMs still there, waits until every lease has settled
-   * and every VM is torn down, then releases what they held, whatever
-   * happened to the VMs; rejects with the worst of how a VM ended badly and
-   * why releasing failed, if either did (see `worseFailure`). Releasing has
-   * failed unless it fulfills: whatever it rejects with, even a lost host,
-   * the job is neither published nor graded again.
+   * Disposes of the VMs still there, waits until every lease has settled and
+   * every VM ended, then releases what they held, whatever happened to them;
+   * resolves with what that means for the job. Never rejects.
    */
-  async close(): Promise<void> {
-    if (!this.#stopped.signal.aborted) this.#stopped.abort(new Error("the job's VMs are closed"));
-    let unreleased: Error | undefined;
+  async close(): Promise<Cleanup> {
+    let unreleased: string | undefined;
     try {
-      for (const vm of [...this.#vms.keys()]) this.#dispose(vm);
-      while (this.#pending.size > 0) await Promise.all(this.#pending);
+      this.#scope.close(new Error("the job's VMs are closed"));
+      await this.#scope.drained();
     } finally {
       try {
         await this.#release?.();
       } catch (error) {
-        unreleased =
-          error instanceof TeardownError
-            ? error
-            : new Error(`what the job's VMs held couldn't be released: ${reasonOf(error)}`, {
-                cause: error,
-              });
+        unreleased = `what the job's VMs held couldn't be released: ${reasonOf(error)}`;
       }
     }
-    const failure = worseFailure(this.#failure, unreleased);
-    if (failure !== undefined) throw failure;
+    const failures: string[] = [];
+    if (this.#unconfirmed !== undefined) {
+      const { detail, count } = this.#unconfirmed;
+      failures.push(count === 1 ? detail : `${detail} (and ${String(count - 1)} more)`);
+    }
+    if (unreleased !== undefined) failures.push(unreleased);
+    if (failures.length > 0) return { kind: "failed", detail: failures.join("; ") };
+    if (Object.keys(this.#lost).length > 0) return { kind: "lost", losses: { ...this.#lost } };
+    return { kind: "clean" };
   }
 
-  #track(leasing: Promise<Vm>, role: VmRole): void {
-    const gone = leasing.then(
-      (vm) => this.#own(vm, role),
-      (error: unknown) => {
-        // A lease that failed otherwise left nothing; its caller reports why.
-        if (error instanceof TeardownError || error instanceof HostLostError) this.#fail(error);
-      },
-    );
-    this.#pending.add(gone);
-    void gone.then(() => this.#pending.delete(gone));
-  }
-
-  /** Keeps track of `vm`, handed over by its lease, until it is torn down. */
-  async #own(vm: Vm, role: VmRole): Promise<void> {
-    const givenUp = Promise.withResolvers<undefined>();
-    this.#vms.set(vm, () => {
-      givenUp.resolve(undefined);
-    });
-    try {
-      // Closed as it was handed over: it is this one's to dispose of.
-      if (this.#stopped.signal.aborted) this.#dispose(vm);
-      const exit = await Promise.race([vm.exited, givenUp.promise]);
-      if (exit?.reason === "host_lost") {
-        this.#fail(new HostLostError({ [role]: exit.detail ?? HOST_EXITED }));
-      }
-    } catch (error) {
-      this.#fail(
-        error instanceof TeardownError
-          ? error
-          : new TeardownError(`a VM's exit failed: ${reasonOf(error)}`, { cause: error }),
-      );
-    } finally {
-      this.#vms.delete(vm);
+  #ended(exit: VmExit, role: VmRole): void {
+    if (exit.reason === "host_lost") {
+      this.#lose({ [role]: exit.detail ?? HOST_EXITED });
+    } else if (exit.reason === "unconfirmed") {
+      const detail = truncate(`what a VM ran may still run: ${exit.detail ?? "unknown"}`, MAX_TEXT);
+      const first = this.#unconfirmed;
+      this.#unconfirmed = { detail: first?.detail ?? detail, count: (first?.count ?? 0) + 1 };
+      this.#scope.close(new TeardownError(detail));
     }
   }
 
-  /**
-   * Disposes of `vm`. One that can't be disposed of may still run: its
-   * teardown has failed, and its exit isn't waited for.
-   */
-  #dispose(vm: Vm): void {
-    try {
-      vm.dispose();
-    } catch (error) {
-      this.#fail(
-        new TeardownError(`a VM couldn't be disposed of: ${reasonOf(error)}`, { cause: error }),
-      );
-      this.#vms.get(vm)?.();
+  #lose(losses: HostLosses): void {
+    for (const [role, detail] of Object.entries(losses) as [VmRole, string][]) {
+      this.#lost[role] ??= detail;
     }
+    this.#scope.close(new HostLostError(losses));
   }
-
-  #fail(failure: TeardownError | HostLostError): void {
-    this.#failure = worseFailure(this.#failure, failure);
-    if (!this.#stopped.signal.aborted) this.#stopped.abort(failure);
-  }
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : "no reason given";
 }

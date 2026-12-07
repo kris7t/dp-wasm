@@ -5,7 +5,7 @@ import type { Limits } from "@dp-wasm/protocol";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import type { VmProvider } from "../vm.ts";
+import { HostLostError, TeardownError, type VmProvider } from "../vm.ts";
 import { Leases } from "./leases.ts";
 import { checkBuild } from "./plan.ts";
 import type { CompiledGrader, GraderSource } from "./spec.ts";
@@ -38,20 +38,14 @@ export async function compileGraders(
       failure = new Error(`grader ${grader.name} does not compile: ${message}`, { cause: error });
     }
     // Its VM is torn down, and what it held released, before its artifact
-    // is used: if that can't be confirmed, that matters more.
-    const unreleased = await settled(leases.close());
-    const error = unreleased ?? failure;
-    if (error !== undefined) throw error;
+    // is used: if that can't be confirmed, or its host was lost, that
+    // matters more.
+    const cleanup = await leases.close();
+    if (cleanup.kind === "failed") throw new TeardownError(cleanup.detail);
+    if (cleanup.kind === "lost") throw new HostLostError(cleanup.losses);
+    if (failure !== undefined) throw failure;
   }
   return compiled;
-}
-
-/** Why `work` failed, if it did. */
-function settled(work: Promise<void>): Promise<Error | undefined> {
-  return work.then(
-    () => undefined,
-    (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
-  );
 }
 
 async function compileGrader(
@@ -59,7 +53,7 @@ async function compileGrader(
   grader: GraderSource,
   limits: Limits,
 ): Promise<CompiledGrader> {
-  const vm = await leases.lease(vmOptions("grader", limits));
+  const vm = await leases.lease(vmOptions("grader", limits)).vm;
   const deadline = new Deadline(limits.graderCompileTimeoutMs);
   try {
     const { fileName, source, include, compileOnly } = grader;

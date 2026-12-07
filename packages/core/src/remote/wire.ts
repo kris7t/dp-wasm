@@ -14,9 +14,9 @@ export const VmOptionsSchema = z.strictObject({
   artifactBytes: z.int().positive(),
 });
 
-export const LeaseParams = z.strictObject({ runtime: z.string(), options: VmOptionsSchema });
-export const LeaseResult = z.strictObject({ vmId: z.int() });
-export const VmParams = z.strictObject({ vmId: z.int() });
+export const VmParams = z.strictObject({ vmId: z.int().nonnegative() });
+/** The asking side picks the VM's id (see `RemoteVmProvider.lease`). */
+export const LeaseParams = VmParams.extend({ runtime: z.string(), options: VmOptionsSchema });
 export const CompileParams = VmParams.extend({
   source: z.string(),
   fileName: z.string(),

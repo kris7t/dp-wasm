@@ -1,12 +1,13 @@
 /**
- * Who disposes of a VM, and how its job ends, when what owns it closes just
- * before, just as, or just after the VM is handed over. Each ordering is
- * forced with promises the test settles itself.
+ * Who owns a VM, and what comes of how it ended, whatever the order in
+ * which things happen: each ordering is forced with promises and channels
+ * the test controls, and each test checks what comes out of it.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  abortable,
   type Channel,
   HostLostError,
   messagePortChannel,
@@ -17,11 +18,12 @@ import {
   type Vm,
   type VmExit,
   type VmOptions,
+  type VmOwner,
   type VmProvider,
 } from "@dp-wasm/core";
 
 import { Leases } from "../src/job/leases.ts";
-import { leaseUnlessAborted } from "../src/vm.ts";
+import { VmScope } from "../src/owner.ts";
 
 const UNLIMITED = { maxIncomingRequests: Infinity };
 const options: VmOptions = {
@@ -32,11 +34,17 @@ const options: VmOptions = {
   artifactBytes: 1,
 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+const pending = (ms = 1_000) => new Promise((resolve) => setTimeout(resolve, ms, "pending"));
+
+/** Waits until `provider` has been asked for a lease (across a channel, that takes a while). */
+async function asked(provider: ControlledProvider): Promise<void> {
+  while (provider.leases.length === 0) await tick();
+}
 
 /**
- * A VM that exits as `exit` says once disposed of (or at once, if `stopped`),
+ * A VM that ends as `exit` says once disposed of (or at once, if `stopped`),
  * and records that it was disposed of; or, if `exit` is `"throws"`, whose
- * `dispose` throws.
+ * `dispose` throws, and which never ends.
  */
 class ControlledVm implements Vm {
   readonly runtime = "fake";
@@ -44,10 +52,7 @@ class ControlledVm implements Vm {
   disposed = false;
   readonly #exit: (() => void) | undefined;
 
-  constructor(
-    exit: (() => Promise<VmExit>) | "throws" = () => Promise.resolve({ reason: "disposed" }),
-    stopped = false,
-  ) {
+  constructor(exit: (() => VmExit) | "throws" = () => ({ reason: "disposed" }), stopped = false) {
     const { promise, resolve } = Promise.withResolvers<VmExit>();
     this.exited = promise;
     if (exit === "throws") return;
@@ -85,23 +90,24 @@ class ControlledVm implements Vm {
 }
 
 /**
- * A provider whose leases settle when the test says, keeping to the lease
- * contract; or, `handedOver`, as if the VM had been handed over just before
- * the lease was abandoned (it settles as the test resolves it).
+ * A provider whose VMs exist, and are adopted, as soon as they are leased,
+ * and are ready (or fail) when the test says.
  */
 class ControlledProvider implements VmProvider {
-  readonly leases: PromiseWithResolvers<Vm>[] = [];
-  readonly #handedOver: boolean;
+  readonly leases: { vm: ControlledVm; ready: PromiseWithResolvers<undefined> }[] = [];
+  readonly #create: () => ControlledVm;
 
-  constructor(handedOver = false) {
-    this.#handedOver = handedOver;
+  constructor(create: () => ControlledVm = () => new ControlledVm()) {
+    this.#create = create;
   }
 
-  lease(_runtime: string, leaseOptions: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    const leasing = Promise.withResolvers<Vm>();
-    this.leases.push(leasing);
-    if (this.#handedOver) return leasing.promise;
-    return leaseUnlessAborted(leasing.promise, signal, leaseOptions.role);
+  async lease(_runtime: string, _options: VmOptions, owner: VmOwner): Promise<Vm> {
+    const vm = this.#create();
+    const ready = Promise.withResolvers<undefined>();
+    this.leases.push({ vm, ready });
+    const adopted = owner.adopt(vm);
+    await abortable(ready.promise, owner.signal);
+    return adopted;
   }
 
   close(): Promise<void> {
@@ -109,7 +115,20 @@ class ControlledProvider implements VmProvider {
   }
 }
 
-/** A provider served over a channel, as to a host process. */
+/** Owns a VM leased directly: takes it on as it is, and records it. */
+function owner(signal: AbortSignal = new AbortController().signal) {
+  const adopted: Vm[] = [];
+  const own: VmOwner = {
+    signal,
+    adopt: (vm) => {
+      adopted.push(vm);
+      return vm;
+    },
+  };
+  return { own, adopted };
+}
+
+/** A provider served over a channel, as by a host process. */
 function served(provider: VmProvider) {
   const { port1, port2 } = new MessageChannel();
   const server = new RpcPeer(messagePortChannel(port1), UNLIMITED);
@@ -118,225 +137,224 @@ function served(provider: VmProvider) {
   return { server, client };
 }
 
-void describe("handing a VM from a provider to the host process serving it", () => {
-  void it("has the provider dispose of it if the channel closed before", async () => {
-    const provider = new ControlledProvider();
-    const { server, client } = served(provider);
-    const leasing = client.lease("fake", options);
-    await tick();
-    server.close();
-    await assert.rejects(leasing, HostLostError);
-    const vm = new ControlledVm();
-    provider.leases[0]?.resolve(vm);
-    await tick();
-    assert.ok(vm.disposed);
-  });
+/** A channel whose messages, and closing, the test delivers. */
+function controlledChannel() {
+  let receive: (message: unknown) => void = () => undefined;
+  const closeHandlers: (() => void)[] = [];
+  const sent: { id?: number; params?: { vmId?: number } }[] = [];
+  const close = () => {
+    for (const handler of closeHandlers.splice(0)) handler();
+  };
+  const channel: Channel = {
+    send: (message) => sent.push(message as (typeof sent)[number]),
+    onMessage: (handler) => {
+      receive = handler;
+    },
+    onClose: (handler) => closeHandlers.push(handler),
+    close,
+  };
+  return {
+    channel,
+    sent,
+    deliver: (message: unknown) => {
+      receive(message);
+    },
+    close,
+  };
+}
 
-  void it("disposes of it if the channel closed as the lease settled", async () => {
-    // The provider no longer owns it, and the host process doesn't have it yet.
-    const provider = new ControlledProvider(true);
-    const { server, client } = served(provider);
-    const leasing = client.lease("fake", options);
-    await tick();
-    const vm = new ControlledVm();
-    provider.leases[0]?.resolve(vm);
-    server.close();
-    await assert.rejects(leasing, HostLostError);
-    await tick();
-    assert.ok(vm.disposed);
-  });
-
-  void it("disposes of it if the channel closed after", async () => {
-    const provider = new ControlledProvider();
-    const { server, client } = served(provider);
-    const leasing = client.lease("fake", options);
-    await tick();
-    const vm = new ControlledVm();
-    provider.leases[0]?.resolve(vm);
-    await leasing;
-    server.close();
-    await tick();
-    assert.ok(vm.disposed);
-  });
-});
-
-void describe("handing a VM from a host process to the coordinator", () => {
-  void it("hands over how it ended, if it ended before the reply to its lease", async () => {
-    // A VM that stopped, with output, before its lease was even answered.
-    const provider = new ControlledProvider();
-    const { server, client } = served(provider);
-    const leasing = client.lease("fake", options);
-    await tick();
-    const exit: VmExit = { reason: "output_limit", output: [["stdout", "too much"]] };
-    provider.leases[0]?.resolve(new ControlledVm(() => Promise.resolve(exit), true));
-    const vm = await leasing;
-    const timeout = new Promise((resolve) => setTimeout(resolve, 1_000, "pending"));
-    assert.deepEqual(await Promise.race([vm.exited, timeout]), exit);
-    server.close();
-  });
-
-  void it("reports it lost if the channel closed as its lease was answered", async () => {
-    // A channel whose messages and closing the test delivers.
-    let receive: (message: unknown) => void = () => undefined;
-    const closeHandlers: (() => void)[] = [];
-    const close = () => {
-      for (const handler of closeHandlers.splice(0)) handler();
-    };
-    const sent: { id?: number }[] = [];
-    const channel: Channel = {
-      send: (message) => sent.push(message as { id?: number }),
-      onMessage: (handler) => {
-        receive = handler;
-      },
-      onClose: (handler) => closeHandlers.push(handler),
-      close,
-    };
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
-    const leasing = client.lease("fake", options);
-    receive({ t: "res", id: sent[0]?.id, ok: true, result: { vmId: 0 } });
-    close();
-    const vm = await leasing;
-    assert.equal((await vm.exited).reason, "host_lost");
-  });
-});
-
-void describe("handing a VM from a provider to a job's leases", () => {
+void describe("a VM's owner", () => {
   const orderings = {
-    "closed before": async (provider: ControlledProvider, leases: Leases, vm: Vm) => {
-      const closing = leases.close();
-      provider.leases[0]?.resolve(vm);
-      await closing;
-    },
-    "closed as the lease settled": async (provider: ControlledProvider, leases: Leases, vm: Vm) => {
-      provider.leases[0]?.resolve(vm);
-      await leases.close();
-    },
-    "closed after": async (provider: ControlledProvider, leases: Leases, vm: Vm) => {
-      provider.leases[0]?.resolve(vm);
+    "before it exists": async (scope: VmScope) => {
+      scope.close();
       await tick();
-      await leases.close();
+    },
+    "while it boots": async (scope: VmScope) => {
+      await tick();
+      scope.close();
+    },
+    "once it was handed out": async (scope: VmScope, provider: ControlledProvider) => {
+      await tick();
+      provider.leases[0]?.ready.resolve(undefined);
+      await tick();
+      scope.close();
     },
   };
-  for (const [ordering, run] of Object.entries(orderings)) {
-    void it(`disposes of it, ${ordering}`, async () => {
-      // As the lease settles, the provider no longer owns it, and the leases
-      // don't have it yet.
-      const provider = new ControlledProvider(ordering === "closed as the lease settled");
-      const leases = new Leases(provider, "fake");
-      void leases.lease(options).catch(() => undefined);
-      const vm = new ControlledVm();
-      await run(provider, leases, vm);
-      assert.ok(vm.disposed);
+  for (const [ordering, giveUp] of Object.entries(orderings)) {
+    void it(`disposes of it if it gives up ${ordering}`, async () => {
+      const scope = new VmScope();
+      const provider = new ControlledProvider();
+      const lease = scope.lease(provider, "fake", options);
+      void lease.vm.catch(() => undefined);
+      await giveUp(scope, provider);
+      await lease.gone;
+      assert.ok(provider.leases.every(({ vm }) => vm.disposed));
     });
   }
-});
 
-void describe("how an abandoned lease ended", () => {
-  const abandoned = async (settle: (leasing: PromiseWithResolvers<Vm>) => void) => {
-    const leasing = Promise.withResolvers<Vm>();
-    const giveUp = new AbortController();
-    const lease = leaseUnlessAborted(leasing.promise, giveUp.signal, "student");
-    giveUp.abort(new Error("gave up"));
-    settle(leasing);
-    return lease;
-  };
-
-  void it("is a lost host, if its host was lost", async () => {
-    await assert.rejects(
-      abandoned((leasing) => {
-        leasing.reject(new HostLostError({ student: "exited" }));
-      }),
-      HostLostError,
-    );
-    await assert.rejects(
-      abandoned((leasing) => {
-        leasing.resolve(
-          new ControlledVm(() => Promise.resolve({ reason: "host_lost", detail: "gone" })),
-        );
-      }),
-      HostLostError,
-    );
-  });
-
-  void it("is a failed teardown, if its teardown failed", async () => {
-    await assert.rejects(
-      abandoned((leasing) => {
-        leasing.resolve(new ControlledVm(() => Promise.reject(new TeardownError("remains"))));
-      }),
-      TeardownError,
-    );
-  });
-});
-
-void describe("how a job's VMs ended", () => {
-  /** Leases whose one VM ends as `exit`, and whose release ends as `release`. */
-  const closed = async (exit: () => Promise<VmExit>, release: () => Promise<void>) => {
+  void it("disposes of a VM whose lease failed", async () => {
+    const scope = new VmScope();
     const provider = new ControlledProvider();
+    const lease = scope.lease(provider, "fake", options);
+    await tick();
+    provider.leases[0]?.ready.reject(new Error("no boot"));
+    await assert.rejects(lease.vm, { message: "no boot" });
+    await lease.gone;
+    assert.ok(provider.leases[0]?.vm.disposed);
+  });
+});
+
+void describe("a host process serving VMs", () => {
+  const orderings = {
+    "before its lease is answered": async (server: RpcPeer, provider: ControlledProvider) => {
+      await asked(provider);
+      server.close();
+    },
+    after: async (server: RpcPeer, provider: ControlledProvider) => {
+      await asked(provider);
+      provider.leases[0]?.ready.resolve(undefined);
+      await tick();
+      server.close();
+    },
+  };
+  for (const [ordering, close] of Object.entries(orderings)) {
+    void it(`disposes of a VM if its channel closes ${ordering}`, async () => {
+      const provider = new ControlledProvider();
+      const { server, client } = served(provider);
+      void client.lease("fake", options, owner().own).catch(() => undefined);
+      await close(server, provider);
+      await tick();
+      assert.equal(provider.leases.length, 1);
+      assert.ok(provider.leases[0]?.vm.disposed);
+    });
+  }
+
+  void it("disposes of a VM it is asked to before its lease is answered", async () => {
+    const provider = new ControlledProvider();
+    const { server, client } = served(provider);
+    const { own, adopted } = owner();
+    void client.lease("fake", options, own).catch(() => undefined);
+    await asked(provider);
+    adopted[0]?.dispose();
+    assert.equal((await adopted[0]?.exited)?.reason, "disposed");
+    assert.ok(provider.leases[0]?.vm.disposed);
+    server.close();
+  });
+});
+
+void describe("the coordinator's end of a host process", () => {
+  void it("keeps how a VM ended, reported before the reply to its lease", async () => {
+    const exit: VmExit = { reason: "output_limit", output: [["stdout", "too much"]] };
+    const provider = new ControlledProvider(() => new ControlledVm(() => exit, true));
+    const { server, client } = served(provider);
+    const leasing = client.lease("fake", options, owner().own);
+    await asked(provider);
+    provider.leases[0]?.ready.resolve(undefined);
+    const vm = await leasing;
+    assert.deepEqual(await Promise.race([vm.exited, pending()]), exit);
+    server.close();
+  });
+
+  void it("keeps how a VM ended if its channel closes before its lease is answered", async () => {
+    const { channel, sent, deliver, close } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const { own, adopted } = owner();
+    const leasing = client.lease("fake", options, own);
+    const exit: VmExit = { reason: "output_limit", output: [["stderr", "too much"]] };
+    deliver({ t: "evt", name: "exited", params: { vmId: sent[0]?.params?.vmId, exit } });
+    close();
+    await assert.rejects(leasing, HostLostError);
+    assert.deepEqual(await adopted[0]?.exited, exit);
+  });
+
+  void it("counts a host that reports a VM it wasn't asked for as lost", async () => {
+    const { channel, deliver } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const { own, adopted } = owner();
+    void client.lease("fake", options, own).catch(() => undefined);
+    deliver({ t: "evt", name: "exited", params: { vmId: 7, exit: { reason: "disposed" } } });
+    assert.equal((await adopted[0]?.exited)?.reason, "host_lost");
+  });
+
+  void it("counts a VM its host didn't confirm disposing of as unconfirmed", async () => {
+    const { channel, sent, deliver } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const leasing = client.lease("fake", options, owner().own);
+    deliver({ t: "res", id: sent[0]?.id, ok: true, result: null });
+    const vm = await leasing;
+    vm.dispose();
+    deliver({ t: "res", id: sent[1]?.id, ok: false, error: "couldn't" });
+    assert.equal((await vm.exited).reason, "unconfirmed");
+  });
+});
+
+void describe("what a job's VMs' ends mean", () => {
+  /** Leases whose one VM ends as `exit`, and whose release ends as `release`. */
+  const closed = async (exit: (() => VmExit) | "throws", release: () => Promise<void>) => {
+    const provider = new ControlledProvider(() => new ControlledVm(exit));
     const leases = new Leases(provider, "fake", { release });
-    const leasing = leases.lease(options);
-    provider.leases[0]?.resolve(new ControlledVm(exit));
-    await leasing;
+    const lease = leases.lease(options);
+    await tick();
+    provider.leases[0]?.ready.resolve(undefined);
+    await lease.vm;
     return leases.close();
   };
-  const lost = () => Promise.resolve<VmExit>({ reason: "host_lost", detail: "gone" });
-  const fine = () => Promise.resolve<VmExit>({ reason: "disposed" });
+  const ended = (reason: VmExit["reason"]) => () => ({ reason, detail: reason });
+  const released = () => Promise.resolve();
 
-  void it("is a lost host only once what the VMs held is released", async () => {
-    await assert.rejects(
-      closed(lost, () => Promise.resolve()),
-      HostLostError,
-    );
-    await assert.rejects(
-      closed(lost, () => Promise.reject(new Error("not released"))),
-      { message: "what the job's VMs held couldn't be released: not released" },
-    );
-    await assert.rejects(
-      closed(lost, () => Promise.reject(new TeardownError("remains"))),
-      TeardownError,
-    );
+  void it("is clean, lost or failed by how the VMs ended", async () => {
+    assert.deepEqual(await closed(ended("disposed"), released), { kind: "clean" });
+    assert.deepEqual(await closed(ended("host_lost"), released), {
+      kind: "lost",
+      losses: { student: "host_lost" },
+    });
+    assert.equal((await closed(ended("unconfirmed"), released)).kind, "failed");
   });
 
-  void it("is not a lost host if releasing rejected, with whatever", async () => {
+  void it("is failed if releasing rejected, with whatever, also after a lost host", async () => {
     for (const reason of [undefined, new HostLostError({ student: "gone" }), new Error("no")]) {
-      await assert.rejects(
-        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
-        closed(fine, () => Promise.reject(reason)),
-        (error: unknown) => {
-          assert.ok(error instanceof Error && !(error instanceof HostLostError));
-          assert.match(error.message, /^what the job's VMs held couldn't be released/);
-          return true;
-        },
-      );
+      for (const exit of [ended("disposed"), ended("host_lost")]) {
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- any rejection
+        const cleanup = await closed(exit, () => Promise.reject(reason));
+        assert.equal(cleanup.kind, "failed");
+      }
     }
   });
 
-  void it("releases what the VMs held even if one can't be disposed of", async () => {
-    const provider = new ControlledProvider();
+  void it("releases even if a VM can't be disposed of, and is failed", async () => {
     let releases = 0;
-    const leases = new Leases(provider, "fake", {
-      release: () => {
-        releases++;
-        return Promise.resolve();
-      },
+    const cleanup = await closed("throws", () => {
+      releases++;
+      return Promise.resolve();
     });
-    const leasing = leases.lease(options);
-    provider.leases[0]?.resolve(new ControlledVm("throws"));
-    await leasing;
-    await assert.rejects(leases.close(), TeardownError);
+    assert.equal(cleanup.kind, "failed");
     assert.equal(releases, 1);
   });
 
-  void it("is a failed teardown over anything else", async () => {
-    await assert.rejects(
-      closed(
-        () => Promise.reject(new TeardownError("remains")),
-        () => Promise.reject(new Error("not released")),
-      ),
-      TeardownError,
+  void it("is failed if a VM given up while it boots can't be disposed of", async () => {
+    const provider = new ControlledProvider(() => new ControlledVm("throws"));
+    const leases = new Leases(provider, "fake");
+    const giveUp = new AbortController();
+    const lease = leases.lease(options, giveUp.signal);
+    await tick();
+    giveUp.abort(new Error("gave up"));
+    await assert.rejects(lease.vm, { message: "gave up" });
+    const cleanup = await leases.close();
+    assert.deepEqual(cleanup.kind, "failed");
+    assert.match((cleanup as { detail: string }).detail, /couldn't be disposed of/);
+  });
+
+  void it("stops the job at once when a VM ends badly", async () => {
+    const provider = new ControlledProvider(
+      () => new ControlledVm(() => ({ reason: "unconfirmed" }), true),
     );
-    await assert.rejects(
-      closed(fine, () => Promise.reject(new TeardownError("remains"))),
-      TeardownError,
-    );
+    const leases = new Leases(provider, "fake");
+    const lease = leases.lease(options);
+    await lease.gone;
+    assert.throws(() => {
+      leases.throwIfStopped();
+    }, TeardownError);
+    await assert.rejects(leases.lease(options).vm, TeardownError);
+    assert.equal((await leases.close()).kind, "failed");
   });
 });

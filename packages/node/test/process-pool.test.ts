@@ -2,13 +2,26 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import { TeardownError, type Vm, type VmExit } from "@dp-wasm/core";
+import type { Vm, VmExit, VmOwner } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { JobSandbox } from "../src/confinement.ts";
 import type { HostProcess, Teardown } from "../src/host.ts";
 import { HostedVm, VM_STOP_MS, type VmHost } from "../src/hosted-vm.ts";
 import { PoolJob } from "../src/pool-job.ts";
+
+/** Owns a VM leased directly: takes it on as it is, and records it. */
+function owner(signal: AbortSignal = new AbortController().signal) {
+  const adopted: Vm[] = [];
+  const own: VmOwner = {
+    signal,
+    adopt: (vm) => {
+      adopted.push(vm);
+      return vm;
+    },
+  };
+  return { own, adopted };
+}
 
 const options = {
   role: "student",
@@ -29,7 +42,7 @@ void describe("ProcessPool", () => {
       const pool = new ProcessPool({ user: { first: 1, last: 1 }, confine: "none" });
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
-          await assert.rejects(pool.lease("popcorn", options), {
+          await assert.rejects(pool.lease("popcorn", options, owner().own), {
             message: /^the host process didn't start: spawn EPERM/,
           });
         }
@@ -72,11 +85,16 @@ void describe("ProcessPool", () => {
     const pool = new ProcessPool({ user: "none", confine: "none" });
     const job = pool.forJob({ student: "vm" });
     // Takes the job's turn, then gives up before starting a process.
-    await assert.rejects(job.lease("popcorn", options, AbortSignal.abort(new Error("aborted"))), {
-      message: "aborted",
-    });
+    await assert.rejects(
+      job.lease("popcorn", options, owner(AbortSignal.abort(new Error("aborted"))).own),
+      {
+        message: "aborted",
+      },
+    );
     await pool.close();
-    await assert.rejects(job.lease("popcorn", options), { message: "process pool is closed" });
+    await assert.rejects(job.lease("popcorn", options, owner().own), {
+      message: "process pool is closed",
+    });
     await job.close();
   });
 
@@ -85,11 +103,13 @@ void describe("ProcessPool", () => {
     // Gets the pool's one turn, then gives up waiting for a process.
     const first = pool.forJob({ student: "vm" });
     const aborted = AbortSignal.abort(new Error("aborted"));
-    await assert.rejects(first.lease("popcorn", options, aborted), { message: "aborted" });
+    await assert.rejects(first.lease("popcorn", options, owner(aborted).own), {
+      message: "aborted",
+    });
     await new Promise((resolve) => setImmediate(resolve));
     // Waits for that turn, until it is closed.
     const second = pool.forJob({ student: "vm" });
-    const waiting = second.lease("popcorn", options);
+    const waiting = second.lease("popcorn", options, owner().own);
     const timeout = new Promise((resolve) => setTimeout(resolve, 1_000, "pending"));
     assert.equal(await Promise.race([second.close().then(() => "closed"), timeout]), "closed");
     await assert.rejects(waiting, { message: "the job's VMs are closed" });
@@ -154,38 +174,52 @@ void describe("HostedVm", () => {
     assert.deepEqual(kills, [undefined]);
   });
 
-  void it("fails to exit if its own host process's teardown is incomplete", async () => {
+  void it("ends unconfirmed if its own host process's teardown is incomplete", async () => {
     const { hosted, exit } = fakeHosted(true, { complete: false, reason: "its cgroup remains" });
     exit({ reason: "disposed" });
-    await assert.rejects(hosted.exited, (error: unknown) => {
-      assert.ok(error instanceof TeardownError);
-      assert.equal(error.message, "the sandbox host process may still run: its cgroup remains");
-      return true;
+    assert.deepEqual(await hosted.exited, {
+      reason: "unconfirmed",
+      detail: "the sandbox host process may still run: its cgroup remains",
     });
   });
 });
 
 void describe("PoolJob", () => {
-  void it("fails a lease with a TeardownError if its own host's teardown is incomplete", async () => {
+  void it("has a VM of a host of its own end with that host's teardown", async () => {
     const host = {
       role: "student",
       kill: () => undefined,
       torndown: Promise.resolve({ complete: false, reason: "its cgroup remains" }),
     } as unknown as HostProcess;
+    const exit = Promise.withResolvers<VmExit>();
+    const vm = {
+      runtime: "fake",
+      exited: exit.promise,
+      dispose: () => {
+        exit.resolve({ reason: "disposed" });
+      },
+    } as unknown as Vm;
     const job = new PoolJob(
       { student: "vm" },
       {
         turn: () => Promise.resolve(undefined as unknown as JobSandbox),
         release: () => Promise.resolve(),
         spawn: () => host,
-        leaseFrom: () => Promise.reject(new Error("no VM")),
+        // The host's client creates the VM, then the lease fails.
+        leaseFrom: (_host, _runtime, _options, hosting) => {
+          hosting.adopt(vm);
+          return Promise.reject(new Error("no VM"));
+        },
         log: () => undefined,
       },
     );
-    await assert.rejects(job.lease("popcorn", options), (error: unknown) => {
-      assert.ok(error instanceof TeardownError);
-      assert.equal(error.message, "the sandbox host process may still run: its cgroup remains");
-      return true;
+    const { own, adopted } = owner();
+    await assert.rejects(job.lease("popcorn", options, own), { message: "no VM" });
+    // Its owner disposes of it: it ended once its host was torn down, or not.
+    adopted[0]?.dispose();
+    assert.deepEqual(await adopted[0]?.exited, {
+      reason: "unconfirmed",
+      detail: "the sandbox host process may still run: its cgroup remains",
     });
   });
 });

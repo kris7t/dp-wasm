@@ -15,12 +15,12 @@ import {
   type Recycled,
   type RuntimeAdapter,
   type RuntimeInfo,
-  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
   type VmOptions,
   type VmOutputChunk,
+  type VmOwner,
   truncate,
 } from "@dp-wasm/core";
 import { type GraderHost, Timeout } from "@dp-wasm/protocol";
@@ -86,20 +86,16 @@ export class PopcornRuntime implements RuntimeAdapter {
   }
 
   /** Rejects memory Popcorn can't enforce exactly, which the assignment should have refused. */
-  async boot(options: VmOptions): Promise<Vm> {
+  async boot(options: VmOptions, owner: VmOwner): Promise<Vm> {
     const problem = memoryProblem(POPCORN_RUNTIME, options.memoryBytes);
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const Popcorn = await loadPopcorn(this.#bundleUrl);
+    owner.signal.throwIfAborted();
     const vm = new PopcornVm(Popcorn, options, this.#workers);
-    try {
-      await vm.booted;
-    } catch (error) {
-      // Nothing of a lease that failed may remain (see `VmProvider.lease`):
-      // a teardown that failed matters more.
-      await vm.exited;
-      throw error;
-    }
-    return vm;
+    // Its worker runs from here: the owner's from here.
+    const adopted = owner.adopt(vm);
+    await vm.booted;
+    return adopted;
   }
 }
 
@@ -205,16 +201,14 @@ class PopcornVm implements Vm {
   /** Resolves once the VM's worker has stopped, after it was terminated. */
   readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
-  #rejectExited!: (error: TeardownError) => void;
 
   constructor(Popcorn: PopcornClass, options: VmOptions, workers: WorkerHooks) {
     this.#outputBytes = options.outputBytes;
     this.#outputRemaining = options.outputBytes;
     this.#payloadBytes = options.payloadBytes;
     this.#artifactBytes = options.artifactBytes;
-    this.exited = new Promise((resolve, reject) => {
+    this.exited = new Promise((resolve) => {
       this.#resolveExited = resolve;
-      this.#rejectExited = reject;
     });
     const memory = maxMemory(options.memoryBytes);
     this.#popcorn = new Popcorn({
@@ -496,13 +490,11 @@ class PopcornVm implements Vm {
         this.#resolveExited(report);
       },
       (error: unknown) => {
-        this.#rejectExited(
-          error instanceof TeardownError
-            ? error
-            : new TeardownError(`the VM's worker may still run: ${String(error)}`, {
-                cause: error,
-              }),
-        );
+        this.#resolveExited({
+          ...report,
+          reason: "unconfirmed",
+          detail: `its worker may still run: ${error instanceof Error ? error.message : "no reason given"}`,
+        });
       },
     );
   }
@@ -519,7 +511,7 @@ function exitFailure(exit: VmExit): Outcome<never> {
   return {
     ok: false,
     failure: {
-      kind: exit.reason === "disposed" ? "crashed" : exit.reason,
+      kind: exit.reason === "disposed" || exit.reason === "unconfirmed" ? "crashed" : exit.reason,
       detail: exit.detail ?? exit.reason,
     },
   };

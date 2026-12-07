@@ -14,17 +14,16 @@ import {
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
 import {
+  describeLosses,
   HostLostError,
   type ProcessScope,
   TeardownError,
   type VmProvider,
-  failureOf,
   type VmRole,
-  worseFailure,
 } from "../vm.ts";
 import { compile } from "./compile.ts";
 import { grade, GRADING_STOPPED } from "./grade.ts";
-import { Leases } from "./leases.ts";
+import { type Cleanup, Leases } from "./leases.ts";
 import type { JobSpec } from "./spec.ts";
 import { recordUnrunTests } from "./test-session.ts";
 import { plansOf, summarize } from "./verdict.ts";
@@ -191,38 +190,47 @@ async function attempt(
     }
   };
 
-  let ending = await run();
-  const unreleased = await release(students, leases);
-  jobDeadline.cancel();
-  // How the job's VMs ended, and whether what they held was released,
-  // decides last: a host lost then is graded again, unless one was
-  // already, and anything worse fails the job (see `worseFailure`).
-  if (unreleased !== undefined && !(unreleased instanceof HostLostError && ending.lost)) {
-    ending = {
-      status: "infrastructure_error",
-      compile: ending.compile,
-      error: describeError(unreleased),
-      lost: unreleased instanceof HostLostError ? unreleased.message : undefined,
-    };
+  const ending = await run();
+  let cleanup: Cleanup;
+  try {
+    // For the output of the VM kept for a next test.
+    await students.close();
+  } finally {
+    cleanup = await leases.close();
   }
-  const result = finish(ending.status, ending.compile, ending.error);
-  return ending.lost === undefined ? { result } : { result, lost: ending.lost };
+  jobDeadline.cancel();
+  const final = judge(ending, cleanup);
+  const result = finish(final.status, final.compile, final.error);
+  return final.lost === undefined ? { result } : { result, lost: final.lost };
 }
 
 /**
- * Stops the VM `students` kept, then closes the job's `leases` (see
- * `Leases.close`); resolves the worst of why either failed, if one did.
+ * How the attempt ended, once how its VMs ended and whether what they held
+ * was released is known (see `Cleanup`), which decides last: a job whose
+ * host was lost is graded again only if all was released, and one whose
+ * cleanup failed fails, however it went.
  */
-async function release(students: VmPool, leases: Leases): Promise<Error | undefined> {
-  let failure: Error | undefined;
-  for (const step of [() => students.close(), () => leases.close()]) {
-    try {
-      await step();
-    } catch (error) {
-      failure = worseFailure(failure, failureOf(error));
+function judge(ending: Ending, cleanup: Cleanup): Ending {
+  switch (cleanup.kind) {
+    case "clean":
+      return ending;
+    case "lost": {
+      if (ending.lost !== undefined) return ending;
+      const lost = describeLosses(cleanup.losses);
+      return {
+        status: "infrastructure_error",
+        compile: ending.compile,
+        error: `Lost ${lost}.`,
+        lost,
+      };
     }
+    case "failed":
+      return {
+        status: "infrastructure_error",
+        compile: ending.compile,
+        error: `The job's VMs couldn't be torn down: ${cleanup.detail}.`,
+      };
   }
-  return failure;
 }
 
 /** An attempt's failure, as its result's `error`. */

@@ -244,15 +244,11 @@ async function runGrader(
 /** Reports the loss of `vm`'s host process to `session`, until unsubscribed. */
 function onHostLost(vm: Vm, session: TestSession): () => void {
   let subscribed = true;
-  void vm.exited.then(
-    (exit) => {
-      if (subscribed && exit.reason === "host_lost") {
-        session.loseHosts({ grader: exit.detail ?? HOST_EXITED });
-      }
-    },
-    // Reported once the VM is released.
-    () => undefined,
-  );
+  void vm.exited.then((exit) => {
+    if (subscribed && exit.reason === "host_lost") {
+      session.loseHosts({ grader: exit.detail ?? HOST_EXITED });
+    }
+  });
   return () => {
     subscribed = false;
   };
@@ -270,7 +266,7 @@ async function buildGrader(
 ): Promise<Build | GradeOutcome> {
   let vm: Vm;
   try {
-    vm = await leases.lease(vmOptions("grader", spec.limits));
+    vm = await leases.lease(vmOptions("grader", spec.limits)).vm;
   } catch (error) {
     if (error instanceof JobExpiredError) return { kind: "error", error: "grading timed out" };
     throw error;

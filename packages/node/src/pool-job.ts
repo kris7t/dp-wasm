@@ -3,12 +3,11 @@
  */
 import {
   abortable,
-  hostName,
   type ProcessScope,
   Slot,
-  TeardownError,
   type Vm,
   type VmOptions,
+  type VmOwner,
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
@@ -26,12 +25,7 @@ export interface JobPool {
   /** Starts a host process, unless the pool is closed or has failed. */
   spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess;
   /** Leases a VM from `host`, within the lease timeout. */
-  leaseFrom(
-    host: HostProcess,
-    runtime: string,
-    options: VmOptions,
-    signal: AbortSignal | undefined,
-  ): Promise<Vm>;
+  leaseFrom(host: HostProcess, runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
   log: (message: string) => void;
 }
 
@@ -77,27 +71,30 @@ export class PoolJob implements VmProvider {
     this.#pool = pool;
   }
 
-  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+  /**
+   * The VM is `owner`'s as soon as the host process's client creates it, as
+   * the host's VM ({@link HostedVm}): with a host of its own, it ends once
+   * the coordinator has torn that host down, and as `unconfirmed` if that
+   * can't be confirmed.
+   */
+  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
     const { role } = options;
     const { log } = this.#pool;
-    if ((this.#scopes[role] ?? "job") === "job") {
-      const host = await this.#sharedHost(role, signal);
-      const vm = await this.#pool.leaseFrom(host, runtime, options, signal);
-      return new HostedVm(vm, host, { ownsHost: false, log });
-    }
-    const host = await this.#ownHost(role, signal);
+    const ownsHost = (this.#scopes[role] ?? "job") === "vm";
+    const host = ownsHost
+      ? await this.#ownHost(role, owner.signal)
+      : await this.#sharedHost(role, owner.signal);
+    const hosting: VmOwner = {
+      signal: owner.signal,
+      adopt: (vm) => owner.adopt(new HostedVm(vm, host, { ownsHost, log })),
+    };
     try {
-      const vm = await this.#pool.leaseFrom(host, runtime, options, signal);
-      return new HostedVm(vm, host, { ownsHost: true, log });
+      return await this.#pool.leaseFrom(host, runtime, options, hosting);
     } catch (error) {
-      // Nothing of a lease that failed may remain (see `VmProvider.lease`).
-      host.kill();
-      const teardown = await host.torndown;
-      if (teardown.complete) throw error;
-      const name = hostName(role);
-      throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`, {
-        cause: error,
-      });
+      // A host of its own serves only this VM. (If it can't be torn down,
+      // the VM, if it got one, ends `unconfirmed`, and the pool fails.)
+      if (ownsHost) host.kill();
+      throw error;
     }
   }
 

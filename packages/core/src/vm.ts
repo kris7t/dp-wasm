@@ -21,9 +21,12 @@ export interface VmOptions {
 /**
  * Why a VM stopped. `disposed` is the normal end of a VM's life. `host_lost`
  * means the process running it died or was killed, which may have nothing to
- * do with this VM: other VMs share the process.
+ * do with this VM: other VMs share the process. `unconfirmed` means it was
+ * stopped, but that it was torn down couldn't be confirmed: what it ran may
+ * still run.
  */
-export type VmExitReason = "disposed" | "crashed" | "output_limit" | "timeout" | "host_lost";
+export type VmExitReason =
+  "disposed" | "crashed" | "output_limit" | "timeout" | "host_lost" | "unconfirmed";
 
 export type VmOutputChunk = [stream: "stdout" | "stderr", text: string];
 
@@ -121,11 +124,15 @@ export type { PlannedTest };
 export interface Vm {
   readonly runtime: string;
   /**
-   * Resolves when the VM stops for any reason, including {@link dispose},
-   * once it is torn down: nothing it ran can still run. A VM with a host
-   * process of its own is torn down with that process. Rejects with a
-   * {@link TeardownError} if that can't be confirmed. Providers bound how
-   * long this takes after {@link dispose}.
+   * How the VM ended: settles once, when it stops for any reason, including
+   * {@link dispose}, once it is torn down, or with `unconfirmed` if that
+   * can't be confirmed; never rejects. Providers bound how long this takes
+   * after {@link dispose}.
+   *
+   * Who reports it matters (see {@link VmProvider.forJob}): an end reported
+   * by a host process is only as trustworthy as that process, so a job
+   * takes a reported `host_lost` or `unconfirmed` as reason to stop, but
+   * never a reported `disposed` as proof that nothing it ran remains.
    */
   readonly exited: Promise<VmExit>;
 
@@ -162,14 +169,38 @@ export interface Vm {
    * loading the same artifact again only starts the next test.
    */
   recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>>;
-  /** Kills the VM immediately. Idempotent. */
+  /** Kills the VM immediately. Idempotent; never throws. */
   dispose(): void;
+}
+
+/**
+ * Who a VM belongs to, from the moment it exists: whoever creates a VM for a
+ * lease hands it to the lease's owner at once ({@link adopt}), before it
+ * boots, is announced to anyone, or anything is awaited. The owner then
+ * decides when it is disposed of, whatever becomes of the lease, so there is
+ * no moment at which a VM belongs to no one.
+ */
+export interface VmOwner {
+  /**
+   * Aborted once the owner wants nothing more: work for its leases should
+   * stop, and the VMs it adopted are disposed of, also any adopted after.
+   */
+  readonly signal: AbortSignal;
+  /**
+   * Takes `vm` on, and returns the VM to hand out for it: the creator uses
+   * that from then on (it may be `vm`, or the owner's handle on it).
+   */
+  adopt(vm: Vm): Vm;
 }
 
 /** Boots VMs of one language runtime in the current realm. */
 export interface RuntimeAdapter {
   readonly id: string;
-  boot(options: VmOptions): Promise<Vm>;
+  /**
+   * Boots a VM, which `owner` adopts as soon as it exists; resolves with the
+   * adopted VM once it is booted (see {@link VmProvider.lease}).
+   */
+  boot(options: VmOptions, owner: VmOwner): Promise<Vm>;
 }
 
 /**
@@ -183,20 +214,23 @@ export type ProcessScope = "job" | "vm";
 /** Source of fresh VMs; may run them locally or in other processes. */
 export interface VmProvider {
   /**
-   * Boots or hands out a VM. Settles either with a VM the caller then owns
-   * (and disposes of), or with nothing of the lease left: rejects with
-   * {@link HostLostError} if the process that would run it is lost (or, for
-   * providers that bound it, takes too long to hand out the VM), and with
-   * `signal`'s reason once it is aborted, after any VM the lease started
-   * meanwhile is disposed of and torn down (see {@link leaseUnlessAborted}).
+   * Boots or hands out a VM for `owner`, which adopts it as soon as it
+   * exists (see {@link VmOwner}). Resolves with the adopted VM once it can
+   * be used; rejects if it can't: with {@link HostLostError} if the process
+   * that would run it is lost (or, for providers that bound it, takes too
+   * long to hand out the VM), or with `owner.signal`'s reason once it is
+   * aborted. Either way, the VMs `owner` adopted are its to dispose of, and
+   * their ends tell how they ended.
    */
-  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm>;
+  lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
   /**
    * A provider for the VMs of one job, run by processes that no other job
    * uses, so that what happens there can only affect that job. Close it after
    * the job: closing resolves once what its VMs held is released, and rejects
    * if that can't be confirmed, which fails the job; closing again does the
-   * same. `scopes` says, per role, whether the job's VMs share a host
+   * same. Its fulfilling is what confirms that nothing the job ran remains:
+   * where the job's VMs run in processes the coordinator can't trust, only
+   * the coordinator's own teardown of them may confirm that. `scopes` says, per role, whether the job's VMs share a host
    * process (`job`, the default) or each have one of their own (`vm`); a VM
    * of the latter is leased only once the previous VM of its role and its
    * process are gone, so lease them one at a time. Without this method, jobs
@@ -248,70 +282,7 @@ export function hostName(role: VmRole): string {
   return role === "student" ? "sandbox" : "grader";
 }
 
-/**
- * The VM `leasing` gives, unless `signal` aborts first: then, once that VM,
- * if any, is disposed of and torn down, so that nothing of an abandoned
- * lease remains (see {@link VmProvider.lease}), rejects with how the lease
- * ended badly, if it did (its host was lost, or the VM's teardown failed),
- * for whoever owns the job's VMs to judge, or else with `signal`'s reason.
- */
-export async function leaseUnlessAborted(
-  leasing: Promise<Vm>,
-  signal: AbortSignal | undefined,
-  role: VmRole,
-): Promise<Vm> {
-  if (signal === undefined) return leasing;
-  const { promise: aborted, resolve: abort } = Promise.withResolvers<typeof ABORTED>();
-  const onAbort = () => {
-    abort(ABORTED);
-  };
-  if (signal.aborted) onAbort();
-  else signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    const first = await Promise.race([leasing, aborted]);
-    if (first !== ABORTED && !signal.aborted) return first;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-  const late = await leasing.catch((error: unknown) => {
-    if (error instanceof TeardownError || error instanceof HostLostError) throw error;
-    return undefined;
-  });
-  if (late !== undefined) {
-    late.dispose();
-    const exit = await late.exited;
-    if (exit.reason === "host_lost")
-      throw new HostLostError({ [role]: exit.detail ?? HOST_EXITED });
-  }
-  throw signal.reason as Error;
+/** Why something failed, as text. */
+export function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : "no reason given";
 }
-
-/**
- * Of two ways something failed (either may be `undefined`), the one that
- * matters more: a failed teardown ({@link TeardownError}: what ran may still
- * run), then any other failure, then a lost host ({@link HostLostError},
- * which only has the job graded again). Of two alike, the first.
- */
-export function worseFailure(
-  first: Error | undefined,
-  second: Error | undefined,
-): Error | undefined {
-  return severity(second) > severity(first) ? second : first;
-}
-
-/**
- * What a rejection means as a failure: an `Error` as it is; anything else,
- * even `undefined`, as an `Error` all the same: whatever rejected failed.
- */
-export function failureOf(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error("failed without a reason", { cause: reason });
-}
-
-function severity(failure: Error | undefined): number {
-  if (failure === undefined) return 0;
-  if (failure instanceof HostLostError) return 1;
-  if (failure instanceof TeardownError) return 3;
-  return 2;
-}
-
-const ABORTED: unique symbol = Symbol("aborted");

@@ -5,23 +5,39 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { TeardownError } from "@dp-wasm/core";
+import type { Vm, VmOwner } from "@dp-wasm/core";
 
 import { PopcornRuntime } from "../src/adapter.ts";
 
 const MiB = 1024 * 1024;
 
+/** Owns a VM booted directly: takes it on as it is, and records it. */
+function owner() {
+  const adopted: Vm[] = [];
+  const own: VmOwner = {
+    signal: new AbortController().signal,
+    adopt: (vm) => {
+      adopted.push(vm);
+      return vm;
+    },
+  };
+  return { own, adopted };
+}
+
 void describe("PopcornRuntime", () => {
   // No bundle there: memory is checked before it is loaded.
   const runtime = new PopcornRuntime({ bundleUrl: new URL("file:///nonexistent/") });
   const boot = (memoryBytes: number) =>
-    runtime.boot({
-      role: "student",
-      memoryBytes,
-      outputBytes: 1,
-      payloadBytes: 1,
-      artifactBytes: 1,
-    });
+    runtime.boot(
+      {
+        role: "student",
+        memoryBytes,
+        outputBytes: 1,
+        payloadBytes: 1,
+        artifactBytes: 1,
+      },
+      owner().own,
+    );
 
   void it("rejects memory it can't enforce instead of changing it", async () => {
     for (const [memoryBytes, given] of [
@@ -59,18 +75,20 @@ void describe("PopcornRuntime", () => {
     return pathToFileURL(`${dir}/`);
   };
 
-  void it("fails to boot only once the VM's worker has stopped", async (t) => {
+  void it("ends a VM that failed to boot once its worker has stopped", async (t) => {
     const stopped = Promise.withResolvers<undefined>();
     const failing = new PopcornRuntime({
       bundleUrl: await fakeBundle(t, `return Promise.reject(new Error("no boot"));`),
       workerStopped: () => stopped.promise,
     });
-    let settled = false;
-    const booting = failing.boot(options).finally(() => (settled = true));
+    const { own, adopted } = owner();
+    await assert.rejects(failing.boot(options, own), { message: "no boot" });
+    let ended = false;
+    void adopted[0]?.exited.then(() => (ended = true));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(settled, false);
+    assert.equal(ended, false);
     stopped.resolve(undefined);
-    await assert.rejects(booting, { message: "no boot" });
+    assert.equal((await adopted[0]?.exited)?.reason, "crashed");
   });
 
   void it("stops the VM's worker if it can't be told the VM booted", async (t) => {
@@ -85,29 +103,28 @@ void describe("PopcornRuntime", () => {
         return Promise.resolve();
       },
     });
-    await assert.rejects(failing.boot(options), { message: "not told" });
+    const { own, adopted } = owner();
+    await assert.rejects(failing.boot(options, own), { message: "not told" });
+    await adopted[0]?.exited;
     assert.equal(stops, 1);
   });
 
-  void it("reports a worker that may not have stopped as a failed teardown", async (t) => {
-    const failing = new PopcornRuntime({
-      bundleUrl: await fakeBundle(t, `return Promise.reject(new Error("no boot"));`),
-      workerStopped: () => Promise.reject(new Error("still running")),
-    });
-    await assert.rejects(failing.boot(options), (error: unknown) => {
-      assert.ok(error instanceof TeardownError);
-      assert.match(error.message, /still running/);
-      return true;
-    });
-  });
-
-  void it("reports a stop hook that throws as a failed teardown", async (t) => {
-    const failing = new PopcornRuntime({
-      bundleUrl: await fakeBundle(t, `return Promise.reject(new Error("no boot"));`),
-      workerStopped: () => {
-        throw new Error("no hook");
+  void it("ends a VM whose worker may not have stopped unconfirmed", async (t) => {
+    for (const workerStopped of [
+      () => Promise.reject(new Error("still running")),
+      () => {
+        throw new Error("still running");
       },
-    });
-    await assert.rejects(failing.boot(options), TeardownError);
+    ]) {
+      const failing = new PopcornRuntime({
+        bundleUrl: await fakeBundle(t, `return Promise.reject(new Error("no boot"));`),
+        workerStopped,
+      });
+      const { own, adopted } = owner();
+      await assert.rejects(failing.boot(options, own), { message: "no boot" });
+      const exit = await adopted[0]?.exited;
+      assert.equal(exit?.reason, "unconfirmed");
+      assert.match(exit.detail ?? "", /still running/);
+    }
   });
 });

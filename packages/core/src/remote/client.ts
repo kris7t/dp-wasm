@@ -4,6 +4,7 @@
 import { dispatchGraderRequest, type GraderHost, GraderRequest } from "@dp-wasm/protocol";
 import type * as z from "zod";
 
+import { abortable } from "../deadline.ts";
 import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
   type Artifact,
@@ -13,13 +14,14 @@ import {
   type GraderRun,
   HOST_EXITED,
   HostLostError,
-  leaseUnlessAborted,
   type Outcome,
+  reasonOf,
   type Recycled,
   type Vm,
   type VmCallOutcome,
   type VmExit,
   type VmOptions,
+  type VmOwner,
   type VmProvider,
 } from "../vm.ts";
 import {
@@ -30,7 +32,6 @@ import {
   GraderBuildOutcome,
   GraderRequestParams,
   GraderRunOutcome,
-  LeaseResult,
   LoadOutcome,
   RecycleOutcome,
 } from "./wire.ts";
@@ -54,13 +55,13 @@ export interface RemoteVmProviderOptions {
 /** A {@link VmProvider} whose VMs live on the other end of `peer`. */
 export class RemoteVmProvider implements VmProvider {
   readonly #peer: RpcPeer;
-  readonly #vms = new Map<number, RemoteVm>();
   /**
-   * How VMs ended that aren't registered yet: the other end may report a
-   * VM's exit before the reply to its lease arrives, and its exit (with its
-   * output) is handed over with it.
+   * VMs not ended yet, by id: this end picks the id of each before it asks
+   * for its lease, so whatever the other end reports of a VM is about one
+   * it asked for, or a breach of the protocol.
    */
-  readonly #earlyExits = new Map<number, VmExit>();
+  readonly #vms = new Map<number, RemoteVm>();
+  #nextId = 0;
   readonly #exportArtifacts: boolean;
   #lost: string | undefined;
 
@@ -72,8 +73,13 @@ export class RemoteVmProvider implements VmProvider {
       if (!event.success) return;
       const { vmId, exit } = event.data;
       const vm = this.#vms.get(vmId);
-      if (vm === undefined) this.#earlyExits.set(vmId, exit);
-      else vm.markExited(exit);
+      if (vm !== undefined) {
+        vm.markExited(exit);
+      } else if (vmId >= this.#nextId || vmId < 0) {
+        // Not a VM it was asked for (one that ended already may be reported again).
+        this.lose("reported a VM it wasn't asked for");
+        peer.close();
+      }
     });
     if (options.graderRequests ?? true) {
       peer.handle("graderRequest", async (params) => {
@@ -87,7 +93,6 @@ export class RemoteVmProvider implements VmProvider {
       const detail = this.lostReason;
       for (const vm of [...this.#vms.values()]) vm.markExited({ reason: "host_lost", detail });
       this.#vms.clear();
-      this.#earlyExits.clear();
     });
   }
 
@@ -101,27 +106,27 @@ export class RemoteVmProvider implements VmProvider {
     this.#lost ??= reason;
   }
 
-  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    const leasing = this.#peer.request("lease", { runtime, options }).then(
-      (result) => {
-        const { vmId } = LeaseResult.parse(result);
-        const forget = () => this.#vms.delete(vmId);
-        const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
-        this.#vms.set(vmId, vm);
-        // Whatever ended it before it got here: an exit reported before the
-        // reply, or the channel closing as the reply arrived.
-        const early = this.#earlyExits.get(vmId);
-        this.#earlyExits.delete(vmId);
-        if (early !== undefined) vm.markExited(early);
-        else if (this.#peer.closed) vm.markExited({ reason: "host_lost", detail: this.lostReason });
-        return vm;
-      },
-      (error: unknown) => {
-        if (!(error instanceof RpcClosedError)) throw error;
-        throw new HostLostError({ [options.role]: this.lostReason });
-      },
-    );
-    return leaseUnlessAborted(leasing, signal, options.role);
+  /**
+   * The VM exists here, and is `owner`'s, before it is asked for: whatever
+   * becomes of the lease, it ends, with what the other end reports of it,
+   * or as lost with the other end. One whose lease fails is disposed of by
+   * its owner, which the other end confirms once nothing of it is left.
+   */
+  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
+    const vmId = this.#nextId++;
+    const forget = () => this.#vms.delete(vmId);
+    const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
+    this.#vms.set(vmId, vm);
+    if (this.#peer.closed) vm.markExited({ reason: "host_lost", detail: this.lostReason });
+    const adopted = owner.adopt(vm);
+    owner.signal.throwIfAborted();
+    try {
+      await abortable(this.#peer.request("lease", { vmId, runtime, options }), owner.signal);
+    } catch (error) {
+      if (!(error instanceof RpcClosedError)) throw error;
+      throw new HostLostError({ [options.role]: this.lostReason });
+    }
+    return adopted;
   }
 
   close(): Promise<void> {
@@ -244,11 +249,23 @@ class RemoteVm implements Vm {
   dispose(): void {
     if (this.#currentExit() !== undefined) return;
     this.#disposing = true;
-    const finish = () => {
-      this.markExited({ reason: "disposed" });
-    };
-    // The host sends the exit event (including output) before acknowledging disposal.
-    void this.#peer.request("dispose", { vmId: this.#vmId }).then(finish, finish);
+    // The other end reports the VM's exit, with its output, before it
+    // confirms that nothing of it is left (if it ever had it).
+    void this.#peer.request("dispose", { vmId: this.#vmId }).then(
+      () => {
+        this.markExited({ reason: "disposed" });
+      },
+      (error: unknown) => {
+        this.markExited(
+          error instanceof RpcClosedError
+            ? { reason: "host_lost", detail: this.#provider.lostReason }
+            : {
+                reason: "unconfirmed",
+                detail: `its host didn't dispose of it: ${reasonOf(error)}`,
+              },
+        );
+      },
+    );
   }
 
   async #request<T>(
@@ -293,7 +310,7 @@ function exitFailure(exit: VmExit): VmOperationFailure {
   return {
     ok: false,
     failure: {
-      kind: exit.reason === "disposed" ? "crashed" : exit.reason,
+      kind: exit.reason === "disposed" || exit.reason === "unconfirmed" ? "crashed" : exit.reason,
       ...detail(exit.detail ?? (exit.reason === "disposed" ? "disposed" : undefined)),
     },
   };

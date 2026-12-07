@@ -10,7 +10,8 @@ import {
 } from "@dp-wasm/protocol";
 
 import type { RpcPeer } from "../rpc.ts";
-import { type Artifact, TeardownError, type Vm, type VmProvider } from "../vm.ts";
+import { guardVm } from "../owner.ts";
+import type { Artifact, Vm, VmOwner, VmProvider } from "../vm.ts";
 import {
   CallParams,
   CompileGraderParams,
@@ -22,53 +23,86 @@ import {
   VmParams,
 } from "./wire.ts";
 
+/** A VM the other end asked for, from its lease until it ended. */
+interface Served {
+  /** Gives up its lease: its VM, if it gets one, is disposed of. */
+  readonly giveUp: AbortController;
+  vm: Vm | undefined;
+  /** Settles once its lease has settled, and its VM, if any, ended and was reported. */
+  done: Promise<void>;
+}
+
 /**
- * Exposes `provider` to the other end of `peer`, owning the VMs it leases
- * for it until `peer` closes: then the VMs are disposed of, and leases still
- * going abandoned (see `VmProvider.lease`). If a VM's teardown fails here,
- * this end can't tell what may still run in it: it closes `peer`, so that
- * the other end, which tears this one down, counts it as lost.
+ * Exposes `provider` to the other end of `peer`, as the owner of the VMs it
+ * leases for it (see `VmOwner`): each from the moment it exists, under the
+ * id the other end picked for it, until it ended and that was reported.
+ * Whatever ends one, the report comes before any reply that depends on it:
+ * to disposing of it, or to its lease failing. When `peer` closes, every
+ * lease is given up and every VM disposed of. If a VM's teardown can't be
+ * confirmed here, this end can't tell what may still run in it: it closes
+ * `peer`, so that the other end, which tears this one down, counts it as
+ * lost.
  */
 export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
-  const vms = new Map<number, Vm>();
+  const served = new Map<number, Served>();
   const closed = new AbortController();
-  const unconfirmed = (error: unknown) => {
-    if (error instanceof TeardownError) peer.close();
-  };
+  let lastId = -1;
   // Compiled submissions stay here, for later VMs of this provider to load;
   // the other end only gets a reference, unless it asks for their bytes.
   // They live as long as this process, which (in a process pool) serves only
   // one job.
   const artifacts = new Map<number, Artifact>();
-  let nextId = 0;
   const vm = (vmId: number): Vm => {
-    const found = vms.get(vmId);
+    const found = served.get(vmId)?.vm;
     if (found === undefined) throw new Error(`no such VM: ${String(vmId)}`);
     return found;
   };
 
   peer.handle("lease", async (params) => {
-    const { runtime, options } = LeaseParams.parse(params);
-    let leased: Vm;
+    const { vmId, runtime, options } = LeaseParams.parse(params);
+    if (vmId <= lastId) throw new Error("a VM id may be used once");
+    lastId = vmId;
+    const giveUp = new AbortController();
+    const signal = AbortSignal.any([closed.signal, giveUp.signal]);
+    const ended = Promise.withResolvers<undefined>();
+    const record: Served = { giveUp, vm: undefined, done: Promise.resolve() };
+    const owner: VmOwner = {
+      signal,
+      adopt: (created) => {
+        const adopted = guardVm(created);
+        record.vm = adopted;
+        void adopted.exited.then((exit) => {
+          peer.emit("exited", { vmId, exit });
+          if (exit.reason === "unconfirmed") peer.close();
+          ended.resolve(undefined);
+        });
+        if (signal.aborted) adopted.dispose();
+        return adopted;
+      },
+    };
+    const onAbort = () => record.vm?.dispose();
+    signal.addEventListener("abort", onAbort, { once: true });
+    served.set(vmId, record);
+    const leasing = provider.lease(runtime, options, owner);
+    record.done = leasing
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => (record.vm === undefined ? undefined : ended.promise))
+      .finally(() => {
+        signal.removeEventListener("abort", onAbort);
+        served.delete(vmId);
+      });
     try {
-      leased = await provider.lease(runtime, options, closed.signal);
+      await leasing;
+      return null;
     } catch (error) {
-      unconfirmed(error);
+      // It won't be handed out; how it ended is reported first.
+      record.vm?.dispose();
+      await record.done;
       throw error;
     }
-    if (closed.signal.aborted) {
-      // Closed as the lease settled: the VM is still this end's to dispose of.
-      leased.dispose();
-      void leased.exited.then(undefined, unconfirmed);
-      throw closed.signal.reason as Error;
-    }
-    const vmId = nextId++;
-    vms.set(vmId, leased);
-    void leased.exited.then((exit) => {
-      vms.delete(vmId);
-      peer.emit("exited", { vmId, exit });
-    }, unconfirmed);
-    return { vmId };
   });
   peer.handle("compile", async (params) => {
     const p = CompileParams.parse(params);
@@ -112,17 +146,18 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
     return vm(p.vmId).recycle(p.reset, p.timeoutMs);
   });
   peer.handle("dispose", async (params) => {
-    const leased = vms.get(VmParams.parse(params).vmId);
-    leased?.dispose();
-    // A teardown that failed closes the channel (see `lease`).
-    await leased?.exited.catch(() => undefined);
+    const record = served.get(VmParams.parse(params).vmId);
+    if (record !== undefined) {
+      record.giveUp.abort(new Error("disposed of"));
+      record.vm?.dispose();
+      // Its exit is reported first.
+      await record.done;
+    }
     return null;
   });
   peer.handle("ping", () => "pong");
   peer.onClose(() => {
     closed.abort(new Error("the channel closed"));
-    for (const leased of vms.values()) leased.dispose();
-    vms.clear();
   });
 }
 

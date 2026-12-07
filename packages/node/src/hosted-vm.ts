@@ -9,7 +9,6 @@ import {
   hostName,
   type Outcome,
   type Recycled,
-  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -34,9 +33,9 @@ export type VmHost = Pick<HostProcess, "role" | "kill" | "torndown">;
  * within `VM_STOP_MS` is killed, even if it still answers heartbeats.
  *
  * A VM with a host process of its own (`ownsHost`) has the process killed
- * when it exits, and reports its exit once the process is torn down, so that
- * nothing that ran in it remains; if that can't be confirmed, its exit is a
- * `TeardownError` (see `Vm.exited`).
+ * when it exits, and reports its exit once the coordinator has torn the
+ * process down, so that nothing that ran in it remains: not on the host's
+ * word. If that can't be confirmed, it ended `unconfirmed` (see `Vm.exited`).
  */
 export class HostedVm implements Vm {
   readonly runtime: string;
@@ -57,14 +56,17 @@ export class HostedVm implements Vm {
     this.runtime = vm.runtime;
     this.exited = !ownsHost
       ? vm.exited
-      : vm.exited.then(async (exit) => {
+      : // What the host reports is not enough: the coordinator tears it down.
+        vm.exited.then(async (exit): Promise<VmExit> => {
           host.kill();
           const teardown = await host.torndown;
-          if (!teardown.complete) {
-            const name = hostName(host.role);
-            throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`);
-          }
-          return exit;
+          if (teardown.complete) return exit;
+          const name = hostName(host.role);
+          return {
+            ...exit,
+            reason: "unconfirmed",
+            detail: `the ${name} host process may still run: ${teardown.reason}`,
+          };
         });
   }
 

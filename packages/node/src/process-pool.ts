@@ -13,6 +13,7 @@ import {
   TeardownError,
   type Vm,
   type VmOptions,
+  type VmOwner,
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
@@ -212,22 +213,28 @@ export class ProcessPool implements VmProvider {
    * A VM from a host process of its own, in a job of its own, which ends
    * once the VM has exited.
    */
-  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
     const job = this.forJob({ [options.role]: "vm" });
+    // Closed once its VM ended; a release that failed shows in the VM's end,
+    // and in `failed`.
+    const close = () => job.close().catch(() => undefined);
+    const closing: VmOwner = {
+      signal: owner.signal,
+      adopt: (vm) => {
+        const adopted = owner.adopt(vm);
+        void adopted.exited.then(close);
+        return adopted;
+      },
+    };
     try {
-      const vm = await job.lease(runtime, options, signal);
-      // A failed release is reported by the VM's exit, and by `failed`.
-      const close = () => job.close().catch(() => undefined);
-      void vm.exited.then(close, close);
-      return vm;
+      return await job.lease(runtime, options, closing);
     } catch (error) {
-      // If something of the lease may remain, that matters more: as the
-      // lease reports it, or else as closing the job does.
+      // Its release failing, the coordinator's own, matters more.
       const unreleased = await job.close().then(
         () => undefined,
-        (closing: unknown) => closing,
+        (closed: unknown) => closed,
       );
-      throw error instanceof TeardownError ? error : (unreleased ?? error);
+      throw unreleased ?? error;
     }
   }
 
@@ -359,7 +366,7 @@ export class ProcessPool implements VmProvider {
     host: HostProcess,
     runtime: string,
     options: VmOptions,
-    signal: AbortSignal | undefined,
+    owner: VmOwner,
   ): Promise<Vm> {
     const { leaseTimeoutMs } = this.#options;
     const timeout = new AbortController();
@@ -372,11 +379,13 @@ export class ProcessPool implements VmProvider {
       host.kill(lost);
       timeout.abort(new HostLostError({ [options.role]: lost }));
     }, leaseTimeoutMs);
-    const bounded =
-      signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
+    const bounded = AbortSignal.any([owner.signal, timeout.signal]);
     try {
       await abortable(host.ready, bounded);
-      return await host.provider.lease(runtime, options, bounded);
+      return await host.provider.lease(runtime, options, {
+        signal: bounded,
+        adopt: (vm) => owner.adopt(vm),
+      });
     } finally {
       clearTimeout(timer);
     }

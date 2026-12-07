@@ -27,12 +27,12 @@ import {
   type Outcome,
   type Recycled,
   type RuntimeAdapter,
-  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
   type VmOptions,
   type VmOutputChunk,
+  type VmOwner,
 } from "@dp-wasm/core";
 
 /** A test of a fake grader: its plan entry, and what its grader VM does. */
@@ -68,7 +68,7 @@ export class FakeRuntime implements RuntimeAdapter {
   readonly teardownMs = { student: 0, grader: 0 };
   /** How long a VM of each role takes to boot. */
   readonly bootMs = { student: 0, grader: 0 };
-  /** Which VMs' teardowns fail (see `TeardownError`), by role and boot order within it. */
+  /** Which VMs' teardowns fail (they end `unconfirmed`), by role and boot order within it. */
   failTeardown: ((role: VmOptions["role"], index: number) => boolean) | undefined;
   /** VMs started booting while another of their role was booting or not torn down yet. */
   overlapping = 0;
@@ -79,21 +79,23 @@ export class FakeRuntime implements RuntimeAdapter {
     return this.#booting.student + this.#booting.grader;
   }
 
-  async boot(options: VmOptions): Promise<Vm> {
+  async boot(options: VmOptions, owner: VmOwner): Promise<Vm> {
     this.boots++;
     const { role } = options;
-    if (
-      this.#booting[role] > 0 ||
-      this.vms.some((vm) => vm.options.role === role && !vm.torndown)
-    ) {
-      this.overlapping++;
-    }
-    this.#booting[role]++;
-    if (this.bootMs[role] > 0) await delay(this.bootMs[role]);
-    this.#booting[role]--;
+    if (this.vms.some((vm) => vm.options.role === role && !vm.torndown)) this.overlapping++;
+    // It exists, and is the owner's, before it boots.
     const vm = new FakeVm(this, options);
     this.vms.push(vm);
-    return vm;
+    const adopted = owner.adopt(vm);
+    this.#booting[role]++;
+    try {
+      // Its boot stops with it, as a worker's does.
+      if (this.bootMs[role] > 0) await Promise.race([delay(this.bootMs[role]), vm.exited]);
+    } finally {
+      this.#booting[role]--;
+    }
+    if (!vm.alive) throw new Error("the VM stopped while it booted");
+    return adopted;
   }
 }
 
@@ -121,10 +123,10 @@ export class FakeVm implements Vm {
     this.options = options;
     const index = runtime.vms.filter((vm) => vm.options.role === options.role).length;
     const fails = runtime.failTeardown?.(options.role, index) ?? false;
-    this.exited = new Promise((resolve, reject) => {
+    this.exited = new Promise((resolve) => {
       this.#exit = fails
-        ? () => {
-            reject(new TeardownError("what the VM ran may remain"));
+        ? (exit) => {
+            resolve({ ...exit, reason: "unconfirmed", detail: "what the VM ran may remain" });
           }
         : resolve;
     });

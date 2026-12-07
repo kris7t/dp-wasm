@@ -53,8 +53,8 @@ export class VmPool {
    * leased once the last VM is torn down. A kept VM may have stopped since:
    * a test that can't use it should {@link release} it (or dispose of it)
    * and take another. Rejects as `Leases.lease` does, also once `signal`
-   * aborts: a take abandoned while it waits leases nothing, and one
-   * abandoned while leasing holds the slot until nothing of it remains.
+   * aborts: a take given up while it waits leases nothing, and one given up
+   * while leasing holds the slot until its lease is gone.
    */
   async take(signal?: AbortSignal): Promise<{ vm: Vm; reused: boolean }> {
     if (this.#closed) throw new Error("the job's VMs are closed");
@@ -64,14 +64,9 @@ export class VmPool {
     this.#idle = undefined;
     if (kept !== undefined) return { vm: kept, reused: true };
     const free = await this.#slot.take(signal);
-    let vm: Vm | undefined;
-    try {
-      vm = await this.#options.leases.lease(this.#options.vmOptions, signal);
-      return { vm, reused: false };
-    } finally {
-      // A lease that failed left nothing (see `VmProvider.lease`).
-      free(vm?.exited ?? Promise.resolve());
-    }
+    const lease = this.#options.leases.lease(this.#options.vmOptions, signal);
+    free(lease.gone);
+    return { vm: await lease.vm, reused: false };
   }
 
   /**

@@ -1,10 +1,5 @@
-import {
-  leaseUnlessAborted,
-  type RuntimeAdapter,
-  type Vm,
-  type VmOptions,
-  type VmProvider,
-} from "./vm.ts";
+import { abortable } from "./deadline.ts";
+import type { RuntimeAdapter, Vm, VmOptions, VmOwner, VmProvider } from "./vm.ts";
 
 export interface LocalVmProviderOptions {
   adapters: readonly RuntimeAdapter[];
@@ -23,15 +18,13 @@ export class LocalVmProvider implements VmProvider {
     this.#adapters = new Map(options.adapters.map((adapter) => [adapter.id, adapter]));
   }
 
-  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    return leaseUnlessAborted(this.#boot(runtime, options), signal, options.role);
-  }
-
-  async #boot(runtime: string, options: VmOptions): Promise<Vm> {
+  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
     if (this.#closed) throw new Error("provider is closed");
     const adapter = this.#adapters.get(runtime);
     if (adapter === undefined) throw new Error(`unknown runtime: ${runtime}`);
-    return adapter.boot(options);
+    // The VM, once it exists, is the owner's: it is disposed of if the lease
+    // is given up meanwhile, which stops its boot.
+    return abortable(adapter.boot(options, owner), owner.signal);
   }
 
   close(): Promise<void> {
