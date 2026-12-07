@@ -2,16 +2,21 @@
  * Turning what VMs report into result fields.
  */
 import { fitOutput } from "../output.ts";
-import type { Vm, VmExit, VmFailure, VmOutputChunk } from "../vm.ts";
+import { TeardownError, type Vm, type VmExit, type VmFailure, type VmOutputChunk } from "../vm.ts";
 
 /**
  * Stops `vm` and resolves once it is torn down (see {@link Vm.exited}), which
- * its provider bounds; rejects with a `TeardownError` if that can't be
- * confirmed.
+ * its provider bounds. A teardown that failed counts as stopped here: the
+ * job's `Leases` reports it, as it does for every VM of the job.
  */
-export function stopVm(vm: Vm): Promise<VmExit> {
+export async function stopVm(vm: Vm): Promise<VmExit> {
   vm.dispose();
-  return vm.exited;
+  try {
+    return await vm.exited;
+  } catch (error) {
+    if (!(error instanceof TeardownError)) throw error;
+    return { reason: "disposed" };
+  }
 }
 
 export function studentOutput(chunks: VmOutputChunk[] = [], limit: number) {

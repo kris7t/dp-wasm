@@ -88,7 +88,9 @@ export class PoolJob implements VmProvider {
       const vm = await this.#pool.leaseFrom(host, runtime, options, signal);
       return new HostedVm(vm, host, { ownsHost: true, log });
     } catch (error) {
+      // Nothing of a lease that failed remains (see `VmProvider.lease`).
       host.kill();
+      await host.torndown;
       throw error;
     }
   }

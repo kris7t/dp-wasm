@@ -12,7 +12,6 @@ import {
   HOST_EXITED,
   HostLostError,
   type PlannedTest,
-  TeardownError,
   type Vm,
   type VmOutputChunk,
 } from "../vm.ts";
@@ -85,7 +84,6 @@ export async function grade(
   } finally {
     // The run may stop early, e.g. when a host process is lost.
     recordUnrunTests(tests, grader.name, build.plan.tests, GRADING_STOPPED);
-    // A teardown that failed fails the job, however it went.
     await vms.close();
   }
 }
@@ -110,24 +108,17 @@ class GraderVms {
 
   /**
    * Ends `vm`'s test (see {@link VmPool.release}), and logs its output.
-   * Throws {@link HostLostError} if its host process was lost, and
-   * {@link TeardownError} if it couldn't be torn down.
+   * Throws {@link HostLostError} if its host process was lost.
    */
   async release(vm: Vm, clean: boolean): Promise<void> {
     const released = await this.#pool.release(vm, clean);
     this.#write(released.output);
     if (released.lost !== undefined) throw new HostLostError({ grader: released.lost });
-    if (released.remains !== undefined) throw new TeardownError(released.remains);
   }
 
-  /**
-   * Stops the VMs (see {@link VmPool.close}), and logs what the kept one
-   * wrote. Throws {@link TeardownError} if it couldn't be torn down.
-   */
+  /** Stops the VM kept (see {@link VmPool.close}), and logs what it wrote. */
   async close(): Promise<void> {
-    const released = await this.#pool.close();
-    this.#write(released?.output ?? []);
-    if (released?.remains !== undefined) throw new TeardownError(released.remains);
+    this.#write((await this.#pool.close())?.output ?? []);
   }
 
   #write(output: VmOutputChunk[]): void {

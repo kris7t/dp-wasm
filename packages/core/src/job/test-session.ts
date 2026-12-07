@@ -555,12 +555,6 @@ export class TestSession implements GraderHost {
     const released = vm === null ? undefined : await this.#students.release(vm, clean);
     if (released?.exit !== undefined) this.#onExit(test, released.exit);
     if (released?.lost !== undefined) this.loseHosts({ student: released.lost });
-    if (released?.remains !== undefined) {
-      this.#failHost(
-        { kind: "infrastructure", detail: released.remains },
-        "The sandbox host process couldn't be torn down.",
-      );
-    }
 
     // What the host decided, e.g. that the student VM timed out, comes first:
     // a grader that then fails on the missing result didn't make a mistake.

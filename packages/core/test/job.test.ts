@@ -701,6 +701,36 @@ void describe("runJob", () => {
     assert.ok(runtime.vms.every((vm) => vm.torndown));
   });
 
+  void it("finishes a job past its deadline once a VM still booting for it is torn down", async () => {
+    const { provider, runtime } = setup({ g: [] });
+    runtime.bootMs.student = 200;
+    const result = await runJob(provider, spec("S", ["g"], { jobTimeoutMs: 100 }));
+    assert.equal(result.status, "infrastructure_error");
+    assert.equal(runtime.booting, 0);
+    assert.ok(runtime.vms.every((vm) => vm.torndown));
+  });
+
+  void it("fails a job whose VM, abandoned while it booted, can't be torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("times out", 1, async (host) => {
+          await host.beginTest({
+            type: "beginTest",
+            name: "times out",
+            maxScore: 1,
+            graderTimeoutMs: 15,
+          });
+        }),
+      ],
+    });
+    runtime.bootMs.student = 100;
+    // Not the VM that compiles the submission, but the one for the test.
+    runtime.failTeardown = (role, index) => role === "student" && index === 1;
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.match(result.error ?? "", /what the VM ran may remain/);
+  });
+
   void it("fails a job whose last kept grader VM can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [

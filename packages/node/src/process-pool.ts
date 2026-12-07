@@ -346,7 +346,8 @@ export class ProcessPool implements VmProvider {
   /**
    * Leases a VM from `host`, which must start and hand it out within the
    * lease timeout. A host process that doesn't is reported as lost and
-   * killed: the main thread may still answer heartbeats while a VM boot hangs
+   * killed (before the lease is abandoned, which then needn't wait for its
+   * VM): the main thread may still answer heartbeats while a VM boot hangs
    * in its worker threads.
    */
   async #leaseFrom(
@@ -358,6 +359,9 @@ export class ProcessPool implements VmProvider {
     const { leaseTimeoutMs } = this.#options;
     const timeout = new AbortController();
     const timer = setTimeout(() => {
+      const reason = `no VM within ${String(leaseTimeoutMs)} ms`;
+      this.#options.log(`killed a ${host.role} host process: ${reason}`);
+      host.kill(`killed: ${reason}`);
       timeout.abort(
         new HostLostError({
           [options.role]: `no VM became available within ${String(leaseTimeoutMs)} ms`,
@@ -368,16 +372,7 @@ export class ProcessPool implements VmProvider {
       signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]);
     try {
       await abortable(host.ready, bounded);
-      // A VM that arrives after the lease was abandoned is disposed; it can
-      // only take resources from this job's own process.
       return await host.provider.lease(runtime, options, bounded);
-    } catch (error) {
-      if (timeout.signal.aborted && !(signal?.aborted ?? false)) {
-        const reason = `no VM within ${String(leaseTimeoutMs)} ms`;
-        this.#options.log(`killed a ${host.role} host process: ${reason}`);
-        host.kill(`killed: ${reason}`);
-      }
-      throw error;
     } finally {
       clearTimeout(timer);
     }

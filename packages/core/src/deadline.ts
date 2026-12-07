@@ -52,29 +52,25 @@ export function within<T>(work: Promise<T>, ...deadlines: Deadline[]): Promise<T
 
 /**
  * Waits for `work` unless `signal` aborts first, in which case it rejects
- * with the signal's reason and passes `work`'s eventual value to `discard`.
+ * with the signal's reason, and `work` goes on unwatched: only for waits
+ * whose result needs no cleanup. (A lease does: see `leaseUnlessAborted`.)
  */
-export function abortable<T>(
-  work: Promise<T>,
-  signal: AbortSignal | undefined,
-  discard: (value: T) => void = () => undefined,
-): Promise<T> {
+export function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return work;
   if (signal.aborted) {
-    work.then(discard, () => undefined);
+    work.catch(() => undefined);
     return Promise.reject(signal.reason as Error);
   }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      work.then(discard, () => undefined);
+      work.catch(() => undefined);
       reject(signal.reason as Error);
     };
     signal.addEventListener("abort", onAbort, { once: true });
     work.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) discard(value);
-        else resolve(value);
+        resolve(value);
       },
       (error: unknown) => {
         signal.removeEventListener("abort", onAbort);

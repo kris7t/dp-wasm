@@ -1,5 +1,10 @@
-import { abortable } from "./deadline.ts";
-import type { RuntimeAdapter, Vm, VmOptions, VmProvider } from "./vm.ts";
+import {
+  leaseUnlessAborted,
+  type RuntimeAdapter,
+  type Vm,
+  type VmOptions,
+  type VmProvider,
+} from "./vm.ts";
 
 export interface LocalVmProviderOptions {
   adapters: readonly RuntimeAdapter[];
@@ -19,9 +24,7 @@ export class LocalVmProvider implements VmProvider {
   }
 
   lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    return abortable(this.#boot(runtime, options), signal, (vm) => {
-      vm.dispose();
-    });
+    return leaseUnlessAborted(this.#boot(runtime, options), signal);
   }
 
   async #boot(runtime: string, options: VmOptions): Promise<Vm> {

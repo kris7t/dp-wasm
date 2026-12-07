@@ -183,10 +183,12 @@ export type ProcessScope = "job" | "vm";
 /** Source of fresh VMs; may run them locally or in other processes. */
 export interface VmProvider {
   /**
-   * Boots or hands out a VM. Rejects with {@link HostLostError} if the
-   * process that would run it is lost (or, for providers that bound it, takes
-   * too long to hand out the VM), and with `signal`'s reason once it is
-   * aborted (a VM that arrives later is disposed).
+   * Boots or hands out a VM. Settles either with a VM the caller then owns
+   * (and disposes of), or with nothing of the lease left: rejects with
+   * {@link HostLostError} if the process that would run it is lost (or, for
+   * providers that bound it, takes too long to hand out the VM), and with
+   * `signal`'s reason once it is aborted, after any VM the lease started
+   * meanwhile is disposed of and torn down (see {@link leaseUnlessAborted}).
    */
   lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm>;
   /**
@@ -245,3 +247,36 @@ export function describeLosses(losses: HostLosses): string {
 export function hostName(role: VmRole): string {
   return role === "student" ? "sandbox" : "grader";
 }
+
+/**
+ * The VM `leasing` gives, unless `signal` aborts first: then rejects with
+ * its reason, once that VM, if any, is disposed of and torn down, so that
+ * nothing of an abandoned lease remains (see {@link VmProvider.lease}); or
+ * with a {@link TeardownError} if that can't be confirmed.
+ */
+export async function leaseUnlessAborted(
+  leasing: Promise<Vm>,
+  signal: AbortSignal | undefined,
+): Promise<Vm> {
+  if (signal === undefined) return leasing;
+  const { promise: aborted, resolve: abort } = Promise.withResolvers<typeof ABORTED>();
+  const onAbort = () => {
+    abort(ABORTED);
+  };
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const first = await Promise.race([leasing, aborted]);
+    if (first !== ABORTED && !signal.aborted) return first;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  const late = await leasing.catch(() => undefined);
+  if (late !== undefined) {
+    late.dispose();
+    await late.exited;
+  }
+  throw signal.reason as Error;
+}
+
+const ABORTED: unique symbol = Symbol("aborted");

@@ -4,7 +4,6 @@
 import { dispatchGraderRequest, type GraderHost, GraderRequest } from "@dp-wasm/protocol";
 import type * as z from "zod";
 
-import { abortable } from "../deadline.ts";
 import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
   type Artifact,
@@ -14,6 +13,7 @@ import {
   type GraderRun,
   HOST_EXITED,
   HostLostError,
+  leaseUnlessAborted,
   type Outcome,
   type Recycled,
   type Vm,
@@ -90,23 +90,21 @@ export class RemoteVmProvider implements VmProvider {
     this.#lost ??= reason;
   }
 
-  async lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
-    const leased = this.#peer
-      .request("lease", { runtime, options })
-      .then((result) => LeaseResult.parse(result).vmId);
-    let vmId: number;
-    try {
-      vmId = await abortable(leased, signal, (lateId) => {
-        this.#peer.request("dispose", { vmId: lateId }).catch(() => undefined);
-      });
-    } catch (error) {
-      if (!(error instanceof RpcClosedError)) throw error;
-      throw new HostLostError({ [options.role]: this.lostReason });
-    }
-    const forget = () => this.#vms.delete(vmId);
-    const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
-    this.#vms.set(vmId, vm);
-    return vm;
+  lease(runtime: string, options: VmOptions, signal?: AbortSignal): Promise<Vm> {
+    const leasing = this.#peer.request("lease", { runtime, options }).then(
+      (result) => {
+        const { vmId } = LeaseResult.parse(result);
+        const forget = () => this.#vms.delete(vmId);
+        const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
+        this.#vms.set(vmId, vm);
+        return vm;
+      },
+      (error: unknown) => {
+        if (!(error instanceof RpcClosedError)) throw error;
+        throw new HostLostError({ [options.role]: this.lostReason });
+      },
+    );
+    return leaseUnlessAborted(leasing, signal);
   }
 
   close(): Promise<void> {
