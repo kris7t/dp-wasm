@@ -114,28 +114,56 @@ interface WorkerHooks {
   stopped: (worker: Worker) => Promise<void>;
 }
 
-/**
- * The messages from a VM's worker that Popcorn may handle (see
- * `readWorkerEvent` in its `index.mjs`). The others serve JS interop, which
- * the sandbox disables (`run_js`, the values it tracks for Elixir, and
- * `await_ready`), and terminal input, which the adapter never sends.
- */
-const VM_EVENTS: ReadonlySet<unknown> = new Set([
-  "popcorn:boot-vm-ready",
-  "popcorn:boot-end",
-  "popcorn:boot-fail",
-  "popcorn:send-end",
-  "otp:stdout",
-  "otp:stderr",
-  "otp:error",
-  "otp:message",
-]);
+/** A `PopcornError` as Popcorn's worker serializes it; Popcorn checks `data` by `t`. */
+const SerializedError = z.object({ t: z.string(), data: z.unknown() });
 
-/** The `type` of a message from a VM's worker, if it is one Popcorn may handle. */
-function vmEventType(data: unknown): string | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const type = (data as { type?: unknown }).type;
-  return typeof type === "string" && VM_EVENTS.has(type) ? type : undefined;
+/**
+ * The messages from a VM's worker that Popcorn may handle, with the payloads
+ * its worker sends (see `readWorkerEvent` in its `index.mjs`, and
+ * `worker.mjs`). The others serve JS interop, which the sandbox disables
+ * (`run_js`, the values it tracks for Elixir, and `await_ready`), and
+ * terminal input, which the adapter never sends. An `otp:message` carries
+ * what the VM sends, which Popcorn checks as it reads it.
+ */
+const VmEvent = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("popcorn:boot-vm-ready"), payload: z.object({}) }),
+  z.object({ type: z.literal("popcorn:boot-end"), payload: z.object({}) }),
+  z.object({ type: z.literal("popcorn:boot-fail"), payload: SerializedError }),
+  z.object({
+    type: z.literal("popcorn:send-end"),
+    payload: z.object({
+      id: z.string(),
+      result: z.union([
+        z.object({ ok: z.literal(true) }),
+        z.object({ ok: z.literal(false), error: SerializedError }),
+      ]),
+    }),
+  }),
+  z.object({ type: z.literal("otp:stdout"), payload: z.instanceof(Uint8Array) }),
+  z.object({ type: z.literal("otp:stderr"), payload: z.instanceof(Uint8Array) }),
+  z.object({
+    type: z.literal("otp:error"),
+    payload: z.object({ kind: z.enum(["abort", "error", "exit"]), data: z.unknown() }),
+  }),
+  z.object({ type: z.literal("otp:message"), payload: z.unknown() }),
+]);
+const VM_EVENT_TYPES: ReadonlySet<unknown> = new Set(
+  VmEvent.options.map((event) => event.shape.type.value),
+);
+
+/** At most this much of anything the VM sends goes into a VM's exit detail. */
+const MAX_DETAIL = 1000;
+
+/** `data` from the VM, as text for a diagnostic, whatever it is. */
+function describe(data: unknown): string {
+  if (typeof data === "string") return data;
+  try {
+    // `undefined` for `undefined` and functions, whatever the types say.
+    const json = JSON.stringify(data) as string | undefined;
+    return json ?? String(data);
+  } catch {
+    return "(unprintable)";
+  }
 }
 
 /** Popcorn's `maxMemory`, for memory {@link POPCORN_RUNTIME} takes. */
@@ -228,13 +256,10 @@ class PopcornVm implements Vm {
         this.#write("stderr", chunk);
       },
       onError: (event) => {
-        const data = typeof event.data === "string" ? event.data : JSON.stringify(event.data);
+        const data = describe(event.data).slice(0, MAX_DETAIL).trim();
         // Popcorn shuts the VM down itself after this callback, and asserts
         // that it is still running, so don't call deinit() here.
-        this.#stop(
-          { reason: "crashed", detail: `${event.kind}: ${data.slice(0, 1000).trim()}` },
-          false,
-        );
+        this.#stop({ reason: "crashed", detail: `${event.kind}: ${data}` }, false);
       },
       beam: { maxMemory: { desktop: memory, mobile: memory }, emulatorArgs: EMULATOR_ARGS },
     });
@@ -438,26 +463,56 @@ class PopcornVm implements Vm {
   }
 
   /**
-   * Lets Popcorn handle only the worker's messages in {@link VM_EVENTS}, and
-   * stops the VM on any other: whatever the VM sends is untrusted, and
-   * Popcorn would act on all of them, e.g. evaluate JS for `run_js`.
+   * Lets Popcorn handle only the worker's messages that are {@link VmEvent}s,
+   * and stops the VM on any other: whatever the VM sends is untrusted, and
+   * Popcorn would act on all of them, e.g. evaluate JS for `run_js`. A
+   * message it refuses, or any after the VM stopped, goes to no other
+   * listener either, such as the one Popcorn adds while booting; nor does a
+   * failed boot, which stops the VM here instead. Should
+   * Popcorn fail on a message all the same (it checks an `otp:message` as it
+   * reads it), the VM stops too.
    */
   #filterVmEvents(worker: Worker): void {
     const handle = this.#popcorn.onWorkerMessage;
     if (typeof handle !== "function") throw new Error("unexpected Popcorn API: no onWorkerMessage");
     worker.removeEventListener("message", handle);
     worker.addEventListener("message", (event: MessageEvent) => {
-      if (this.#exit !== undefined) return;
-      if (vmEventType(event.data) !== undefined) {
-        handle(event);
+      if (this.#exit !== undefined) {
+        event.stopImmediatePropagation();
         return;
       }
-      const type: unknown = (event.data as { type?: unknown } | null)?.type;
-      const refused = typeof type === "string" ? truncate(type, 100) : "a malformed message";
-      this.#stop({
-        reason: "crashed",
-        detail: `the VM sent ${refused}, which the sandbox refuses`,
-      });
+      const data: unknown = event.data;
+      const type: unknown = (data as { type?: unknown } | null)?.type;
+      const name = typeof type === "string" ? truncate(type, 100) : undefined;
+      let refusal: string | undefined;
+      if (name === undefined) refusal = "the VM sent a malformed message";
+      else if (!VM_EVENT_TYPES.has(type))
+        refusal = `the VM sent ${name}, which the sandbox refuses`;
+      else if (!VmEvent.safeParse(data).success) refusal = `the VM sent a malformed ${name}`;
+      if (refusal !== undefined) {
+        event.stopImmediatePropagation();
+        this.#stop({ reason: "crashed", detail: refusal });
+        return;
+      }
+      if (type === "popcorn:boot-fail") {
+        // Popcorn would check the error's data, and might throw in its boot
+        // listener, which this can't contain. Stopping the VM fails the boot
+        // all the same: deinit() settles it.
+        event.stopImmediatePropagation();
+        const { t, data: cause } = (data as { payload: { t: string; data: unknown } }).payload;
+        const detail = describe(cause).slice(0, MAX_DETAIL);
+        this.#stop({ reason: "crashed", detail: `boot failed: ${truncate(t, 100)}: ${detail}` });
+        return;
+      }
+      try {
+        handle(event);
+      } catch (error) {
+        const reason = describe(error instanceof Error ? error.message : error);
+        this.#stop({
+          reason: "crashed",
+          detail: `Popcorn failed on the VM's ${String(name)}: ${reason.slice(0, MAX_DETAIL)}`,
+        });
+      }
     });
   }
 

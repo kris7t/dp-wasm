@@ -146,4 +146,127 @@ void describe("PopcornRuntime", () => {
       assert.match(exit.detail ?? "", /still running/);
     }
   });
+
+  /**
+   * A bundle whose Popcorn records the worker's messages it handles, and
+   * those that reach a listener it adds while booting, as Popcorn does. It
+   * reports an `otp:error` as Popcorn does, and fails on an `otp:message`
+   * of "fail".
+   */
+  const recordingBundle = async (t: TestContext) => {
+    const dir = await mkdtemp(join(tmpdir(), "popcorn-"));
+    t.after(() => rm(dir, { recursive: true }));
+    await writeFile(
+      join(dir, "index.mjs"),
+      `export const instances = [];
+      export class Popcorn {
+        vmWorker = new EventTarget();
+        handled = [];
+        bootListener = [];
+        onWorkerMessage = (event) => {
+          this.handled.push(event.data.type);
+          if (event.data.type === "otp:error") this.opts.onError(event.data.payload);
+          if (event.data.payload === "fail") throw new Error("x".repeat(5000));
+        };
+        constructor(opts) {
+          this.opts = opts;
+          instances.push(this);
+          this.vmWorker.addEventListener("message", this.onWorkerMessage);
+        }
+        boot() {
+          this.vmWorker.addEventListener("message", (event) => this.bootListener.push(event.data?.type));
+          if (!globalThis.pendingBoot) return Promise.resolve(this);
+          // As Popcorn's: pending until it ends, or until the VM stops.
+          return new Promise((_, reject) => (this.failBoot = reject));
+        }
+        deinit() {
+          this.failBoot?.(new Error("VM exited"));
+        }
+      }`,
+    );
+    const bundleUrl = pathToFileURL(`${dir}/`);
+    const { instances } = (await import(new URL("index.mjs", bundleUrl).href)) as {
+      instances: { vmWorker: EventTarget; handled: unknown[]; bootListener: unknown[] }[];
+    };
+    const runtime = new PopcornRuntime({ bundleUrl });
+    /** Boots a VM, and has its worker send `data`. */
+    const send = async (data: unknown) => {
+      const vm = await runtime.boot(options, owner().own);
+      const popcorn = instances.at(-1);
+      assert.ok(popcorn !== undefined);
+      popcorn.vmWorker.dispatchEvent(new MessageEvent("message", { data }));
+      return { vm, popcorn };
+    };
+    return { runtime, instances, send };
+  };
+
+  void it("stops a VM whose worker sends a malformed or refused message, passing it on to no one", async (t) => {
+    const { send } = await recordingBundle(t);
+    for (const [data, detail] of [
+      [{ type: "otp:stdout", payload: "not bytes" }, "the VM sent a malformed otp:stdout"],
+      [
+        { type: "otp:error", payload: { kind: "bogus", data: 1 } },
+        "the VM sent a malformed otp:error",
+      ],
+      [
+        { type: "popcorn:send-end", payload: { id: 1 } },
+        "the VM sent a malformed popcorn:send-end",
+      ],
+      [{ type: "otp:run_js", payload: {} }, "the VM sent otp:run_js, which the sandbox refuses"],
+      [42, "the VM sent a malformed message"],
+    ] as const) {
+      const { vm, popcorn } = await send(data);
+      const exit = await vm.exited;
+      assert.deepEqual([exit.reason, exit.detail], ["crashed", detail]);
+      assert.deepEqual([popcorn.handled, popcorn.bootListener], [[], []]);
+    }
+  });
+
+  void it("passes the messages it accepts on to Popcorn", async (t) => {
+    const { send } = await recordingBundle(t);
+    const { vm, popcorn } = await send({ type: "otp:message", payload: { a: 1 } });
+    assert.deepEqual([popcorn.handled, popcorn.bootListener], [["otp:message"], ["otp:message"]]);
+    vm.dispose();
+    assert.equal((await vm.exited).reason, "disposed");
+  });
+
+  void it("bounds what the VM sends in its exit's detail", async (t) => {
+    const { send } = await recordingBundle(t);
+    const long = "y".repeat(10_000);
+    for (const [data, detail] of [
+      [{ type: long, payload: {} }, /^the VM sent y+\n… \(truncated\), which the sandbox refuses$/],
+      [{ type: "otp:message", payload: "fail" }, /^Popcorn failed on the VM's otp:message: x+$/],
+      [{ type: "otp:error", payload: { kind: "error", data: long } }, /^error: y+$/],
+      [{ type: "otp:error", payload: { kind: "abort", data: 1n } }, /^abort: \(unprintable\)$/],
+    ] as const) {
+      const { vm } = await send(data);
+      const exit = await vm.exited;
+      assert.equal(exit.reason, "crashed");
+      assert.match(exit.detail ?? "", detail);
+      assert.ok((exit.detail ?? "").length <= 1100, `${String(exit.detail?.length)} characters`);
+    }
+  });
+
+  void it("fails a boot that the VM reports failed, passing the report on to no one", async (t) => {
+    const { runtime, instances } = await recordingBundle(t);
+    const global = globalThis as { pendingBoot?: boolean };
+    global.pendingBoot = true;
+    t.after(() => delete global.pendingBoot);
+    const { own, adopted } = owner();
+    const booting = runtime.boot(options, own);
+    void booting.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const popcorn = instances.at(-1);
+    assert.ok(popcorn !== undefined);
+    const payload = { t: "vm:exited", data: { reason: "exit", data: "x".repeat(5000) } };
+    popcorn.vmWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "popcorn:boot-fail", payload } }),
+    );
+    await assert.rejects(booting, { message: "VM exited" });
+    const exit = await adopted[0]?.exited;
+    assert.equal(exit?.reason, "crashed");
+    assert.match(exit.detail ?? "", /^boot failed: vm:exited: \{"reason":"exit","data":"x+$/);
+    assert.ok((exit.detail ?? "").length <= 1100);
+    assert.deepEqual([popcorn.handled, popcorn.bootListener], [[], []]);
+  });
 });
