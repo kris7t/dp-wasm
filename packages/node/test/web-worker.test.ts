@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,29 +86,35 @@ void describe("web worker shim", () => {
 
   void it(
     "reports a terminated worker as stopped once the workers it started have too",
-    { skip: process.platform !== "linux" && "counts threads in /proc" },
+    { skip: process.platform !== "linux" && "finds threads in /proc" },
     async () => {
-      // Read at once, without giving threads time to stop meanwhile.
-      const threads = () => {
-        const status = readFileSync("/proc/self/status", "utf8");
-        return Number(/^Threads:\s+(\d+)$/m.exec(status)?.[1]);
-      };
-      const start = async () => {
-        const worker = new ShimWorker(pathToFileURL(join(dir, "nested.mjs")));
-        assert.equal(await firstMessage(worker), 42);
-        return worker;
-      };
-      // Node starts some threads of its own on first use, and keeps them.
-      const first = await start();
-      first.terminate();
-      await first.stopped;
+      // Node's worker threads that still run, by id: named so, and still
+      // with the process's memory (a thread that gave it up is exiting, and
+      // runs no more code; the kernel lists it for a moment longer). Not the
+      // pools of threads Node and V8 start as they need them. Read at once,
+      // without giving threads time to stop meanwhile.
+      const workerThreads = () =>
+        readdirSync("/proc/self/task").filter((task) => {
+          try {
+            const status = readFileSync(`/proc/self/task/${task}/status`, "utf8");
+            return /^Name:\tWorkerThread$/m.test(status) && /^VmRSS:/m.test(status);
+          } catch {
+            return false; // Gone meanwhile.
+          }
+        });
 
-      const before = threads();
-      const worker = await start();
-      assert.equal(threads(), before + 2, "the worker and the one it started");
+      const before = new Set(workerThreads());
+      const worker = new ShimWorker(pathToFileURL(join(dir, "nested.mjs")));
+      assert.equal(await firstMessage(worker), 42);
+      const started = workerThreads().filter((task) => !before.has(task));
+      assert.equal(started.length, 2, "the worker and the one it started");
       worker.terminate();
       await worker.stopped;
-      assert.equal(threads(), before);
+      const running = new Set(workerThreads());
+      assert.deepEqual(
+        started.filter((task) => running.has(task)),
+        [],
+      );
     },
   );
 
