@@ -182,10 +182,15 @@ async function gradeTest(
 
       const keep = session.keepsGraderVm(end);
       // Stopped before the test is closed, so that a grader that timed out
-      // can't send more requests.
-      const stopped = keep ? undefined : vms.release(vm, false);
-      const conclusion = await session.conclude(end);
-      await stopped;
+      // can't send more requests. Both settle before either's failure is
+      // thrown: the test is recorded, and the VM stopped, whatever happens.
+      const [concluded, stopped] = await Promise.allSettled([
+        session.conclude(end),
+        keep ? undefined : vms.release(vm, false),
+      ]);
+      if (stopped.status === "rejected") throw stopped.reason;
+      if (concluded.status === "rejected") throw concluded.reason;
+      const conclusion = concluded.value;
 
       switch (conclusion.kind) {
         case "host_lost":

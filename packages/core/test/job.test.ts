@@ -609,13 +609,65 @@ void describe("runJob", () => {
         }),
       ],
     });
-    runtime.teardownMs = 20;
+    runtime.teardownMs.student = 20;
     const result = await runJob(provider, spec("S", ["g"], {}, { student: "none" }));
     assert.deepEqual(
       result.tests.map((t) => t.status),
       ["passed", "passed", "crashed", "passed"],
     );
     assert.equal(runtime.overlapping, 0);
+  });
+
+  void it("leases a VM only once the last one, still booting, is torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        {
+          ...test("times out while booting", 1, async (host) => {
+            await host.beginTest({
+              type: "beginTest",
+              name: "times out while booting",
+              maxScore: 1,
+              graderTimeoutMs: 10,
+            });
+          }),
+          graderTimeoutMs: 10,
+        },
+        test("after", 1, async (host) => {
+          await end(host, await begin(host, "after"), 1);
+        }),
+      ],
+    });
+    runtime.bootMs.student = 100;
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "none" }));
+    assert.deepEqual(
+      result.tests.map((t) => t.status),
+      ["grader_timeout", "passed"],
+    );
+    assert.equal(runtime.overlapping, 0);
+  });
+
+  void it("records a grader VM's failed teardown as an infrastructure error", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("times out", 1, async (host) => {
+          const reply = await host.beginTest({
+            type: "beginTest",
+            name: "times out",
+            maxScore: 1,
+            graderTimeoutMs: 20,
+          });
+          assert.ok(reply.ok);
+          await call(host, reply.testId, "hang");
+        }),
+      ],
+    });
+    // The student VM is still being torn down when the grader VM's teardown fails.
+    runtime.teardownMs.student = 50;
+    // Not the VM that compiles the grader, but that of its test.
+    runtime.failTeardown = (role, index) => role === "grader" && index === 1;
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.match(result.error ?? "", /what the VM ran may remain/);
   });
 
   void it("runs a grader's tests as its isolation allows", async () => {

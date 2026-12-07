@@ -27,6 +27,7 @@ import {
   type Outcome,
   type Recycled,
   type RuntimeAdapter,
+  TeardownError,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -63,19 +64,31 @@ export class FakeRuntime implements RuntimeAdapter {
   graderBuilds = 0;
   /** Whether VMs can reset (see `recycle`). */
   canReset = true;
-  /** How long a stopped VM takes to be torn down, i.e. to report its exit. */
-  teardownMs = 0;
-  /** VMs booted while another of their role wasn't torn down yet. */
+  /** How long a stopped VM of each role takes to be torn down, i.e. to report its exit. */
+  readonly teardownMs = { student: 0, grader: 0 };
+  /** How long a VM of each role takes to boot. */
+  readonly bootMs = { student: 0, grader: 0 };
+  /** Which VMs' teardowns fail (see `TeardownError`), by role and boot order within it. */
+  failTeardown: ((role: VmOptions["role"], index: number) => boolean) | undefined;
+  /** VMs started booting while another of their role was booting or not torn down yet. */
   overlapping = 0;
+  readonly #booting = { student: 0, grader: 0 };
 
-  boot(options: VmOptions): Promise<Vm> {
+  async boot(options: VmOptions): Promise<Vm> {
     this.boots++;
-    if (this.vms.some((vm) => vm.options.role === options.role && !vm.torndown)) {
+    const { role } = options;
+    if (
+      this.#booting[role] > 0 ||
+      this.vms.some((vm) => vm.options.role === role && !vm.torndown)
+    ) {
       this.overlapping++;
     }
+    this.#booting[role]++;
+    if (this.bootMs[role] > 0) await delay(this.bootMs[role]);
+    this.#booting[role]--;
     const vm = new FakeVm(this, options);
     this.vms.push(vm);
-    return Promise.resolve(vm);
+    return vm;
   }
 }
 
@@ -101,8 +114,14 @@ export class FakeVm implements Vm {
   constructor(runtime: FakeRuntime, options: VmOptions) {
     this.#runtime = runtime;
     this.options = options;
-    this.exited = new Promise((resolve) => {
-      this.#exit = resolve;
+    const index = runtime.vms.filter((vm) => vm.options.role === options.role).length;
+    const fails = runtime.failTeardown?.(options.role, index) ?? false;
+    this.exited = new Promise((resolve, reject) => {
+      this.#exit = fails
+        ? () => {
+            reject(new TeardownError("what the VM ran may remain"));
+          }
+        : resolve;
     });
   }
 
@@ -118,8 +137,9 @@ export class FakeVm implements Vm {
       this.torndown = true;
       this.#exit?.(report);
     };
-    if (this.#runtime.teardownMs === 0) tornDown();
-    else setTimeout(tornDown, this.#runtime.teardownMs);
+    const teardownMs = this.#runtime.teardownMs[this.options.role];
+    if (teardownMs === 0) tornDown();
+    else setTimeout(tornDown, teardownMs);
   }
 
   #dead<T>(): Outcome<T> | undefined {

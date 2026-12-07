@@ -45,11 +45,11 @@ export class VmPool {
   readonly #options: VmPoolOptions;
   #idle: Vm | undefined;
   /**
-   * Settles once the last VM handed out is torn down. A host process has
-   * room for one VM (see `Vm.exited`), and a stopped VM holds its memory
-   * until then.
+   * The pool's one VM slot: settles once the last VM taken is torn down, or
+   * its lease failed. A host process has room for one VM (see `Vm.exited`),
+   * and a VM holds its memory from its boot until then.
    */
-  #last: Promise<unknown> = Promise.resolve();
+  #slot: Promise<undefined> = Promise.resolve(undefined);
 
   constructor(options: VmPoolOptions) {
     this.#options = options;
@@ -57,19 +57,32 @@ export class VmPool {
 
   /**
    * The VM of the previous test, if it was kept (`reused`), or a fresh one,
-   * leased once the last VM is torn down. A kept VM may have stopped since:
-   * a test that can't use it should {@link release} it (or dispose of it)
-   * and take another. Rejects as `Leases.lease` does.
+   * leased once the last VM, booting or not, is torn down: the slot is taken
+   * before waiting, so takes that overlap lease one after another. A kept VM
+   * may have stopped since: a test that can't use it should {@link release}
+   * it (or dispose of it) and take another. Rejects as `Leases.lease` does.
+   * (A lease abandoned at the job deadline, which ends the job, may still
+   * boot a VM, which the provider disposes of.)
    */
   async take(): Promise<{ vm: Vm; reused: boolean }> {
     const vm = this.#idle;
     this.#idle = undefined;
     if (vm !== undefined) return { vm, reused: true };
-    // A failed teardown is reported where the VM was stopped, or by the provider.
-    await this.#last;
-    const fresh = await this.#options.leases.lease(this.#options.vmOptions);
-    this.#last = fresh.exited.catch(() => undefined);
-    return { vm: fresh, reused: false };
+    const last = this.#slot;
+    const { promise: free, resolve: freed } = Promise.withResolvers<undefined>();
+    this.#slot = free;
+    let fresh: Vm | undefined;
+    try {
+      // A failed teardown is reported where the VM was stopped, or by the provider.
+      await last;
+      fresh = await this.#options.leases.lease(this.#options.vmOptions);
+      return { vm: fresh, reused: false };
+    } finally {
+      const gone = () => {
+        freed(undefined);
+      };
+      void (fresh?.exited ?? Promise.resolve()).then(gone, gone);
+    }
   }
 
   /**
