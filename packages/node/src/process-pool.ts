@@ -6,25 +6,17 @@ import { resolve } from "node:path";
 
 import {
   abortable,
-  type Artifact,
-  type CompileOutcome,
-  type GraderBuild,
-  type GraderCode,
   HostLostError,
   hostName,
   maxMessageBytes,
-  type Outcome,
   type ProcessScope,
-  type Recycled,
   TeardownError,
   type Vm,
-  type VmCallOutcome,
-  type VmExit,
   type VmOptions,
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
-import { DEFAULT_LIMITS, type GraderHost } from "@dp-wasm/protocol";
+import { DEFAULT_LIMITS } from "@dp-wasm/protocol";
 
 import {
   type ConfineMode,
@@ -37,6 +29,7 @@ import {
 import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
 import { checkHostLandlock, defaultHostReadPaths, HostProcess } from "./host.ts";
 import type { Landlock } from "./landlock.ts";
+import { PoolJob } from "./pool-job.ts";
 
 export interface ProcessPoolOptions {
   /**
@@ -196,116 +189,23 @@ export class ProcessPool implements VmProvider {
    * when the VM exits, which the VM reports once the process is gone. The
    * job takes its turn with its first lease; closing it kills its processes,
    * and the next job's turn comes once all they held is released, which
-   * closing resolves once it is. A teardown that can't be confirmed fails
+   * closing resolves once it is; closing a job still waiting for its turn
+   * cancels that. A teardown that can't be confirmed fails
    * the pool (see {@link failed}), and the close of every job not closed by
    * then rejects: what it ran may have run next to what remains.
    */
   forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
-    /** The job's host processes not torn down yet. */
-    const hosts = new Set<HostProcess>();
-    /** The process the job's VMs of a role share, if they do. */
-    const shared = new Map<VmRole, HostProcess>();
-    /**
-     * For a role whose VMs have processes of their own: settles once the
-     * process of its last VM, if it got one, is torn down, and the pool has
-     * failed if that can't be confirmed (see `#spawn`).
-     */
-    const previous = new Map<VmRole, Promise<unknown>>();
-    let sandbox: Promise<JobSandbox> | undefined;
-    let closed = false;
-    let closing: Promise<void> | undefined;
-    // Not narrowed by TypeScript across awaits, unlike reading `closed` directly.
-    const isClosed = () => closed;
-    const turn = async (signal: AbortSignal | undefined): Promise<JobSandbox> => {
-      sandbox ??= this.#turn(signal).then(
-        () => this.#confiner.forJob(),
-        (error: unknown) => {
-          sandbox = undefined;
-          throw error;
-        },
-      );
-      const jobSandbox = await sandbox;
-      if (isClosed()) throw new Error("the job's VMs are closed");
-      return jobSandbox;
-    };
-    /**
-     * Starts a host process, if the job still may: checked right before (as
-     * the pool is in `#spawn`), since the job may have closed while it waited
-     * for its turn or its role's last process.
-     */
-    const spawn = (role: VmRole, scope: ProcessScope, jobSandbox: JobSandbox): HostProcess => {
-      if (isClosed()) throw new Error("the job's VMs are closed");
-      const host = this.#spawn(role, scope, jobSandbox);
-      hosts.add(host);
-      void host.torndown.then(() => hosts.delete(host));
-      return host;
-    };
-    const sharedHost = async (role: VmRole, signal: AbortSignal | undefined) => {
-      const host = shared.get(role);
-      if (host !== undefined) return host;
-      const jobSandbox = await turn(signal);
-      // Another lease may have started it meanwhile.
-      const started = shared.get(role) ?? spawn(role, "job", jobSandbox);
-      shared.set(role, started);
-      return started;
-    };
-    const ownHost = async (role: VmRole, signal: AbortSignal | undefined) => {
-      const last = previous.get(role) ?? Promise.resolve();
-      const { promise: gone, resolve: isGone } = Promise.withResolvers<unknown>();
-      previous.set(role, gone);
-      let host: HostProcess | undefined;
-      try {
-        const jobSandbox = await turn(signal);
-        // Nothing that ran in the role's last VM may run alongside the next.
-        await abortable(last, signal);
-        host = spawn(role, "vm", jobSandbox);
-        return host;
-      } finally {
-        void (host?.torndown ?? last).then(isGone);
-      }
-    };
-    const { log } = this.#options;
-    return {
-      lease: async (runtime, options, signal) => {
-        if (closed) throw new Error("the job's VMs are closed");
-        if ((scopes[options.role] ?? "job") === "job") {
-          const host = await sharedHost(options.role, signal);
-          const vm = await this.#leaseFrom(host, runtime, options, signal);
-          return new HostedVm(vm, host, { ownsHost: false, log });
-        }
-        const host = await ownHost(options.role, signal);
-        try {
-          const vm = await this.#leaseFrom(host, runtime, options, signal);
-          return new HostedVm(vm, host, { ownsHost: true, log });
-        } catch (error) {
-          host.kill();
-          throw error;
-        }
+    return new PoolJob(scopes, {
+      turn: async (signal) => {
+        await this.#turn(signal);
+        return this.#confiner.forJob();
       },
-      close: () => {
-        closing ??= (async () => {
-          closed = true;
-          for (const host of hosts) host.kill();
-          // Without a turn, the job started nothing.
-          const jobSandbox = await sandbox?.catch(() => undefined);
-          if (jobSandbox === undefined) return;
-          // No host process starts once the job is closed.
-          const released = (async () => {
-            await Promise.all([...hosts].map((host) => host.torndown));
-            const removed = await jobSandbox.close().catch(() => false);
-            if (!removed) this.#fail("a job's cgroup couldn't be removed");
-            this.#endTurn();
-          })();
-          this.#releasing.add(released);
-          await released;
-          this.#releasing.delete(released);
-          // Whether something the job ran may still run is known as far as
-          // the pool knows it, which then fails as a whole.
-          this.#failure.signal.throwIfAborted();
-        })();
-        return closing;
-      },
-    };
+      release: (sandbox, hosts) => this.#releaseJob(sandbox, hosts),
+      spawn: (role, scope, sandbox) => this.#spawn(role, scope, sandbox),
+      leaseFrom: (host, runtime, options, signal) =>
+        this.#leaseFrom(host, runtime, options, signal),
+      log: this.#options.log,
+    });
   }
 
   /**
@@ -371,6 +271,25 @@ export class ProcessPool implements VmProvider {
       }
       await this.#wait(signal);
     }
+  }
+
+  /**
+   * Ends a job's turn once its host processes are torn down and its cgroup
+   * removed; rejects if the pool has failed by then.
+   */
+  async #releaseJob(sandbox: JobSandbox, hosts: readonly HostProcess[]): Promise<void> {
+    const released = (async () => {
+      await Promise.all(hosts.map((host) => host.torndown));
+      const removed = await sandbox.close().catch(() => false);
+      if (!removed) this.#fail("a job's cgroup couldn't be removed");
+      this.#endTurn();
+    })();
+    this.#releasing.add(released);
+    await released;
+    this.#releasing.delete(released);
+    // Whether something the job ran may still run is known as far as the
+    // pool knows it, which then fails as a whole.
+    this.#failure.signal.throwIfAborted();
   }
 
   #endTurn(): void {
@@ -462,95 +381,5 @@ export class ProcessPool implements VmProvider {
     } finally {
       clearTimeout(timer);
     }
-  }
-}
-
-/**
- * How long a disposed VM may take to stop before its host process is killed:
- * longer than a host process gives a VM's threads before it exits by itself
- * (see `host-process.ts`).
- */
-export const VM_STOP_MS = 10_000;
-
-/** What a {@link HostedVm} needs of its host process. */
-export type VmHost = Pick<HostProcess, "role" | "kill" | "torndown">;
-
-/**
- * A VM from a host process. Its exit after {@link dispose} is bounded here,
- * where it is trusted, not by the host: a host that hasn't stopped the VM
- * within `VM_STOP_MS` is killed, even if it still answers heartbeats.
- *
- * A VM with a host process of its own (`ownsHost`) has the process killed
- * when it exits, and reports its exit once the process is torn down, so that
- * nothing that ran in it remains; if that can't be confirmed, its exit is a
- * `TeardownError` (see `Vm.exited`).
- */
-export class HostedVm implements Vm {
-  readonly runtime: string;
-  readonly exited: Promise<VmExit>;
-  readonly #vm: Vm;
-  readonly #host: VmHost;
-  readonly #log: (message: string) => void;
-  #disposed = false;
-
-  constructor(
-    vm: Vm,
-    host: VmHost,
-    { ownsHost, log }: { ownsHost: boolean; log: (message: string) => void },
-  ) {
-    this.#vm = vm;
-    this.#host = host;
-    this.#log = log;
-    this.runtime = vm.runtime;
-    this.exited = !ownsHost
-      ? vm.exited
-      : vm.exited.then(async (exit) => {
-          host.kill();
-          const teardown = await host.torndown;
-          if (!teardown.complete) {
-            const name = hostName(host.role);
-            throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`);
-          }
-          return exit;
-        });
-  }
-
-  compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
-    return this.#vm.compile(source, fileName, timeoutMs);
-  }
-
-  load(artifact: Artifact, timeoutMs: number, executionBudgetMs: number) {
-    return this.#vm.load(artifact, timeoutMs, executionBudgetMs);
-  }
-
-  call(payload: Uint8Array): Promise<VmCallOutcome> {
-    return this.#vm.call(payload);
-  }
-
-  compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
-    return this.#vm.compileGrader(code, timeoutMs);
-  }
-
-  runGrader(artifact: Uint8Array, test: number, host: GraderHost, timeoutMs: number) {
-    return this.#vm.runGrader(artifact, test, host, timeoutMs);
-  }
-
-  recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {
-    return this.#vm.recycle(reset, timeoutMs);
-  }
-
-  dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#vm.dispose();
-    const timer = setTimeout(() => {
-      const reason = `a VM didn't stop within ${String(VM_STOP_MS)} ms`;
-      this.#log(`killed a ${this.#host.role} host process: ${reason}`);
-      this.#host.kill(`killed: ${reason}`);
-    }, VM_STOP_MS);
-    const stopped = () => {
-      clearTimeout(timer);
-    };
-    void this.#vm.exited.then(stopped, stopped);
   }
 }

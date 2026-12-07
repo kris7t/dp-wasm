@@ -4,7 +4,8 @@
  */
 import type { IsolationMode } from "@dp-wasm/protocol";
 
-import { Deadline, EXPIRED, within } from "../deadline.ts";
+import { abortable, Deadline, EXPIRED, within } from "../deadline.ts";
+import { Slot } from "../slot.ts";
 import {
   HOST_EXITED,
   TeardownError,
@@ -38,18 +39,21 @@ export interface VmPoolOptions {
 }
 
 /**
- * Holds at most one idle VM: tests of one pool run one after another, each
- * giving its VM back (or disposing of it) before the next takes one.
+ * The VMs of one role for a job's tests, one at a time: a host process has
+ * room for one (see `Vm.exited`), and a VM holds its memory from its boot
+ * until it is torn down. Tests run one after another, each giving its VM
+ * back ({@link release}) or disposing of it before the next takes one; the
+ * VM is kept for the next test as the isolation mode allows.
  */
 export class VmPool {
   readonly #options: VmPoolOptions;
+  /** Held from a lease until the VM leased, if any, is torn down. */
+  readonly #slot = new Slot();
+  /** The VM kept for the next test, if any. */
   #idle: Vm | undefined;
-  /**
-   * The pool's one VM slot: settles once the last VM taken is torn down, or
-   * its lease failed. A host process has room for one VM (see `Vm.exited`),
-   * and a VM holds its memory from its boot until then.
-   */
-  #slot: Promise<undefined> = Promise.resolve(undefined);
+  /** VMs leased and not torn down yet. */
+  readonly #vms = new Set<Vm>();
+  #closed = false;
 
   constructor(options: VmPoolOptions) {
     this.#options = options;
@@ -57,32 +61,35 @@ export class VmPool {
 
   /**
    * The VM of the previous test, if it was kept (`reused`), or a fresh one,
-   * leased once the last VM, booting or not, is torn down: the slot is taken
-   * before waiting, so takes that overlap lease one after another. A kept VM
-   * may have stopped since: a test that can't use it should {@link release}
-   * it (or dispose of it) and take another. Rejects as `Leases.lease` does.
-   * (A lease abandoned at the job deadline, which ends the job, may still
-   * boot a VM, which the provider disposes of.)
+   * leased once the last VM is torn down. A kept VM may have stopped since:
+   * a test that can't use it should {@link release} it (or dispose of it)
+   * and take another. Rejects as `Leases.lease` does, and with `signal`'s
+   * reason once it aborts: a take abandoned before its lease starts leases
+   * nothing, and a VM that arrives after is disposed of, holding the slot
+   * until it is torn down. (A lease abandoned at the job deadline, which
+   * ends the job, may still boot a VM, which the provider disposes of.)
    */
-  async take(): Promise<{ vm: Vm; reused: boolean }> {
-    const vm = this.#idle;
+  async take(signal?: AbortSignal): Promise<{ vm: Vm; reused: boolean }> {
+    if (this.#closed) throw new Error("the job's VMs are closed");
+    const kept = this.#idle;
     this.#idle = undefined;
-    if (vm !== undefined) return { vm, reused: true };
-    const last = this.#slot;
-    const { promise: free, resolve: freed } = Promise.withResolvers<undefined>();
-    this.#slot = free;
-    let fresh: Vm | undefined;
-    try {
-      // A failed teardown is reported where the VM was stopped, or by the provider.
-      await last;
-      fresh = await this.#options.leases.lease(this.#options.vmOptions);
-      return { vm: fresh, reused: false };
-    } finally {
-      const gone = () => {
-        freed(undefined);
-      };
-      void (fresh?.exited ?? Promise.resolve()).then(gone, gone);
-    }
+    if (kept !== undefined) return { vm: kept, reused: true };
+    const free = await this.#slot.take(signal);
+    const leased = this.#options.leases.lease(this.#options.vmOptions).then((vm) => {
+      this.#vms.add(vm);
+      const gone = () => this.#vms.delete(vm);
+      void vm.exited.then(gone, gone);
+      if (this.#closed) vm.dispose();
+      return vm;
+    });
+    // A failed teardown is reported where the VM was stopped, or by the provider.
+    free(leased.then((vm) => vm.exited));
+    const vm = await abortable(leased, signal, (late) => {
+      late.dispose();
+    });
+    // Closed while it booted: the VM is disposed of (above).
+    if (this.#isClosed()) throw new Error("the job's VMs are closed");
+    return { vm, reused: false };
   }
 
   /**
@@ -118,11 +125,24 @@ export class VmPool {
     return { ...rest, output: [...output, ...rest.output], studentVmMs };
   }
 
-  /** Stops the VM kept for a next test, if there is one. */
+  /** Not narrowed by TypeScript across awaits, unlike reading `#closed` directly. */
+  #isClosed(): boolean {
+    return this.#closed;
+  }
+
+  /**
+   * Stops the VM kept for a next test, if there is one, and any other VM
+   * still booting or handed out, e.g. one leased for a test that closed
+   * meanwhile; resolves once all are torn down, with what the kept one left.
+   */
   async close(): Promise<Released | undefined> {
-    const vm = this.#idle;
+    this.#closed = true;
+    const kept = this.#idle;
     this.#idle = undefined;
-    return vm === undefined ? undefined : stop(vm);
+    const released = kept === undefined ? undefined : await stop(kept);
+    for (const vm of this.#vms) vm.dispose();
+    await this.#slot.drained();
+    return released;
   }
 }
 

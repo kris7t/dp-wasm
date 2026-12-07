@@ -1,0 +1,109 @@
+/**
+ * VMs leased from sandbox host processes, as a process pool hands them out.
+ */
+import {
+  type Artifact,
+  type CompileOutcome,
+  type GraderBuild,
+  type GraderCode,
+  hostName,
+  type Outcome,
+  type Recycled,
+  TeardownError,
+  type Vm,
+  type VmCallOutcome,
+  type VmExit,
+} from "@dp-wasm/core";
+import type { GraderHost } from "@dp-wasm/protocol";
+
+import type { HostProcess } from "./host.ts";
+
+/**
+ * How long a disposed VM may take to stop before its host process is killed:
+ * longer than a host process gives a VM's threads before it exits by itself
+ * (see `host-process.ts`).
+ */
+export const VM_STOP_MS = 10_000;
+
+/** What a {@link HostedVm} needs of its host process. */
+export type VmHost = Pick<HostProcess, "role" | "kill" | "torndown">;
+
+/**
+ * A VM from a host process. Its exit after {@link dispose} is bounded here,
+ * where it is trusted, not by the host: a host that hasn't stopped the VM
+ * within `VM_STOP_MS` is killed, even if it still answers heartbeats.
+ *
+ * A VM with a host process of its own (`ownsHost`) has the process killed
+ * when it exits, and reports its exit once the process is torn down, so that
+ * nothing that ran in it remains; if that can't be confirmed, its exit is a
+ * `TeardownError` (see `Vm.exited`).
+ */
+export class HostedVm implements Vm {
+  readonly runtime: string;
+  readonly exited: Promise<VmExit>;
+  readonly #vm: Vm;
+  readonly #host: VmHost;
+  readonly #log: (message: string) => void;
+  #disposed = false;
+
+  constructor(
+    vm: Vm,
+    host: VmHost,
+    { ownsHost, log }: { ownsHost: boolean; log: (message: string) => void },
+  ) {
+    this.#vm = vm;
+    this.#host = host;
+    this.#log = log;
+    this.runtime = vm.runtime;
+    this.exited = !ownsHost
+      ? vm.exited
+      : vm.exited.then(async (exit) => {
+          host.kill();
+          const teardown = await host.torndown;
+          if (!teardown.complete) {
+            const name = hostName(host.role);
+            throw new TeardownError(`the ${name} host process may still run: ${teardown.reason}`);
+          }
+          return exit;
+        });
+  }
+
+  compile(source: string, fileName: string, timeoutMs: number): Promise<Outcome<CompileOutcome>> {
+    return this.#vm.compile(source, fileName, timeoutMs);
+  }
+
+  load(artifact: Artifact, timeoutMs: number, executionBudgetMs: number) {
+    return this.#vm.load(artifact, timeoutMs, executionBudgetMs);
+  }
+
+  call(payload: Uint8Array): Promise<VmCallOutcome> {
+    return this.#vm.call(payload);
+  }
+
+  compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
+    return this.#vm.compileGrader(code, timeoutMs);
+  }
+
+  runGrader(artifact: Uint8Array, test: number, host: GraderHost, timeoutMs: number) {
+    return this.#vm.runGrader(artifact, test, host, timeoutMs);
+  }
+
+  recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {
+    return this.#vm.recycle(reset, timeoutMs);
+  }
+
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#vm.dispose();
+    const timer = setTimeout(() => {
+      const reason = `a VM didn't stop within ${String(VM_STOP_MS)} ms`;
+      this.#log(`killed a ${this.#host.role} host process: ${reason}`);
+      this.#host.kill(`killed: ${reason}`);
+    }, VM_STOP_MS);
+    const stopped = () => {
+      clearTimeout(timer);
+    };
+    void this.#vm.exited.then(stopped, stopped);
+  }
+}

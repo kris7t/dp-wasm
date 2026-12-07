@@ -74,6 +74,11 @@ export class FakeRuntime implements RuntimeAdapter {
   overlapping = 0;
   readonly #booting = { student: 0, grader: 0 };
 
+  /** VMs still booting. */
+  get booting(): number {
+    return this.#booting.student + this.#booting.grader;
+  }
+
   async boot(options: VmOptions): Promise<Vm> {
     this.boots++;
     const { role } = options;

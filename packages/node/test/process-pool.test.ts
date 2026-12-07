@@ -6,7 +6,7 @@ import { TeardownError, type Vm, type VmExit } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { Teardown } from "../src/host.ts";
-import { HostedVm, VM_STOP_MS, type VmHost } from "../src/process-pool.ts";
+import { HostedVm, VM_STOP_MS, type VmHost } from "../src/hosted-vm.ts";
 
 const options = {
   role: "student",
@@ -76,6 +76,23 @@ void describe("ProcessPool", () => {
     await pool.close();
     await assert.rejects(job.lease("popcorn", options), { message: "process pool is closed" });
     await job.close();
+  });
+
+  void it("closes a job waiting for its turn without waiting for it", async () => {
+    const pool = new ProcessPool({ jobs: 1, user: "none", confine: "none" });
+    // Gets the pool's one turn, then gives up waiting for a process.
+    const first = pool.forJob({ student: "vm" });
+    const aborted = AbortSignal.abort(new Error("aborted"));
+    await assert.rejects(first.lease("popcorn", options, aborted), { message: "aborted" });
+    await new Promise((resolve) => setImmediate(resolve));
+    // Waits for that turn, until it is closed.
+    const second = pool.forJob({ student: "vm" });
+    const waiting = second.lease("popcorn", options);
+    const timeout = new Promise((resolve) => setTimeout(resolve, 1_000, "pending"));
+    assert.equal(await Promise.race([second.close().then(() => "closed"), timeout]), "closed");
+    await assert.rejects(waiting, { message: "the job's VMs are closed" });
+    await first.close();
+    await pool.close();
   });
 
   void it("checks its confinement settings, wherever they come from", () => {

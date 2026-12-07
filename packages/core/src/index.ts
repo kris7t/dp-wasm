@@ -15,6 +15,7 @@ export { RemoteVmProvider } from "./remote/client.ts";
 export type { RemoteVmProviderOptions } from "./remote/client.ts";
 export { serveVmProvider } from "./remote/serve.ts";
 export { messagePortChannel, RpcClosedError, RpcPeer } from "./rpc.ts";
+export { type FreeSlot, Slot } from "./slot.ts";
 export type { Channel, RpcPeerOptions } from "./rpc.ts";
 export { memoryProblem } from "./runtime-info.ts";
 export type { RuntimeInfo } from "./runtime-info.ts";

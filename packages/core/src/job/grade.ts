@@ -85,6 +85,7 @@ export async function grade(
   } finally {
     // The run may stop early, e.g. when a host process is lost.
     recordUnrunTests(tests, grader.name, build.plan.tests, GRADING_STOPPED);
+    // A teardown that failed fails the job, however it went.
     await vms.close();
   }
 }
@@ -119,8 +120,14 @@ class GraderVms {
     if (released.remains !== undefined) throw new TeardownError(released.remains);
   }
 
+  /**
+   * Stops the VMs (see {@link VmPool.close}), and logs what the kept one
+   * wrote. Throws {@link TeardownError} if it couldn't be torn down.
+   */
   async close(): Promise<void> {
-    this.#write((await this.#pool.close())?.output ?? []);
+    const released = await this.#pool.close();
+    this.#write(released?.output ?? []);
+    if (released?.remains !== undefined) throw new TeardownError(released.remains);
   }
 
   #write(output: VmOutputChunk[]): void {

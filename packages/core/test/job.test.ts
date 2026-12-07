@@ -647,6 +647,75 @@ void describe("runJob", () => {
     assert.equal(runtime.overlapping, 0);
   });
 
+  void it("leases no VM for a test that closed while it waited for one", async () => {
+    const timesOut = (name: string) =>
+      test(name, 1, async (host) => {
+        await host.beginTest({ type: "beginTest", name, maxScore: 1, graderTimeoutMs: 15 });
+      });
+    const { provider, runtime } = setup({
+      g: [
+        timesOut("a"),
+        timesOut("b"),
+        test("c", 1, async (host) => {
+          const reply = await host.beginTest({
+            type: "beginTest",
+            name: "c",
+            maxScore: 1,
+            graderTimeoutMs: 250,
+          });
+          assert.ok(reply.ok);
+          await end(host, reply.testId, 1);
+        }),
+      ],
+    });
+    runtime.bootMs.student = 100;
+    const result = await runJob(provider, spec("S", ["g"], {}, { student: "none" }));
+    assert.deepEqual(
+      result.tests.map((t) => t.status),
+      ["grader_timeout", "grader_timeout", "passed"],
+    );
+    // Compiling, "a" (which "b" waited for, and gave up on), then "c".
+    assert.equal(runtime.vms.filter((vm) => vm.options.role === "student").length, 3);
+  });
+
+  void it("finishes a job once a VM still booting for it is torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("times out", 1, async (host) => {
+          await host.beginTest({
+            type: "beginTest",
+            name: "times out",
+            maxScore: 1,
+            graderTimeoutMs: 15,
+          });
+        }),
+      ],
+    });
+    runtime.bootMs.student = 100;
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.deepEqual(
+      result.tests.map((t) => t.status),
+      ["grader_timeout"],
+    );
+    assert.equal(runtime.booting, 0);
+    assert.ok(runtime.vms.every((vm) => vm.torndown));
+  });
+
+  void it("fails a job whose last kept grader VM can't be torn down", async () => {
+    const { provider, runtime } = setup({
+      g: [
+        test("a", 1, async (host) => {
+          await end(host, await begin(host, "a"), 1);
+        }),
+      ],
+    });
+    // Not the VM that compiles the grader, but the one kept after its test.
+    runtime.failTeardown = (role, index) => role === "grader" && index === 1;
+    const result = await runJob(provider, spec("S", ["g"]));
+    assert.equal(result.status, "infrastructure_error");
+    assert.match(result.error ?? "", /what the VM ran may remain/);
+  });
+
   void it("records a grader VM's failed teardown as an infrastructure error", async () => {
     const { provider, runtime } = setup({
       g: [

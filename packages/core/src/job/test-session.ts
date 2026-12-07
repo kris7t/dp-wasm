@@ -99,6 +99,11 @@ interface OpenTest {
   graderDeadline: Deadline;
   graderTimeoutMs: number;
   pendingCalls: Promise<void>;
+  /**
+   * Aborted once the test needs no student VM: the host decided its
+   * outcome, or it ended. Getting one is then abandoned.
+   */
+  vmUnneeded: AbortController;
 }
 
 /** How a test ended. */
@@ -307,6 +312,7 @@ export class TestSession implements GraderHost {
       }),
       graderTimeoutMs,
       pendingCalls: Promise.resolve(),
+      vmUnneeded: new AbortController(),
     };
     this.#phase = { kind: "open", test };
 
@@ -315,8 +321,10 @@ export class TestSession implements GraderHost {
       let vm: Vm;
       let reused: boolean;
       try {
-        ({ vm, reused } = await this.#students.take());
+        ({ vm, reused } = await this.#students.take(test.vmUnneeded.signal));
       } catch (error) {
+        if (test.vmUnneeded.signal.aborted)
+          return { ok: false, error: "test closed while leasing a VM" };
         if (error instanceof JobExpiredError || this.#jobDeadline.remaining() === 0) {
           return { ok: false, error: "grading timed out" };
         }
@@ -530,6 +538,7 @@ export class TestSession implements GraderHost {
 
   #record(test: OpenTest, ending: Ending): Promise<void> {
     test.graderDeadline.cancel();
+    test.vmUnneeded.abort(new Error("the test ended"));
     const gradingWallMs = Math.round(performance.now() - test.started);
     // Ended before the result is recorded, so that nothing changes the test's outcome meanwhile.
     const ended = { kind: "ended" as const, ending: ending.kind, recorded: Promise.resolve() };
@@ -585,6 +594,7 @@ export class TestSession implements GraderHost {
     const { student } = test;
     if (student.state === "failed") return student.failure.reply;
     test.student = { state: "failed", vm: student.vm, failure: { status, reply, detail } };
+    test.vmUnneeded.abort(new Error(detail));
     student.vm?.dispose();
     return reply;
   }
