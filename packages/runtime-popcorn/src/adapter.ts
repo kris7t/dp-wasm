@@ -275,12 +275,8 @@ class PopcornVm implements Vm {
   readonly #artifactBytes: number;
   #executionBudget: ExecutionBudget | undefined;
   #exit: VmExit | undefined;
-  /**
-   * Resolves as the VM stops, with how, before its worker has: operations
-   * end then, also where Popcorn would leave them pending (it forgets a call
-   * before it reads the reply, so a reply it fails on ends nothing).
-   */
-  readonly #halted = Promise.withResolvers<VmExit>();
+  /** Called once as the VM stops, with how (see {@link #untilStopped}). */
+  readonly #stopListeners = new Set<(exit: VmExit) => void>();
   /** Resolves once the VM's worker has stopped, after it was terminated. */
   readonly #stopped: () => Promise<void>;
   #resolveExited!: (exit: VmExit) => void;
@@ -317,11 +313,10 @@ class PopcornVm implements Vm {
       this.#filterVmEvents(worker);
       // `Popcorn.init()` would refuse to start without eval, which only the
       // (disabled) JS interop needs; `boot()` skips that check.
-      const booting = popcorn.boot();
-      booting.catch(() => undefined);
       // Stopping the VM fails Popcorn's boot (deinit() settles it), or ends
       // the wait if Popcorn wouldn't.
-      await Promise.race([booting, this.#halted.promise]);
+      const booting = popcorn.boot().then(() => undefined);
+      await this.#untilStopped(booting, () => undefined);
       if (this.#currentExit() !== undefined) throw new Error("the VM stopped while booting");
       workers.booted(worker);
     })().catch((error: unknown) => {
@@ -493,16 +488,37 @@ class PopcornVm implements Vm {
     return this.#parseReply(schema, String(request[0]), result);
   }
 
-  /** Ends when the VM stops, if Popcorn doesn't end it first (see {@link #halted}). */
+  /** Ends when the VM stops, if Popcorn doesn't end it first (see {@link #untilStopped}). */
   #invoke(request: unknown[], timeoutMs = MAX_TIMER_MS): Promise<PopcornResult<unknown>> {
     const bridgeTimeout = Math.min(MAX_TIMER_MS, Math.ceil(timeoutMs) + BRIDGE_SLACK_MS);
-    return Promise.race([
-      this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout }),
-      this.#halted.promise.then((exit): PopcornResult<unknown> => ({
-        ok: false,
-        error: { message: exit.detail ?? exit.reason },
-      })),
-    ]);
+    const call = this.#popcorn.tryCall("dp_runner", request, { timeoutMs: bridgeTimeout });
+    return this.#untilStopped(call, (exit) => ({
+      ok: false,
+      error: { message: exit.detail ?? exit.reason },
+    }));
+  }
+
+  /**
+   * Settles as `operation` does, or with what `stopped` makes of how the VM
+   * stopped, as soon as it stops, before its worker has: operations end
+   * then, also where Popcorn would leave them pending (it forgets a call
+   * before it reads the reply, so a reply it fails on ends nothing). It
+   * listens for the stop only while `operation` is pending.
+   */
+  #untilStopped<T>(operation: Promise<T>, stopped: (exit: VmExit) => T): Promise<T> {
+    const exit = this.#exit;
+    if (exit !== undefined) {
+      operation.catch(() => undefined);
+      return Promise.resolve(stopped(exit));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const listener = (exit: VmExit) => {
+        resolve(stopped(exit));
+      };
+      this.#stopListeners.add(listener);
+      // Settling later than a stop changes nothing, and is observed.
+      void operation.then(resolve, reject).finally(() => this.#stopListeners.delete(listener));
+    });
   }
 
   #parseReply<T>(
@@ -600,7 +616,8 @@ class PopcornVm implements Vm {
     if (this.#exit !== undefined) return;
     const stopped = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
     this.#exit = stopped;
-    this.#halted.resolve(stopped);
+    for (const listener of this.#stopListeners) listener(stopped);
+    this.#stopListeners.clear();
     if (deinit) {
       try {
         this.#popcorn.deinit();
