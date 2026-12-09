@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import type { JobResult } from "@dp-wasm/protocol";
+import type { JobResult } from "@dp-wasm/model";
 
 import { gradeBatch } from "../src/batch.ts";
 import { readSubmission, submissionFiles } from "../src/submissions.ts";

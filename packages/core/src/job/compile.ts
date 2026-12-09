@@ -1,7 +1,7 @@
 /**
  * Compiling the submission in a fresh student VM.
  */
-import type { CompileResult } from "@dp-wasm/protocol";
+import type { CompileResult } from "@dp-wasm/model";
 
 import { MAX_DIAGNOSTICS, MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";

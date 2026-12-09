@@ -16,13 +16,14 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { GraderHost, Required } from "@dp-wasm/protocol";
+import type { Required } from "@dp-wasm/model";
 import {
   type Artifact,
   ExecutionBudget,
   EXPIRED,
   type GraderBuild,
   type GraderCode,
+  type GraderHost,
   type GraderRun,
   type Outcome,
   type Recycled,

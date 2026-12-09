@@ -1,4 +1,4 @@
-import type { Limits } from "@dp-wasm/protocol";
+import type { Limits } from "@dp-wasm/model";
 
 import type { VmRole } from "./vm.ts";
 

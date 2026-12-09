@@ -1,6 +1,7 @@
 /**
  * Owning VMs: from the moment each exists until it ends (see `VmOwner`).
  */
+import type { GraderHost } from "./grader.ts";
 import {
   type Artifact,
   type CompileOutcome,
@@ -18,7 +19,6 @@ import {
   type VmProvider,
   type VmRole,
 } from "./vm.ts";
-import type { GraderHost } from "@dp-wasm/protocol";
 
 /** What a {@link VmScope} tells its owner of how its leases and VMs ended. */
 export interface VmEnds {

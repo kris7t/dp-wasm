@@ -9,7 +9,7 @@ import {
   type JobStatus,
   sumScores,
   type TestResult,
-} from "@dp-wasm/protocol";
+} from "@dp-wasm/model";
 
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";

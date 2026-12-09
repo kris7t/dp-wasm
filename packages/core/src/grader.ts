@@ -6,9 +6,8 @@
  * student code (exceptions, throws, exits) are part of the payload, not of the
  * protocol.
  */
+import { ExactScore, Required } from "@dp-wasm/model";
 import * as z from "zod";
-
-import { ExactScore } from "./score.ts";
 
 /** Serialization of call payloads, chosen per assignment. */
 export const Codec = z.enum(["etf", "prolog-text", "json"]);
@@ -18,13 +17,6 @@ export const Bytes = z.custom<Uint8Array>((value) => value instanceof Uint8Array
   error: "expected a Uint8Array",
 });
 export type Bytes = z.infer<typeof Bytes>;
-
-/**
- * What a test must achieve for its grader to pass (see `Verdict`): `true`
- * to pass, or a score to reach, at most the test's maximum.
- */
-export const Required = z.union([z.literal(true), ExactScore.positive().max(1e6)]);
-export type Required = z.infer<typeof Required>;
 
 const testFields = {
   name: z.string().min(1).max(500),

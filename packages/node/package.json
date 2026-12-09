@@ -19,7 +19,7 @@
   ],
   "dependencies": {
     "@dp-wasm/core": "0.0.0",
-    "@dp-wasm/protocol": "0.0.0",
+    "@dp-wasm/model": "0.0.0",
     "@dp-wasm/runtime-popcorn": "0.0.0",
     "zod": "^4.6.7"
   }

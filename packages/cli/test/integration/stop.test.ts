@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import type { JobResult } from "@dp-wasm/protocol";
+import type { JobResult } from "@dp-wasm/model";
 
 const root = join(import.meta.dirname, "../../../..");
 const example = join(root, "examples/fib");

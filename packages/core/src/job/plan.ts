@@ -1,9 +1,10 @@
 /**
  * Checking a compiled grader's plan, whatever runtime compiled it.
  */
-import { isExactScore, micropoints, type MinScore, PlannedTest, pointsOf } from "@dp-wasm/protocol";
+import { isExactScore, micropoints, type MinScore, pointsOf } from "@dp-wasm/model";
 import * as z from "zod";
 
+import { PlannedTest } from "../grader.ts";
 import type { Artifact } from "../vm.ts";
 
 /**

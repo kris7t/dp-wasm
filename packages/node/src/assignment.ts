@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { type GraderSource, type JobSpec, memoryProblem, type SourceFile } from "@dp-wasm/core";
-import { type AssignmentManifest, ManifestError, parseAssignmentManifest } from "@dp-wasm/protocol";
+import { type AssignmentManifest, ManifestError, parseAssignmentManifest } from "@dp-wasm/model";
 
 import { RUNTIMES } from "./runtimes.ts";
 

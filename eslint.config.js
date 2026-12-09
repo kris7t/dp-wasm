@@ -35,7 +35,7 @@ export default defineConfig(
     // Environment-agnostic packages also run in browsers (pre-submission
     // checks), so they may only use Web APIs. Their tsconfigs leave out Node
     // types as well; this catches imports that would slip through.
-    files: ["packages/{protocol,core,runtime-*}/src/**/*.ts"],
+    files: ["packages/{model,core,runtime-*}/src/**/*.ts"],
     rules: {
       "no-restricted-imports": [
         "error",

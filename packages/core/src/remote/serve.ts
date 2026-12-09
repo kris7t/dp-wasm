@@ -2,15 +2,10 @@
  * Serving a {@link VmProvider} over an {@link RpcPeer}, e.g. from a sandbox
  * host process.
  */
-import {
-  type GraderHost,
-  type GraderReply,
-  graderReplySchema,
-  GraderRequest,
-} from "@dp-wasm/protocol";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { truncate } from "../deadline.ts";
+import { type GraderHost, type GraderReply, graderReplySchema, GraderRequest } from "../grader.ts";
 import type { RpcPeer } from "../rpc.ts";
 import { guardVm } from "../owner.ts";
 import type { Artifact, Vm, VmOwner, VmProvider } from "../vm.ts";

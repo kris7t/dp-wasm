@@ -7,5 +7,5 @@
     "types": ["node"]
   },
   "include": ["src"],
-  "references": [{ "path": "../protocol" }, { "path": "../core" }, { "path": "../node" }]
+  "references": [{ "path": "../model" }, { "path": "../core" }, { "path": "../node" }]
 }

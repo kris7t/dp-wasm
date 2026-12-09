@@ -244,7 +244,7 @@ Popcorn VMs take about 0.2 s and 0.6–0.75 CPU-seconds to start; the first in a
 
 ## Browser mode
 
-- The coordinator core, the protocol and the adapters are **environment-agnostic TypeScript**. They use only Web APIs available in both browsers and Node: `Worker`, `MessageChannel`, structured clone, `fetch`, `WebAssembly`, `AbortSignal`, `TextEncoder` and `crypto.subtle`.
+- The model, the coordinator core and the adapters are **environment-agnostic TypeScript**. They use only Web APIs available in both browsers and Node: `Worker`, `MessageChannel`, structured clone, `fetch`, `WebAssembly`, `AbortSignal`, `TextEncoder` and `crypto.subtle`.
 - Node-specific code (host processes, the permission model, the filesystem, the `worker_threads` shim) lives in separate packages. ESLint and per-package tsconfigs enforce this split.
 - Adapters load their assets from a base URL: a `file:` URL in Node, an `https:` URL in the browser.
 - **The browser host runs everything in the page:** grader and student VMs in Web Workers, with limits enforced through Wasm memory caps and `terminate()`.
@@ -255,7 +255,7 @@ Popcorn VMs take about 0.2 s and 0.6–0.75 CPU-seconds to start; the first in a
 
 ## Assignments and results
 
-[Writing assignments](assignments.md) documents the manifest, the grader library, verdicts and the result format for assignment authors. The manifest, the grader protocol and the results are zod schemas in `packages/protocol`; each schema and its inferred type share a name. Durations are parsed with [ms](https://github.com/vercel/ms) and rounded to whole milliseconds, sizes with [bytes-iec](https://github.com/Saevon/bytes.js).
+[Writing assignments](assignments.md) documents the manifest, the grader library, verdicts and the result format for assignment authors. The manifest and the results are zod schemas in `packages/model`, and the grader protocol in `packages/core`; each schema and its inferred type share a name. Durations are parsed with [ms](https://github.com/vercel/ms) and rounded to whole milliseconds, sizes with [bytes-iec](https://github.com/Saevon/bytes.js).
 
 - **Which graders count is the caller's choice, not the manifest's.** Some courses give points for public tests, others only use them as a pre-submission check. A job therefore runs an explicit selection of graders and scores exactly their tests (`dp-grade -g hidden`; later, the server would run `public` for a pre-submission check and the graders that count for the final grade).
 - **Visibility is about confidentiality only.** `visibility: "public"` means the grader may be shipped to browsers, together with its included files, those for all graders too. A grader without `visibility` is hidden, so that none is published by omission.
@@ -268,15 +268,15 @@ Popcorn VMs take about 0.2 s and 0.6–0.75 CPU-seconds to start; the first in a
 
 npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictTypeChecked`), Prettier, Node ≥ 26.
 
-| Package                               | Environment | Contents                                                                                                                          |
-| ------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/protocol`                   | agnostic    | zod schemas: assignment manifest, grader protocol, results                                                                        |
-| `packages/core`                       | agnostic    | VM and adapter interfaces, job runner (test-case state machine, deadlines), local provider, RPC and remote providers              |
-| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle (`bundle/`, built) |
-| `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                       |
-| `packages/cli`                        | Node        | Batch grading: `dp-grade examples/fib examples/fib/submissions -o results.json`                                                   |
-| `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                  |
-| `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                      |
+| Package                               | Environment | Contents                                                                                                                              |
+| ------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/model`                      | agnostic    | zod schemas for the core's input and output: assignment manifest, results, exact scores                                               |
+| `packages/core`                       | agnostic    | VM and adapter interfaces, grader protocol, job runner (test-case state machine, deadlines), local provider, RPC and remote providers |
+| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle (`bundle/`, built)     |
+| `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                           |
+| `packages/cli`                        | Node        | Batch grading: `dp-grade examples/fib examples/fib/submissions -o results.json`                                                       |
+| `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                      |
+| `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                          |
 
 - **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` gives each job (`forJob()`) host processes of its own, each serving a `LocalVmProvider`: one per role, or one per VM for the roles the job asks for (`ProcessScope`). A provider's VMs load artifacts compiled by its own VMs; a remote provider keeps them on the serving side, unless it exports them (`exportArtifacts`, for processes that serve a single VM), and any VM of the runtime loads exported bytes.
 - **Remote replies are validated** with zod on the trusted side, because host processes belong to the untrusted zone.

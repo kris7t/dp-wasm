@@ -13,7 +13,7 @@ import {
   type TestResult,
   type TestStatus,
   type Verdict,
-} from "@dp-wasm/protocol";
+} from "@dp-wasm/model";
 
 import type { Plan } from "./plan.ts";
 import type { Grader } from "./spec.ts";

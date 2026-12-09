@@ -3,7 +3,7 @@
  * submission, a line per test that didn't fully pass. Text from the
  * submission, its grading and its path is escaped for the terminal.
  */
-import type { JobResult, TestResult } from "@dp-wasm/protocol";
+import type { JobResult, TestResult } from "@dp-wasm/model";
 
 import { forTerminal } from "./terminal.ts";
 

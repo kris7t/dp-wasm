@@ -1,7 +1,14 @@
 import * as z from "zod";
 
 import { IsolationMode } from "./assignment.ts";
-import { Required } from "./grader.ts";
+import { ExactScore } from "./score.ts";
+
+/**
+ * What a test must achieve for its grader to pass (see `Verdict`): `true`
+ * to pass, or a score to reach, at most the test's maximum.
+ */
+export const Required = z.union([z.literal(true), ExactScore.positive().max(1e6)]);
+export type Required = z.infer<typeof Required>;
 
 /**
  * Outcome of one test case. Decided by the host, not by the grader, except

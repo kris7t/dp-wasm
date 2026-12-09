@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
-import { JobResult } from "@dp-wasm/protocol";
+import { JobResult } from "@dp-wasm/model";
 import * as z from "zod";
 
 const image = process.env["DP_WASM_IMAGE"];

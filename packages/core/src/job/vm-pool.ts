@@ -2,7 +2,7 @@
  * The VMs a job runs its tests in, of one role: each test's VM is kept for
  * the next test as the isolation mode allows.
  */
-import type { IsolationMode } from "@dp-wasm/protocol";
+import type { IsolationMode } from "@dp-wasm/model";
 
 import { Deadline, EXPIRED, within } from "../deadline.ts";
 import { Slot } from "../slot.ts";

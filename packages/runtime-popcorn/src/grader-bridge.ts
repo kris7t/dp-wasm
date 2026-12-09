@@ -3,15 +3,16 @@
  * protocol. Events arrive through Popcorn's `onEvent` as plain objects with
  * snake_case keys; replies go back to the requesting process with `trySend`.
  */
-import { MAX_TEXT, truncate } from "@dp-wasm/core";
 import {
   type BeginTestReply,
   type CallReply,
   type EndTestReply,
   type GraderHost,
   type GraderRequest,
-  Timeout,
-} from "@dp-wasm/protocol";
+  MAX_TEXT,
+  truncate,
+} from "@dp-wasm/core";
+import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";

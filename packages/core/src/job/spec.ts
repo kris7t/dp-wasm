@@ -1,7 +1,7 @@
 /**
  * What a job grades: the submission, its limits and the graders to run.
  */
-import type { Isolation, Limits, MinScore } from "@dp-wasm/protocol";
+import type { Isolation, Limits, MinScore } from "@dp-wasm/model";
 
 import type { GraderCode } from "../vm.ts";
 import type { Plan } from "./plan.ts";

@@ -1,7 +1,7 @@
 /**
  * Compiling an assignment's graders once, before its jobs.
  */
-import type { Limits } from "@dp-wasm/protocol";
+import type { Limits } from "@dp-wasm/model";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";

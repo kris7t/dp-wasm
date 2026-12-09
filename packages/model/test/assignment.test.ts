@@ -7,7 +7,7 @@ import {
   ManifestError,
   parseAssignmentManifest,
   parseByteSize,
-} from "@dp-wasm/protocol";
+} from "@dp-wasm/model";
 
 const minimal = {
   runtime: "popcorn",

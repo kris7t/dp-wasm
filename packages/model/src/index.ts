@@ -15,30 +15,11 @@ export {
 export type { DeepReadonly, GraderSpec } from "./assignment.ts";
 export { Timeout } from "./duration.ts";
 export {
-  BeginTestReply,
-  BeginTestRequest,
-  Bytes,
-  CallReply,
-  CallRequest,
-  Codec,
-  dispatchGraderRequest,
-  EndTestReply,
-  EndTestRequest,
-  GraderReply,
-  graderReplySchema,
-  GraderRequest,
-  PlannedTest,
-  RejectReplyReply,
-  RejectReplyRequest,
-  Required,
-  TestOutcome,
-} from "./grader.ts";
-export type { GraderHost } from "./grader.ts";
-export {
   CompileResult,
   GraderSummary,
   JobResult,
   JobStatus,
+  Required,
   TestResult,
   TestStatus,
   Verdict,

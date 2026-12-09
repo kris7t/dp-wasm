@@ -17,7 +17,7 @@ import {
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
-import { DEFAULT_LIMITS } from "@dp-wasm/protocol";
+import { DEFAULT_LIMITS } from "@dp-wasm/model";
 
 import {
   type ConfineMode,

@@ -6,24 +6,25 @@ import {
   fitOutput,
   type GraderBuild,
   type GraderCode,
+  type GraderHost,
+  type GraderRun,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
   memoryProblem,
-  type GraderRun,
   type Outcome,
   type PlannedTest,
   type Recycled,
   type RuntimeAdapter,
   type RuntimeInfo,
+  truncate,
   type Vm,
   type VmCallOutcome,
   type VmExit,
   type VmOptions,
   type VmOutputChunk,
   type VmOwner,
-  truncate,
 } from "@dp-wasm/core";
-import { type GraderHost, Timeout } from "@dp-wasm/protocol";
+import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";

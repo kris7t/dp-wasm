@@ -3,10 +3,11 @@
  * The client validates everything it receives with these: the serving side
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
-import { Bytes, Required } from "@dp-wasm/protocol";
+import { Required } from "@dp-wasm/model";
+import * as z from "zod";
 
 import { MAX_TEXT } from "../bounds.ts";
-import * as z from "zod";
+import { Bytes } from "../grader.ts";
 
 export const VmOptionsSchema = z.strictObject({
   role: z.enum(["student", "grader"]),

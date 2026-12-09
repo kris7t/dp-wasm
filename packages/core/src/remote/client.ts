@@ -1,10 +1,10 @@
 /**
  * Using a {@link VmProvider} served on the other end of an {@link RpcPeer}.
  */
-import { dispatchGraderRequest, type GraderHost, GraderRequest } from "@dp-wasm/protocol";
 import type * as z from "zod";
 
 import { abortable } from "../deadline.ts";
+import { dispatchGraderRequest, type GraderHost, GraderRequest } from "../grader.ts";
 import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
   type Artifact,

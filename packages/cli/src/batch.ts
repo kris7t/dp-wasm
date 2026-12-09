@@ -5,7 +5,7 @@
  * only stopping the batch leaves submissions out.
  */
 import { type CompiledGrader, plansOf, summarize } from "@dp-wasm/core";
-import { type JobResult, sumScores } from "@dp-wasm/protocol";
+import { type JobResult, sumScores } from "@dp-wasm/model";
 
 export interface Batch {
   /** The submissions, identified by their paths. */

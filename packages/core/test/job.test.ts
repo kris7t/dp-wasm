@@ -5,21 +5,20 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   DEFAULT_ISOLATION,
   DEFAULT_LIMITS,
-  type GraderHost,
   type Isolation,
   type IsolationMode,
   type JobResult,
   type Limits,
   type MinScore,
   type Required,
-  type TestOutcome,
-} from "@dp-wasm/protocol";
+} from "@dp-wasm/model";
 
 import {
   abortable,
   checkPlan,
   type CompiledGrader,
   compileGraders,
+  type GraderHost,
   type GraderSource,
   HostLostError,
   type JobSpec,
@@ -32,13 +31,14 @@ import {
   runJob,
   serveVmProvider,
   TeardownError,
+  type TestOutcome,
   type Vm,
   type VmExit,
+  vmOptions,
   type VmOptions,
   type VmOwner,
   type VmProvider,
   type VmRole,
-  vmOptions,
 } from "@dp-wasm/core";
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";

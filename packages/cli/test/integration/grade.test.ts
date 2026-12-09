@@ -11,7 +11,7 @@ import { after, before, describe, it } from "node:test";
 
 import { compileGraders, maxMessageBytes, runJob } from "@dp-wasm/core";
 import { type Assignment, jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/node";
-import { DEFAULT_LIMITS, type JobResult, type TestResult } from "@dp-wasm/protocol";
+import { DEFAULT_LIMITS, type JobResult, type TestResult } from "@dp-wasm/model";
 
 const root = join(import.meta.dirname, "../../../..");
 const example = join(root, "examples/fib");

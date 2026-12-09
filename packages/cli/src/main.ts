@@ -18,7 +18,7 @@ import {
   parseConfineMode,
   parseSandboxUser,
 } from "@dp-wasm/node";
-import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/protocol";
+import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/model";
 
 import { gradeBatch } from "./batch.ts";
 import { ReportFile } from "./report-file.ts";

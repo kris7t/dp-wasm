@@ -3,18 +3,12 @@
  * {@link TestSession}, in grader VMs that its tests share as the job's
  * isolation mode allows.
  */
-import type { TestResult } from "@dp-wasm/protocol";
+import type { TestResult } from "@dp-wasm/model";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import {
-  type Artifact,
-  HOST_EXITED,
-  HostLostError,
-  type PlannedTest,
-  type Vm,
-  type VmOutputChunk,
-} from "../vm.ts";
+import type { PlannedTest } from "../grader.ts";
+import { type Artifact, HOST_EXITED, HostLostError, type Vm, type VmOutputChunk } from "../vm.ts";
 import { JobExpiredError, type Leases } from "./leases.ts";
 import { checkBuild, type Plan } from "./plan.ts";
 import type { Grader, GraderSource, JobSpec } from "./spec.ts";

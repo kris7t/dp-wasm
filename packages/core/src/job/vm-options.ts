@@ -1,7 +1,7 @@
 /**
  * The VMs a job needs, by role.
  */
-import type { Limits } from "@dp-wasm/protocol";
+import type { Limits } from "@dp-wasm/model";
 
 import { MAX_LOG } from "../bounds.ts";
 import type { VmOptions, VmRole } from "../vm.ts";

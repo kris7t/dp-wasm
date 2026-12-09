@@ -1,5 +1,24 @@
 export { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT, maxMessageBytes } from "./bounds.ts";
 export { abortable, Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
+export {
+  BeginTestReply,
+  BeginTestRequest,
+  Bytes,
+  CallReply,
+  CallRequest,
+  Codec,
+  dispatchGraderRequest,
+  EndTestReply,
+  EndTestRequest,
+  GraderReply,
+  graderReplySchema,
+  GraderRequest,
+  PlannedTest,
+  RejectReplyReply,
+  RejectReplyRequest,
+  TestOutcome,
+} from "./grader.ts";
+export type { GraderHost } from "./grader.ts";
 export { compileGraders } from "./job/compile-graders.ts";
 export { runJob } from "./job/run.ts";
 export { checkPlan } from "./job/plan.ts";
@@ -28,7 +47,6 @@ export type {
   GraderRun,
   HostLosses,
   Outcome,
-  PlannedTest,
   ProcessScope,
   Recycled,
   RuntimeAdapter,

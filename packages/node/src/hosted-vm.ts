@@ -6,6 +6,7 @@ import {
   type CompileOutcome,
   type GraderBuild,
   type GraderCode,
+  type GraderHost,
   hostName,
   type Outcome,
   type Recycled,
@@ -13,7 +14,6 @@ import {
   type VmCallOutcome,
   type VmExit,
 } from "@dp-wasm/core";
-import type { GraderHost } from "@dp-wasm/protocol";
 
 import type { HostProcess } from "./host.ts";
 

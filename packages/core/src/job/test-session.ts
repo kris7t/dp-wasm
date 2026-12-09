@@ -3,24 +3,23 @@
  * student VMs, forwards calls, enforces the deadlines, and records the
  * results.
  */
-import {
-  type BeginTestReply,
-  type BeginTestRequest,
-  type CallReply,
-  type CallRequest,
-  type EndTestReply,
-  type EndTestRequest,
-  type GraderHost,
-  type RejectReplyReply,
-  type RejectReplyRequest,
-  roundScore,
-  type TestOutcome,
-  type TestResult,
-  type TestStatus,
-} from "@dp-wasm/protocol";
+import { roundScore, type TestResult, type TestStatus } from "@dp-wasm/model";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
+import type {
+  BeginTestReply,
+  BeginTestRequest,
+  CallReply,
+  CallRequest,
+  EndTestReply,
+  EndTestRequest,
+  GraderHost,
+  PlannedTest,
+  RejectReplyReply,
+  RejectReplyRequest,
+  TestOutcome,
+} from "../grader.ts";
 import {
   type Artifact,
   HOST_EXITED,
@@ -28,7 +27,6 @@ import {
   HostLostError,
   hostName,
   type Outcome,
-  type PlannedTest,
   type Vm,
   type VmExit,
   type VmFailure,

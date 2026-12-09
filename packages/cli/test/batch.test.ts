@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 
 import { checkPlan, type CompiledGrader } from "@dp-wasm/core";
-import type { JobResult, TestResult } from "@dp-wasm/protocol";
+import type { JobResult, TestResult } from "@dp-wasm/model";
 
 import { gradeBatch } from "../src/batch.ts";
 import { details, needsReview, summary } from "../src/report.ts";

@@ -1,4 +1,4 @@
-import type { GraderHost, PlannedTest } from "@dp-wasm/protocol";
+import type { GraderHost, PlannedTest } from "./grader.ts";
 
 export type VmRole = "student" | "grader";
 
@@ -110,7 +110,6 @@ export type GraderBuild =
  * each, in a grader VM of its own or that of the grader's previous test (see
  * `Isolation`), and records each, also if it couldn't run.
  */
-export type { PlannedTest };
 
 /**
  * One running instance of a runtime. Lease one, use it for one compile, or

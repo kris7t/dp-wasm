@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isExactScore, Required, roundScore, sumScores } from "@dp-wasm/protocol";
+import { isExactScore, Required, roundScore, sumScores } from "@dp-wasm/model";
 
 void describe("scores", () => {
   void it("are exact to a micropoint", () => {

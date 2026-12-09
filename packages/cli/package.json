@@ -16,7 +16,7 @@
   "dependencies": {
     "@dp-wasm/core": "0.0.0",
     "@dp-wasm/node": "0.0.0",
-    "@dp-wasm/protocol": "0.0.0"
+    "@dp-wasm/model": "0.0.0"
   },
   "devDependencies": {
     "zod": "^4.6.7"
