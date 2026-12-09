@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 
-import { RemoteVmProvider, RpcPeer, serveVmProvider, type Vm, type VmExit } from "@dp-wasm/core";
+import { Leases, RpcPeer, serveVmProvider, type Vm, type VmExit } from "@dp-wasm/core";
 
 import { streamChannel } from "../src/ipc-channel.ts";
 
 const limits = { maxMessageBytes: 1_000_000, maxQueuedBytes: 1_000_000 };
 const UNLIMITED = { maxIncomingRequests: Infinity };
-/** A host trusted to make any number of grader requests. */
-const TRUSTED = { graderRequests: Infinity };
 const options = {
   role: "student",
   memoryBytes: 1,
@@ -103,9 +101,23 @@ void describe("a host process's last report", () => {
       streamChannel(toServer.readable, toClient.writable, limits),
       UNLIMITED,
     );
-    const client = new RemoteVmProvider(
-      streamChannel(toClient.readable, toServer.writable, limits),
-      TRUSTED,
+    const channel = streamChannel(toClient.readable, toServer.writable, limits);
+    // The coordinator's one host, at the other end of the stream.
+    const leases = new Leases(
+      {
+        turn: () => Promise.resolve(),
+        start: () => ({
+          ready: Promise.resolve({
+            channel,
+            session: { graderRequests: Infinity },
+            attach: () => undefined,
+            tearDown: () => undefined,
+          }),
+          gone: new Promise(() => undefined),
+        }),
+        release: () => Promise.resolve(),
+      },
+      "fake",
     );
     // A VM whose teardown its host can't confirm: it reports that, and closes.
     const ended = Promise.withResolvers<VmExit>();
@@ -120,10 +132,7 @@ void describe("a host process's last report", () => {
       lease: (_runtime, _options, owner) => Promise.resolve(owner.adopt(vm)),
       close: () => Promise.resolve(),
     });
-    const leased = await client.lease("fake", options, {
-      signal: new AbortController().signal,
-      adopt: (created) => created,
-    });
+    const leased = await leases.lease(options).vm;
     leased.dispose();
     assert.deepEqual(await leased.exited, {
       reason: "unconfirmed",

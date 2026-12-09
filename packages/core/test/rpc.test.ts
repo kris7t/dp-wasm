@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  messagePortChannel,
-  RemoteVmProvider,
-  RpcClosedError,
-  RpcPeer,
-  type RpcPeerOptions,
-} from "@dp-wasm/core";
+import { messagePortChannel, RpcClosedError, RpcPeer, type RpcPeerOptions } from "@dp-wasm/core";
 
 /** Two connected peers; `server` gets `options`. */
 function peers(options: RpcPeerOptions = { maxIncomingRequests: Infinity }) {
@@ -79,24 +73,5 @@ void describe("RpcPeer", () => {
     assert.ok(error.message.length < 11_000);
     assert.match(error.message, /truncated/);
     close();
-  });
-});
-
-void describe("RemoteVmProvider", () => {
-  void it("takes a grader request as a breach when it runs no graders", async () => {
-    const { port1, port2 } = new MessageChannel();
-    const log: string[] = [];
-    const provider = new RemoteVmProvider(messagePortChannel(port1), {
-      graderRequests: 0,
-      log: (message) => log.push(message),
-    });
-    const lost = new Promise((resolve) => {
-      provider.onHostLost(resolve);
-    });
-    const client = new RpcPeer(messagePortChannel(port2), { maxIncomingRequests: Infinity });
-    client.request("graderRequest", { vmId: 0, request: {} }).catch(() => undefined);
-    assert.deepEqual(await lost, { student: "killed: request for an unknown method" });
-    assert.deepEqual(log, ["killed a student host process: request for an unknown method"]);
-    port2.close();
   });
 });

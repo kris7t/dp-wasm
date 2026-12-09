@@ -5,16 +5,12 @@
 import { resolve } from "node:path";
 
 import {
-  abortable,
-  HostLostError,
+  type Hosts,
   hostName,
+  type JobHosts,
   maxMessageBytes,
   type ProcessScope,
   TeardownError,
-  type Vm,
-  type VmOptions,
-  type VmOwner,
-  type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
@@ -122,7 +118,8 @@ function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<V
  * its isolation asks for that. So whatever a submission does to its host
  * process, or a reply does to a grader's, affects that job only.
  */
-export class ProcessPool implements VmProvider {
+export class ProcessPool implements Hosts {
+  readonly processes = true;
   readonly #options: PoolSettings;
   readonly #confiner: Confiner;
   #landlock?: Promise<Landlock>;
@@ -184,59 +181,29 @@ export class ProcessPool implements VmProvider {
   }
 
   /**
-   * VMs for one job, from host processes of its own, in a cgroup of its own.
-   * Per role, by `scopes` (see `ProcessScope`): the job's VMs share one
-   * process (`job`, the default), started on its first lease; or each VM has
-   * one of its own (`vm`), started once the previous VM's is gone and killed
-   * when the VM exits, which the VM reports once the process is gone. The
-   * job takes its turn with its first lease; closing it kills its processes,
-   * and the next job's turn comes once all they held is released, which
-   * closing resolves once it is; closing a job still waiting for its turn
-   * cancels that. A teardown that can't be confirmed fails
-   * the pool (see {@link failed}), and the close of every job not closed by
-   * then rejects: what it ran may have run next to what remains.
+   * Host processes for one job, in a cgroup of its own: per role, the job's
+   * VMs share one process, started on its first lease, or each VM has one
+   * of its own, started once the previous VM's is gone and stopped when the
+   * VM exits, which the VM reports once the process is gone (see
+   * `JobVms`). The job takes its turn with its first lease; releasing it
+   * kills its processes, and the next job's turn comes once all they held
+   * is released, which releasing resolves once it is; releasing a job
+   * still waiting for its turn cancels that. A teardown that can't be
+   * confirmed fails the pool (see {@link failed}), and the release of every
+   * job not released by then rejects: what it ran may have run next to what
+   * remains.
    */
-  forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
-    return new PoolJob(scopes, {
+  forJob(): JobHosts {
+    return new PoolJob({
       turn: async (signal) => {
         await this.#turn(signal);
         return this.#confiner.forJob();
       },
       release: (sandbox, hosts) => this.#releaseJob(sandbox, hosts),
       spawn: (role, scope, sandbox) => this.#spawn(role, scope, sandbox),
-      leaseFrom: (host, runtime, options, signal) =>
-        this.#leaseFrom(host, runtime, options, signal),
+      leaseTimeoutMs: this.#options.leaseTimeoutMs,
       log: this.#options.log,
     });
-  }
-
-  /**
-   * A VM from a host process of its own, in a job of its own, which ends
-   * once the VM has exited.
-   */
-  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
-    const job = this.forJob({ [options.role]: "vm" });
-    // Closed once its VM ended; a release that failed shows in the VM's end,
-    // and in `failed`.
-    const close = () => job.close().catch(() => undefined);
-    const closing: VmOwner = {
-      signal: owner.signal,
-      adopt: (vm) => {
-        const adopted = owner.adopt(vm);
-        void adopted.exited.then(close);
-        return adopted;
-      },
-    };
-    try {
-      return await job.lease(runtime, options, closing);
-    } catch (error) {
-      // Its release failing, the coordinator's own, matters more.
-      const unreleased = await job.close().then(
-        () => undefined,
-        (closed: unknown) => closed,
-      );
-      throw unreleased ?? error;
-    }
   }
 
   /**
@@ -354,41 +321,5 @@ export class ProcessPool implements VmProvider {
       sandbox,
     );
     return host;
-  }
-
-  /**
-   * Leases a VM from `host`, which must start and hand it out within the
-   * lease timeout. A host process that doesn't is reported as lost and
-   * killed (before the lease is abandoned, which then needn't wait for its
-   * VM): the main thread may still answer heartbeats while a VM boot hangs
-   * in its worker threads.
-   */
-  async #leaseFrom(
-    host: HostProcess,
-    runtime: string,
-    options: VmOptions,
-    owner: VmOwner,
-  ): Promise<Vm> {
-    const { leaseTimeoutMs } = this.#options;
-    const timeout = new AbortController();
-    const timer = setTimeout(() => {
-      // The same loss, whether the lease reports it or its VMs do.
-      const lost = `no VM became available within ${String(leaseTimeoutMs)} ms`;
-      this.#options.log(
-        `killed a ${host.role} host process: no VM within ${String(leaseTimeoutMs)} ms`,
-      );
-      host.kill(lost);
-      timeout.abort(new HostLostError({ [options.role]: lost }));
-    }, leaseTimeoutMs);
-    const bounded = AbortSignal.any([owner.signal, timeout.signal]);
-    try {
-      await abortable(host.ready, bounded);
-      return await host.provider.lease(runtime, options, {
-        signal: bounded,
-        adopt: (vm) => owner.adopt(vm),
-      });
-    } finally {
-      clearTimeout(timer);
-    }
   }
 }

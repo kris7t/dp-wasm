@@ -39,6 +39,12 @@ export type OperationResult =
   /** The VM ended, or was being disposed of, first. */
   | { ok: false; exit: VmExit };
 
+/**
+ * What a request that failed meant for its VM: its lease failed, or (for a
+ * `dispose`) the VM ended.
+ */
+export type Rejection<R> = { ref: R; failure: LeaseFailure } | { ref: R; exit: VmExit };
+
 /** A timer of the session: the heartbeat's, its ping's, or a disposed VM's (by id). */
 export type SessionTimer = "heartbeat" | "ping" | `stop ${string}`;
 
@@ -94,6 +100,12 @@ export interface SessionOutputs<R> {
   leased(ref: R): void;
   leaseFailed(ref: R, failure: LeaseFailure): void;
   exited(ref: R, exit: VmExit): void;
+  /**
+   * The requests that failed together, as the channel closed: what each
+   * meant, in the order they were sent, told at once so that the owner
+   * learns of all of them before it acts on any.
+   */
+  rejected(rejections: Rejection<R>[]): void;
   /** The host was lost, VMs or not; said once. */
   lost(reason: string): void;
   operationDone(operation: number, result: OperationResult): void;
@@ -408,6 +420,7 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
   }
 
   #settle(): void {
+    const rejections: Rejection<R>[] = [];
     for (const pending of this.#rejected.splice(0)) {
       if (pending.kind === "ping") {
         this.#out.stopTimer("ping");
@@ -418,18 +431,19 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
       switch (pending.kind) {
         case "lease":
           if (vm.lease === "pending") {
-            const exit = this.closedExit;
-            this.#failLease(
-              vm,
-              exit.reason === "host_lost"
+            const failure: LeaseFailure =
+              this.closedExit.reason === "host_lost"
                 ? { kind: "lost", reason: this.#lostReason() }
-                : { kind: "stopped" },
-            );
+                : { kind: "stopped" };
+            vm.lease = failure.kind;
+            rejections.push({ ref: vm.ref, failure });
           }
           break;
-        case "dispose":
-          this.#markExited(pending.vmId, this.closedExit);
+        case "dispose": {
+          const exit = this.closedExit;
+          if (this.#markExited(pending.vmId, exit, false)) rejections.push({ ref: vm.ref, exit });
           break;
+        }
         case "operation":
           this.#out.operationDone(pending.operation, {
             ok: false,
@@ -438,6 +452,7 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
           break;
       }
     }
+    if (rejections.length > 0) this.#out.rejected(rejections);
   }
 
   #receive(raw: unknown): void {
@@ -572,21 +587,26 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
     this.#out.leaseFailed(vm.ref, failure);
   }
 
-  /** The VM ended so, unless it ended before. */
-  #markExited(vmId: number, exit: VmExit): void {
+  /**
+   * The VM ended so, unless it ended before; reported at once unless `report`
+   * is false (when the caller reports it), or it is a host's single VM.
+   * Whether it ended now, and is to be reported.
+   */
+  #markExited(vmId: number, exit: VmExit, report = true): boolean {
     const vm = this.#vms.get(vmId);
-    if (vm === undefined || vm.exit !== undefined) return;
+    if (vm === undefined || vm.exit !== undefined) return false;
     vm.exit = exit;
     if (vm.disposing && this.#options.vmStopMs !== undefined) {
       this.#out.stopTimer(`stop ${String(vmId)}`);
     }
     if (!this.#options.singleVm) {
-      this.#out.exited(vm.ref, exit);
-      return;
+      if (report) this.#out.exited(vm.ref, exit);
+      return true;
     }
     // What the host reports is not enough: the coordinator tears it down.
     this.#end({ stopped: true });
     this.#reportSingleVm();
+    return false;
   }
 
   /** The end of a host's single VM, once the host is torn down. */

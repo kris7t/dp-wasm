@@ -5,7 +5,8 @@ import type { Limits } from "@dp-wasm/model";
 
 import { MAX_TEXT } from "../bounds.ts";
 import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
-import { HostLostError, TeardownError, type VmProvider } from "../vm.ts";
+import type { Hosts } from "../hosts.ts";
+import { HostLostError, TeardownError } from "../vm.ts";
 import { Leases } from "./leases.ts";
 import { checkBuild } from "./plan.ts";
 import type { CompiledGrader, GraderSource } from "./spec.ts";
@@ -20,16 +21,14 @@ import { describeFailure, stopVm } from "./vm-results.ts";
  * be torn down.
  */
 export async function compileGraders(
-  provider: VmProvider,
+  hosts: Hosts,
   runtime: string,
   graders: readonly GraderSource[],
   limits: Limits,
 ): Promise<CompiledGrader[]> {
   const compiled: CompiledGrader[] = [];
   for (const grader of graders) {
-    const job = provider.forJob?.() ?? provider;
-    const release = job === provider ? undefined : () => job.close();
-    const leases = new Leases(job, runtime, release && { release });
+    const leases = new Leases(hosts.forJob(), runtime);
     let failure: Error | undefined;
     try {
       compiled.push(await compileGrader(leases, grader, limits));

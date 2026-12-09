@@ -128,7 +128,7 @@ export interface Vm {
    * can't be confirmed; never rejects. Providers bound how long this takes
    * after {@link dispose}.
    *
-   * Who reports it matters (see {@link VmProvider.forJob}): an end reported
+   * Who reports it matters (see `Hosts`): an end reported
    * by a host process is only as trustworthy as that process, so a job
    * takes a reported `host_lost` or `unconfirmed` as reason to stop, but
    * never a reported `disposed` as proof that nothing it ran remains.
@@ -212,7 +212,10 @@ export interface RuntimeAdapter {
  */
 export type ProcessScope = "job" | "vm";
 
-/** Source of fresh VMs; may run them locally or in other processes. */
+/**
+ * Source of fresh VMs in a host: boots them in its realm
+ * (`LocalVmProvider`), which `serveVmProvider` serves to the coordinator.
+ */
 export interface VmProvider {
   /**
    * Boots or hands out a VM for `owner`, which adopts it as soon as it
@@ -225,27 +228,6 @@ export interface VmProvider {
    * dispose of, and their ends tell how they ended.
    */
   lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
-  /**
-   * A provider for the VMs of one job, run by processes that no other job
-   * uses, so that what happens there can only affect that job. Close it after
-   * the job: closing resolves once what its VMs held is released, and rejects
-   * if that can't be confirmed, which fails the job; closing again does the
-   * same. Its fulfilling is what confirms that nothing the job ran remains:
-   * where the job's VMs run in processes the coordinator can't trust, only
-   * the coordinator's own teardown of them may confirm that. `scopes` says, per role, whether the job's VMs share a host
-   * process (`job`, the default) or each have one of their own (`vm`); a VM
-   * of the latter is leased only once the previous VM of its role and its
-   * process are gone, so lease them one at a time. Without this method, jobs
-   * lease from this provider directly, and can't have processes per VM.
-   */
-  forJob?(scopes?: Partial<Record<VmRole, ProcessScope>>): VmProvider;
-  /**
-   * Registers `handler` for a host process of this provider being lost,
-   * whether or not a VM of it was there: a job takes that as reason to
-   * stop, as it does a VM that ended `host_lost`. Providers without host
-   * processes needn't have it.
-   */
-  onHostLost?(handler: (losses: HostLosses) => void): void;
   close(): Promise<void>;
 }
 

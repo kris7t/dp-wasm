@@ -13,12 +13,12 @@ import {
 
 import { MAX_LOG } from "../bounds.ts";
 import { Deadline, truncate } from "../deadline.ts";
+import type { Hosts, JobHosts } from "../hosts.ts";
 import {
   describeLosses,
   HostLostError,
   type ProcessScope,
   TeardownError,
-  type VmProvider,
   type VmRole,
 } from "../vm.ts";
 import { compile } from "./compile.ts";
@@ -33,16 +33,15 @@ import { VmPool } from "./vm-pool.ts";
 /**
  * Grades one submission. Never throws; failures are reported in the result.
  *
- * Each attempt uses the provider's {@link VmProvider.forJob} VMs when it has
- * them. If a sandbox host process the job uses is lost, the job is graded
- * again from scratch on fresh ones; losing one again is an
- * `infrastructure_error` for review.
+ * Each attempt has hosts of its own ({@link Hosts.forJob}). If a sandbox
+ * host process the job uses is lost, the job is graded again from scratch
+ * on fresh ones; losing one again is an `infrastructure_error` for review.
  */
-export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobResult> {
-  const first = await attemptFor(provider, spec);
+export async function runJob(hosts: Hosts, spec: JobSpec): Promise<JobResult> {
+  const first = await attemptFor(hosts, spec);
   if (first.lost === undefined) return first.result;
 
-  const second = await attemptFor(provider, spec, first.lost);
+  const second = await attemptFor(hosts, spec, first.lost);
   if (second.lost === undefined) return second.result;
   return {
     ...second.result,
@@ -51,23 +50,15 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
 }
 
 /**
- * One attempt, with the provider's VMs for one job if it has them, in host
- * processes of their own where the job's isolation is `process`.
+ * One attempt, with hosts of its own, a host process per VM where the job's
+ * isolation is `process`.
  */
-async function attemptFor(
-  provider: VmProvider,
-  spec: JobSpec,
-  retried?: string,
-): ReturnType<typeof attempt> {
-  if (provider.forJob === undefined) {
-    const refused = Object.values(spec.isolation).includes("process")
+function attemptFor(hosts: Hosts, spec: JobSpec, retried?: string): ReturnType<typeof attempt> {
+  const refused =
+    !hosts.processes && Object.values(spec.isolation).includes("process")
       ? "process isolation needs a provider that runs VMs in host processes"
       : undefined;
-    return attempt(provider, spec, retried, refused);
-  }
-  const job = provider.forJob(processScopes(spec.isolation));
-  // Which closes it, and never throws.
-  return attempt(job, spec, retried, undefined, () => job.close());
+  return attempt(hosts.forJob(), spec, retried, refused);
 }
 
 /** Where a job's VMs of each role run, for its isolation. */
@@ -88,15 +79,14 @@ interface Ending {
 /**
  * A job's result, or, if a host process was lost, why (and a result to
  * report if final). An attempt `refused` reports why as an infrastructure
- * error. The result is final only once the job's VMs are stopped and
- * `close` has released what they held: if that fails, so does the job.
+ * error. The result is final only once the job's VMs are stopped and its
+ * hosts have released what they held: if that fails, so does the job.
  */
 async function attempt(
-  provider: VmProvider,
+  hosts: JobHosts,
   spec: JobSpec,
   retried: string | undefined,
   refused?: string,
-  close: () => Promise<void> = () => Promise.resolve(),
 ): Promise<{ result: JobResult; lost?: string }> {
   const started = performance.now();
   const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
@@ -137,7 +127,10 @@ async function attempt(
     };
   };
 
-  const leases = new Leases(provider, spec.runtime, { deadline: jobDeadline, release: close });
+  const leases = new Leases(hosts, spec.runtime, {
+    deadline: jobDeadline,
+    scopes: processScopes(spec.isolation),
+  });
   // Compiling gets a VM of its own: tests don't run in it.
   const students = new VmPool({
     leases,

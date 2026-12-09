@@ -39,6 +39,16 @@ function session(settings: Partial<SessionOptions> = {}) {
       done.push(`exited ${vm}`);
       exits.set(vm, exit);
     },
+    rejected: (rejections) => {
+      for (const rejection of rejections) {
+        if ("exit" in rejection) {
+          done.push(`exited ${rejection.ref}`);
+          exits.set(rejection.ref, rejection.exit);
+        } else {
+          done.push(`leaseFailed ${rejection.ref} ${rejection.failure.kind}`);
+        }
+      }
+    },
     lost: (reason) => lost.push(reason),
     operationDone: () => undefined,
     request: () => undefined,
@@ -127,5 +137,15 @@ void describe("HostSession", () => {
     receive({ type: "timeout", timer: "ping" });
     assert.deepEqual(lost, ["stopped answering"]);
     assert.deepEqual(done.slice(-4), ["close", "stop heartbeat", "stop ping", "tearDown"]);
+  });
+
+  void it("takes a grader request as a breach when it runs no graders", () => {
+    const { receive, lost, log } = session();
+    receive({
+      type: "received",
+      message: { t: "req", id: 0, method: "graderRequest", params: { vmId: 0, request: {} } },
+    });
+    assert.deepEqual(lost, ["killed: request for an unknown method"]);
+    assert.deepEqual(log, ["killed a student host process: request for an unknown method"]);
   });
 });

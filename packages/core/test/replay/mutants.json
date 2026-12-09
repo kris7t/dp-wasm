@@ -19,26 +19,26 @@
   },
   {
     "name": "failed-lease-vm-not-disposed",
-    "file": "packages/core/src/owner.ts",
-    "old": "        // It won't be handed out.\n        adopted?.dispose();",
-    "new": ""
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "    this.#out.failed(id, error);\n    this.#dispose(id);\n",
+    "new": "    this.#out.failed(id, error);\n"
   },
   {
-    "name": "give-up-ignored-by-provider",
-    "file": "packages/core/src/remote/session.ts",
-    "old": "        if (vm?.lease === \"pending\") this.#failLease(vm, { kind: \"givenUp\" });\n",
+    "name": "given-up-lease-kept",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "    this.#settle(id, \"givenUp\");\n    this.#out.failed(id, reason);\n",
     "new": ""
   },
   {
     "name": "unconfirmed-does-not-stop-job",
-    "file": "packages/core/src/job/leases.ts",
-    "old": "      this.#scope.close(new TeardownError(detail));",
-    "new": ""
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "    return { unconfirmed: detail };",
+    "new": "    return undefined;"
   },
   {
     "name": "host-loss-without-vm-ignored",
-    "file": "packages/core/src/job/leases.ts",
-    "old": "    provider.onHostLost?.((losses) => {\n      this.#lose(losses);\n    });",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "        this.#lose(this.#hostOf(message.host).role, message.reason);\n",
     "new": ""
   }
 ]

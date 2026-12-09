@@ -21,6 +21,8 @@ export {
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";
 export { compileGraders } from "./job/compile-graders.ts";
+export { JobExpiredError, Leases } from "./job/leases.ts";
+export type { Cleanup, Lease, LeasesOptions } from "./job/leases.ts";
 export { runJob } from "./job/run.ts";
 export { checkPlan } from "./job/plan.ts";
 export type { Checked, Plan } from "./job/plan.ts";
@@ -31,14 +33,22 @@ export { vmOptions } from "./job/vm-options.ts";
 export { LocalVmProvider } from "./local-provider.ts";
 export type { LocalVmProviderOptions } from "./local-provider.ts";
 export { fitOutput } from "./output.ts";
-export { RemoteVmProvider } from "./remote/client.ts";
-export type { RemoteVmProviderOptions } from "./remote/client.ts";
+export { LocalHosts, memoryChannels } from "./hosts.ts";
+export type {
+  HostControl,
+  Hosts,
+  HostStart,
+  JobHosts,
+  LocalHostsOptions,
+  StartedHost,
+} from "./hosts.ts";
 export { HostSession } from "./remote/session.ts";
 export type {
   Ending,
   LeaseFailure,
   LeaseState,
   OperationResult,
+  Rejection,
   SessionMessage,
   SessionOptions,
   SessionOutputs,

@@ -14,40 +14,30 @@ import {
 } from "@dp-wasm/model";
 
 import {
-  abortable,
   checkPlan,
   type CompiledGrader,
   compileGraders,
   type GraderHost,
   type GraderSource,
   HostLostError,
+  type Hosts,
   type JobSpec,
+  LocalHosts,
   LocalVmProvider,
-  messagePortChannel,
   type Plan,
-  type ProcessScope,
-  RemoteVmProvider,
-  RpcPeer,
   runJob,
-  serveVmProvider,
   TeardownError,
   type TestOutcome,
-  type Vm,
-  type VmExit,
   vmOptions,
   type VmOptions,
   type VmOwner,
   type VmProvider,
-  type VmRole,
 } from "@dp-wasm/core";
 import type * as z from "zod";
 
+import { Leases } from "../src/job/leases.ts";
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
-
-/** Both ends of the channels here are trusted. */
-const UNLIMITED = { maxIncomingRequests: Infinity };
-/** A host trusted to make any number of grader requests. */
-const TRUSTED = { graderRequests: Infinity };
+import { JobAttempts, type TestHost, TestHosts, type TestHostsOptions } from "./hosts.ts";
 
 /** Owns a VM leased directly by a test: takes it on as it is. */
 function own(signal: AbortSignal = new AbortController().signal): VmOwner {
@@ -115,8 +105,8 @@ function test(name: string, maxScore: number, run: FakeTest["run"]): FakeTest {
 function setup(graders: Record<string, GraderScript>) {
   const runtime = new FakeRuntime();
   for (const [name, script] of Object.entries(graders)) runtime.graders.set(name, script);
-  const provider = new LocalVmProvider({ adapters: [runtime] });
-  return { runtime, provider };
+  const local = new LocalVmProvider({ adapters: [runtime] });
+  return { runtime, provider: new LocalHosts({ provider: local }), local };
 }
 
 void describe("runJob", () => {
@@ -781,12 +771,11 @@ void describe("runJob", () => {
   void it("reports a VM a host can't confirm tearing down as unconfirmed", async () => {
     const { provider, runtime } = setup({ g: [] });
     runtime.failTeardown = () => true;
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-    const vm = await remote.lease("fake", vmOptions("student", DEFAULT_LIMITS), own());
+    const leases = new Leases(provider.forJob(), "fake");
+    const vm = await leases.lease(vmOptions("student", DEFAULT_LIMITS)).vm;
     vm.dispose();
     assert.equal((await vm.exited).reason, "unconfirmed");
+    await leases.close();
   });
 
   void it("fails a job whose last kept grader VM its host can't confirm tearing down", async () => {
@@ -800,31 +789,27 @@ void describe("runJob", () => {
     // Not the VM that compiles the grader, but the one kept after its test:
     // its host reports that, then closes its channel.
     runtime.failTeardown = (role, index) => role === "grader" && index === 1;
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-    const result = await runJob(remote, spec("S", ["g"]));
+    const result = await runJob(local, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.equal(result.retried, undefined);
     assert.match(result.error ?? "", /what the VM ran may remain/);
   });
 
   void it("disposes of a VM a host was leasing when its channel closed", async () => {
-    const { provider: local, runtime } = setup({ g: [] });
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
+    const { provider, runtime } = setup({ g: [] });
+    const leases = new Leases(provider.forJob(), "fake");
     const options = vmOptions("student", DEFAULT_LIMITS);
-    // The first VM's teardown fails, so the host process closes its channel.
+    // The first VM's teardown fails, so the host closes its channel.
     runtime.failTeardown = (_role, index) => index === 0;
-    const first = await remote.lease("fake", options, own());
+    const first = await leases.lease(options).vm;
     runtime.bootMs.student = 50;
-    const second = remote.lease("fake", options, own());
+    const second = leases.lease(options).vm;
     first.dispose();
-    await assert.rejects(second, HostLostError);
+    await assert.rejects(second, TeardownError);
     await delay(100);
     assert.equal(runtime.booting, 0);
     assert.ok(runtime.vms.every((vm) => vm.torndown));
+    await leases.close();
   });
 
   void it("fails a job whose last kept grader VM can't be torn down", async () => {
@@ -904,8 +889,24 @@ void describe("runJob", () => {
       b: [test("three", 1, check("three"))],
     };
     const run = async (isolation: Partial<Isolation>) => {
-      const { provider, runtime } = setup(graders);
-      const processes = new SimulatedProcesses(provider);
+      const { local, runtime } = setup(graders);
+      const processes: TestHosts = new TestHosts(local, {
+        toHost: (request, host) => {
+          if (request.method === "lease" && host.scope === "vm") {
+            assert.ok(
+              processes.started.every(
+                (other) =>
+                  other === host ||
+                  other.scope !== "vm" ||
+                  other.role !== host.role ||
+                  !other.alive,
+              ),
+              "a VM with a process of its own is leased once the previous one is gone",
+            );
+          }
+          return true;
+        },
+      });
       const result = await runJob(processes, spec("S", ["a", "b"], {}, isolation));
       assert.deepEqual(
         result.tests.map((t) => [t.status, t.feedback]),
@@ -1035,30 +1036,20 @@ void describe("compileGraders", () => {
       ],
     });
     runtime.failTeardown = (role) => role === "grader";
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     const job = spec("S", ["g"]);
-    await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), TeardownError);
+    await assert.rejects(compileGraders(local, "fake", job.graders, job.limits), TeardownError);
   });
 
   void it("fails if the job its grader was compiled in can't be released", async () => {
-    const { provider: local } = setup({
+    const { local } = setup({
       g: [
         test("t", 1, async (host) => {
           await end(host, await begin(host, "t"), 1);
         }),
       ],
     });
-    const provider: VmProvider = {
-      lease: () => Promise.reject(new Error("leases through forJob")),
-      forJob: () => ({
-        lease: (runtime, options, signal) => local.lease(runtime, options, signal),
-        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
-        close: () => Promise.reject(),
-      }),
-      close: () => Promise.resolve(),
-    };
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
+    const provider = new TestHosts(local, { release: () => Promise.reject() });
     const job = spec("S", ["g"]);
     await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), {
       message: /couldn't be released/,
@@ -1066,7 +1057,7 @@ void describe("compileGraders", () => {
   });
 
   void it("fails with a job that can't be released over a lost host", async () => {
-    const { provider: local } = setup({
+    const { local } = setup({
       g: [
         test("t", 1, async (host) => {
           await end(host, await begin(host, "t"), 1);
@@ -1074,18 +1065,9 @@ void describe("compileGraders", () => {
       ],
     });
     // Its one VM's host is lost, and its job's VMs can't be released.
-    const provider: VmProvider = {
-      lease: () => Promise.reject(new Error("leases through forJob")),
-      forJob: () => ({
-        lease: (runtime, options, owner) =>
-          local.lease(runtime, options, {
-            signal: owner.signal,
-            adopt: (vm) => owner.adopt(lostVm(vm)),
-          }),
-        close: () => Promise.reject(new TeardownError("remains")),
-      }),
-      close: () => Promise.resolve(),
-    };
+    const provider = troubledHosts(local, () => "lose", {
+      release: () => Promise.reject(new TeardownError("remains")),
+    });
     const job = spec("S", ["g"]);
     await assert.rejects(compileGraders(provider, "fake", job.graders, job.limits), TeardownError);
   });
@@ -1170,7 +1152,7 @@ void describe("compileGraders", () => {
 
 void describe("LocalVmProvider", () => {
   void it("boots a VM for each lease, and none ahead", async () => {
-    const { runtime, provider } = setup({});
+    const { runtime, local } = setup({});
     const options = {
       role: "student",
       memoryBytes: 1,
@@ -1178,20 +1160,28 @@ void describe("LocalVmProvider", () => {
       payloadBytes: 1,
       artifactBytes: 1,
     } as const;
-    const vm = await provider.lease("fake", options, own());
+    const vm = await local.lease("fake", options, own());
     assert.equal(runtime.boots, 1);
     vm.dispose();
-    await provider.lease("fake", options, own());
+    await local.lease("fake", options, own());
     assert.equal(runtime.boots, 2);
-    await provider.close();
-    await assert.rejects(provider.lease("fake", options, own()), /provider is closed/);
-    await assert.rejects(setup({}).provider.lease("nope", options, own()), /unknown runtime: nope/);
+    await local.close();
+    await assert.rejects(local.lease("fake", options, own()), /provider is closed/);
+    await assert.rejects(setup({}).local.lease("nope", options, own()), /unknown runtime: nope/);
   });
 });
 
-void describe("RemoteVmProvider", () => {
-  void it("runs jobs on a provider across a channel", async () => {
-    const { provider: local } = setup({
+void describe("hosts across a channel", () => {
+  const options = {
+    role: "student",
+    memoryBytes: 1,
+    outputBytes: 1,
+    payloadBytes: 1,
+    artifactBytes: 1,
+  } as const;
+
+  void it("runs jobs on VMs across a channel", async () => {
+    const { provider } = setup({
       g: [
         test("remote", 1, async (host) => {
           const a = await begin(host, "remote");
@@ -1206,11 +1196,7 @@ void describe("RemoteVmProvider", () => {
         }),
       ],
     });
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote: VmProvider = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-
-    const result: JobResult = await runJob(remote, spec("S", ["g"], { testTimeoutMs: 100 }));
+    const result: JobResult = await runJob(provider, spec("S", ["g"], { testTimeoutMs: 100 }));
     assert.equal(result.status, "graded");
     assert.deepEqual(
       result.tests.map((t) => [t.name, t.status]),
@@ -1220,62 +1206,37 @@ void describe("RemoteVmProvider", () => {
       ],
     );
     assert.equal(result.tests[1]?.stdout, "before timeout");
-    await remote.close();
-    port1.close();
   });
 
-  void it("keeps compiled artifacts on the serving side", async () => {
-    const remote = (provider: VmProvider) => {
-      const { port1, port2 } = new MessageChannel();
-      serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-      return new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-    };
-    const options = {
-      role: "student",
-      memoryBytes: 1,
-      outputBytes: 1,
-      payloadBytes: 1,
-      artifactBytes: 1,
-    } as const;
-    const first = remote(setup({}).provider);
-    const second = remote(setup({}).provider);
+  void it("keeps compiled artifacts on the host", async () => {
+    const first = new Leases(setup({}).provider.forJob(), "fake");
+    const second = new Leases(setup({}).provider.forJob(), "fake");
 
-    const compiler = await first.lease("fake", options, own());
+    const compiler = await first.lease(options).vm;
     const compiled = await compiler.compile("SOURCE", "solution.exs", 1_000);
     assert.ok(compiled.ok && compiled.value.ok);
     const { artifact } = compiled.value;
-    assert.ok(!(artifact instanceof Uint8Array), "the bytes stay with the serving side");
+    assert.ok(!(artifact instanceof Uint8Array), "the bytes stay with the host");
     assert.equal(artifact.byteLength, "SOURCE".length);
 
-    const loader = await first.lease("fake", options, own());
+    const loader = await first.lease(options).vm;
     assert.deepEqual(await loader.load(artifact, 1_000, 100), { ok: true, value: undefined });
     const state = await loader.call(bytes("state"));
     assert.ok(state.ok);
     assert.equal(str(state.value), "loaded=SOURCE");
-    const stranger = await second.lease("fake", options, own());
+    const stranger = await second.lease(options).vm;
     const foreign = await stranger.load(artifact, 1_000, 100);
     assert.equal(foreign.ok, false);
     await first.close();
     await second.close();
   });
 
-  void it("exports compiled artifacts when asked, which any VM of the runtime loads", async () => {
-    const remote = (provider: VmProvider, exportArtifacts: boolean) => {
-      const { port1, port2 } = new MessageChannel();
-      serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-      return new RemoteVmProvider(messagePortChannel(port2), { ...TRUSTED, exportArtifacts });
-    };
-    const options = {
-      role: "student",
-      memoryBytes: 1,
-      outputBytes: 1,
-      payloadBytes: 1,
-      artifactBytes: 1,
-    } as const;
-    const first = remote(setup({}).provider, true);
-    const second = remote(setup({}).provider, false);
+  void it("exports compiled artifacts from a host of a single VM, which any VM loads", async () => {
+    const scopes = { student: "vm" } as const;
+    const first = new Leases(setup({}).provider.forJob(), "fake", { scopes });
+    const second = new Leases(setup({}).provider.forJob(), "fake");
 
-    const compiler = await first.lease("fake", options, own());
+    const compiler = await first.lease(options).vm;
     const compiled = await compiler.compile("SOURCE", "solution.exs", 1_000);
     assert.ok(compiled.ok && compiled.value.ok);
     const { artifact } = compiled.value;
@@ -1283,7 +1244,7 @@ void describe("RemoteVmProvider", () => {
     assert.equal(str(artifact), "SOURCE");
     await first.close();
 
-    const loader = await second.lease("fake", options, own());
+    const loader = await second.lease(options).vm;
     assert.deepEqual(await loader.load(artifact, 1_000, 100), { ok: true, value: undefined });
     const state = await loader.call(bytes("state"));
     assert.ok(state.ok);
@@ -1291,26 +1252,11 @@ void describe("RemoteVmProvider", () => {
     await second.close();
   });
 
-  void it("reports VMs as lost with their host when the channel closes", async () => {
-    const { provider: local } = setup({});
-    const { port1, port2 } = new MessageChannel();
-    const serverPeer = new RpcPeer(messagePortChannel(port1), UNLIMITED);
-    serveVmProvider(serverPeer, local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-
-    const vm = await remote.lease(
-      "fake",
-      {
-        role: "student",
-        memoryBytes: 1,
-        outputBytes: 1,
-        payloadBytes: 1,
-        artifactBytes: 1,
-      },
-      own(),
-    );
-    remote.lose("killed for testing");
-    await remote.close();
+  void it("reports VMs as lost with their host when it is killed", async () => {
+    const hosts = new TestHosts(setup({}).local);
+    const leases = new Leases(hosts.forJob(), "fake");
+    const vm = await leases.lease(options).vm;
+    hosts.started[0]?.control?.kill("killed for testing");
     const exit = await vm.exited;
     assert.deepEqual(exit, { reason: "host_lost", detail: "killed for testing" });
     const outcome = await vm.call(bytes("echo:x"));
@@ -1318,196 +1264,69 @@ void describe("RemoteVmProvider", () => {
       ok: false,
       failure: { kind: "host_lost", detail: "killed for testing" },
     });
-    await assert.rejects(
-      remote.lease(
-        "fake",
-        {
-          role: "student",
-          memoryBytes: 1,
-          outputBytes: 1,
-          payloadBytes: 1,
-          artifactBytes: 1,
-        },
-        own(),
-      ),
-      HostLostError,
-    );
-    serverPeer.close();
+    await assert.rejects(leases.lease(options).vm, HostLostError);
+    assert.deepEqual(await leases.close(), {
+      kind: "lost",
+      losses: { student: "killed for testing" },
+    });
   });
 });
 
 type Trouble = "lose" | "stall" | "refuse" | undefined;
 
-/** A VM whose host process is gone: every operation fails with `host_lost`. */
-function lostVm(vm: Vm): Vm {
-  const failure = { ok: false, failure: { kind: "host_lost", detail: "host died" } } as const;
-  vm.dispose();
+/** A host's report that a VM ended with its host lost. */
+function lostReport(vmId: number) {
   return {
-    runtime: vm.runtime,
-    exited: Promise.resolve({ reason: "host_lost", detail: "host died" }),
-    compile: () => Promise.resolve(failure),
-    load: () => Promise.resolve(failure),
-    call: () => Promise.resolve(failure),
-    compileGrader: () => Promise.resolve(failure),
-    runGrader: () => Promise.resolve(failure),
-    recycle: () => Promise.resolve(failure),
-    dispose: () => undefined,
+    t: "evt",
+    name: "exited",
+    params: { vmId, exit: { reason: "host_lost", detail: "host died" } },
   };
-}
-
-/** `vm`, exiting as `exited` says. */
-function withExited(vm: Vm, exited: Promise<VmExit>): Vm {
-  return {
-    runtime: vm.runtime,
-    exited,
-    compile: vm.compile.bind(vm),
-    load: vm.load.bind(vm),
-    call: vm.call.bind(vm),
-    compileGrader: vm.compileGrader.bind(vm),
-    runGrader: vm.runGrader.bind(vm),
-    recycle: vm.recycle.bind(vm),
-    dispose: vm.dispose.bind(vm),
-  };
-}
-
-/** Wraps a provider; `trouble` decides, per lease, whether its host is lost, stalls or refuses. */
-class TroubledProvider implements VmProvider {
-  leases: VmOptions["role"][] = [];
-  readonly #inner: VmProvider;
-  readonly #trouble: (lease: number, options: VmOptions) => Trouble;
-
-  constructor(inner: VmProvider, trouble: (lease: number, options: VmOptions) => Trouble) {
-    this.#inner = inner;
-    this.#trouble = trouble;
-  }
-
-  lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
-    this.leases.push(options.role);
-    const trouble = this.#trouble(this.leases.length, options);
-    if (trouble === "stall") return abortable(new Promise<Vm>(() => undefined), owner.signal);
-    if (trouble === "refuse") {
-      return Promise.reject(new HostLostError({ [options.role]: "no VM in time" }));
-    }
-    if (trouble !== "lose") return this.#inner.lease(runtime, options, owner);
-    return this.#inner.lease(runtime, options, {
-      signal: owner.signal,
-      adopt: (vm) => owner.adopt(lostVm(vm)),
-    });
-  }
-
-  close(): Promise<void> {
-    return this.#inner.close();
-  }
-}
-
-/** Hands out the given providers, one per job attempt, and records which were closed. */
-class JobProviders implements VmProvider {
-  readonly closed: VmProvider[] = [];
-  readonly #providers: VmProvider[];
-
-  constructor(...providers: VmProvider[]) {
-    this.#providers = providers;
-  }
-
-  get attempts(): number {
-    return this.closed.length;
-  }
-
-  forJob(): VmProvider {
-    const provider = this.#providers.shift();
-    if (provider === undefined) throw new Error("no more job attempts expected");
-    return {
-      lease: (runtime, options, signal) => provider.lease(runtime, options, signal),
-      close: () => {
-        this.closed.push(provider);
-        return provider.close();
-      },
-    };
-  }
-
-  lease(): Promise<Vm> {
-    return Promise.reject(new Error("jobs lease through forJob"));
-  }
-
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
 }
 
 /**
- * Runs VMs in simulated host processes: providers served across channels, one
- * per role for the job or one per VM, as `forJob` is asked. A VM with a
- * process of its own reports its exit once the process is gone.
+ * Hosts serving `local`, whose `lease`th lease (counted over the job), by
+ * `trouble`, goes wrong: its VM's host reports it lost as it hands it out
+ * (`lose`), never hands it out (`stall`), or is killed for not handing it
+ * out in time (`refuse`).
  */
-class SimulatedProcesses implements VmProvider {
-  readonly started: { role: VmRole; vms: number; alive: boolean }[] = [];
-  readonly #local: VmProvider;
-
-  constructor(local: VmProvider) {
-    this.#local = local;
-  }
-
-  forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
-    const shared = new Map<VmRole, ReturnType<typeof this.start>>();
-    const own: ReturnType<typeof this.start>[] = [];
-    return {
-      lease: (runtime, options, owner) => {
-        const { role } = options;
-        if ((scopes[role] ?? "job") === "job") {
-          const host = shared.get(role) ?? this.start(role, false);
-          shared.set(role, host);
-          host.process.vms++;
-          return host.remote.lease(runtime, options, owner);
-        }
-        assert.ok(
-          own.every((host) => !host.process.alive || host.process.role !== role),
-          "a VM with a process of its own is leased once the previous one is gone",
-        );
-        const host = this.start(role, true);
-        own.push(host);
-        host.process.vms++;
-        // Its VM ends once its process is gone.
-        return host.remote.lease(runtime, options, {
-          signal: owner.signal,
-          adopt: (vm) =>
-            owner.adopt(
-              withExited(
-                vm,
-                vm.exited.then(async (exit) => {
-                  await host.stop();
-                  return exit;
-                }),
-              ),
-            ),
-        });
-      },
-      close: async () => {
-        for (const host of [...shared.values(), ...own]) await host.stop();
-      },
-    };
-  }
-
-  start(role: VmRole, exportArtifacts: boolean) {
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), this.#local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), { ...TRUSTED, exportArtifacts });
-    const process = { role, vms: 0, alive: true };
-    this.started.push(process);
-    const stop = async () => {
-      process.alive = false;
-      await remote.close();
-      port1.close();
-    };
-    return { remote, process, stop };
-  }
-
-  lease(): Promise<Vm> {
-    return Promise.reject(new Error("jobs lease through forJob"));
-  }
-
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
+function troubledHosts(
+  local: VmProvider,
+  trouble: (lease: number, options: VmOptions) => Trouble,
+  options: TestHostsOptions = {},
+): TestHosts {
+  // By host, the requests whose replies are dropped, or come with a report of a lost host.
+  const stalled = new Map<TestHost, Set<number>>();
+  const lost = new Map<TestHost, Map<number, number>>();
+  return new TestHosts(local, {
+    ...options,
+    toHost: (request, host, lease) => {
+      if (request.method !== "lease") return true;
+      switch (trouble(lease, request.params["options"] as VmOptions)) {
+        case "stall":
+          stalled.set(host, (stalled.get(host) ?? new Set()).add(request.id));
+          return true;
+        case "lose":
+          lost.set(
+            host,
+            (lost.get(host) ?? new Map<number, number>()).set(request.id, request.params.vmId),
+          );
+          return true;
+        case "refuse":
+          host.control?.kill("no VM in time");
+          return false;
+        case undefined:
+          return true;
+      }
+    },
+    fromHost: (message, host) => {
+      const { t, id } = message as { t?: string; id?: number };
+      if (t !== "res" || id === undefined) return true;
+      if (stalled.get(host)?.has(id) === true) return false;
+      const vmId = lost.get(host)?.get(id);
+      if (vmId !== undefined) host.deliver(lostReport(vmId));
+      return true;
+    },
+  });
 }
 
 void describe("runJob after losing a host process", () => {
@@ -1522,23 +1341,21 @@ void describe("runJob after losing a host process", () => {
   };
   /** A job attempt whose `lease`th lease, by `trouble`, goes wrong. */
   const troubled = (trouble: (lease: number, options: VmOptions) => Trouble) =>
-    new TroubledProvider(setup(graders).provider, trouble);
+    troubledHosts(setup(graders).local, trouble);
   const fine = () => setup(graders).provider;
 
   void it("uses VMs for one job, and closes them after it", async () => {
-    const jobs = new JobProviders(fine());
+    const jobs = new JobAttempts(fine());
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "graded");
     assert.equal(jobs.attempts, 1);
   });
 
   void it("fails a graded job whose VMs couldn't be released", async () => {
-    const provider = fine();
-    const unreleased: VmProvider = {
-      lease: (runtime, options, signal) => provider.lease(runtime, options, signal),
-      close: () => Promise.reject(new TeardownError("the sandbox host process may still run")),
-    };
-    const jobs = new JobProviders(unreleased);
+    const unreleased = new TestHosts(setup(graders).local, {
+      release: () => Promise.reject(new TeardownError("the sandbox host process may still run")),
+    });
+    const jobs = new JobAttempts(unreleased);
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.equal(
@@ -1551,7 +1368,7 @@ void describe("runJob after losing a host process", () => {
 
   void it("grades the job again when a student VM's host is lost", async () => {
     // Leases: 1 compiles, 2 compiles the grader, 3 runs its test, 4 is its student VM.
-    const jobs = new JobProviders(
+    const jobs = new JobAttempts(
       troubled((lease) => (lease === 4 ? "lose" : undefined)),
       fine(),
     );
@@ -1564,13 +1381,11 @@ void describe("runJob after losing a host process", () => {
 
   void it("neither publishes nor grades again a job whose release rejected", async () => {
     for (const reason of [undefined, new HostLostError({ student: "gone" })]) {
-      const provider = fine();
-      const unreleased: VmProvider = {
-        lease: (runtime, options, signal) => provider.lease(runtime, options, signal),
+      const unreleased = new TestHosts(setup(graders).local, {
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- what any rejection means is tested
-        close: () => Promise.reject(reason),
-      };
-      const jobs = new JobProviders(unreleased, fine());
+        release: () => Promise.reject(reason),
+      });
+      const jobs = new JobAttempts(unreleased, fine());
       const result = await runJob(jobs, spec("S", ["g"]));
       assert.equal(result.status, "infrastructure_error");
       assert.equal(result.retried, undefined);
@@ -1580,12 +1395,12 @@ void describe("runJob after losing a host process", () => {
 
   void it("grades a job again after a lost host only once its VMs are released", async () => {
     // As above, but closing the job's VMs fails.
-    const lost = troubled((lease) => (lease === 4 ? "lose" : undefined));
-    const unreleased: VmProvider = {
-      lease: (runtime, options, signal) => lost.lease(runtime, options, signal),
-      close: () => Promise.reject(new Error("not released")),
-    };
-    const jobs = new JobProviders(unreleased, fine());
+    const unreleased = troubledHosts(
+      setup(graders).local,
+      (lease) => (lease === 4 ? "lose" : undefined),
+      { release: () => Promise.reject(new Error("not released")) },
+    );
+    const jobs = new JobAttempts(unreleased, fine());
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.equal(
@@ -1597,7 +1412,7 @@ void describe("runJob after losing a host process", () => {
   });
 
   void it("does not turn a host lost during compilation into a compile error", async () => {
-    const jobs = new JobProviders(
+    const jobs = new JobAttempts(
       troubled((lease) => (lease === 1 ? "lose" : undefined)),
       fine(),
     );
@@ -1607,7 +1422,7 @@ void describe("runJob after losing a host process", () => {
   });
 
   void it("abandons the grader when its own host is lost", async () => {
-    const jobs = new JobProviders(
+    const jobs = new JobAttempts(
       troubled((_lease, options) => (options.role === "grader" ? "lose" : undefined)),
       fine(),
     );
@@ -1618,7 +1433,7 @@ void describe("runJob after losing a host process", () => {
 
   void it("reports losing a host again as an infrastructure error", async () => {
     const lose = (lease: number) => (lease === 3 ? "lose" : undefined);
-    const jobs = new JobProviders(troubled(lose), troubled(lose));
+    const jobs = new JobAttempts(troubled(lose), troubled(lose));
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.equal(
@@ -1631,7 +1446,7 @@ void describe("runJob after losing a host process", () => {
 
   void it("records the test whose grader VM couldn't be leased if its host is lost again", async () => {
     const refuse = (lease: number) => (lease === 3 ? "refuse" : undefined);
-    const jobs = new JobProviders(troubled(refuse), troubled(refuse));
+    const jobs = new JobAttempts(troubled(refuse), troubled(refuse));
     const result = await runJob(jobs, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.deepEqual(
@@ -1660,8 +1475,8 @@ void describe("runJob after losing a host process", () => {
     const graders = await compileGraders(setup(scripts).provider, "fake", job.graders, job.limits);
     // Leases: 1 compiles, 2 runs a1, 3 is its student VM.
     const lose = (lease: number) => (lease === 3 ? "lose" : undefined);
-    const attempt = () => new TroubledProvider(setup(scripts).provider, lose);
-    const result = await runJob(new JobProviders(attempt(), attempt()), { ...job, graders });
+    const attempt = () => troubledHosts(setup(scripts).local, lose);
+    const result = await runJob(new JobAttempts(attempt(), attempt()), { ...job, graders });
     assert.equal(result.status, "infrastructure_error");
     assert.deepEqual(
       result.tests.map((t) => [t.grader, t.name, t.status, t.detail]),
@@ -1690,32 +1505,33 @@ void describe("runJob after losing a host process", () => {
     const job = spec("S", ["g"]);
     const graders = await compileGraders(setup(scripts).provider, "fake", job.graders, job.limits);
     /** Grader VMs whose host can be lost, and student VMs slow to stop, so that recording waits. */
-    const attempt = (): VmProvider => {
-      const inner = setup(scripts).provider;
-      return {
-        lease: (runtime, options, owner) => {
-          const wrap = (vm: Vm): Vm => {
-            if (options.role === "student") {
-              return withExited(
-                vm,
-                vm.exited.then(async (exit) => delay(50, exit)),
-              );
-            }
-            const lost = Promise.withResolvers<VmExit>();
+    const attempt = (): Hosts => {
+      const disposals = new Set<number>();
+      let graderVm: { host: TestHost; vmId: number } | undefined;
+      return new TestHosts(setup(scripts).local, {
+        toHost: (request, host) => {
+          if (host.role === "student" && request.method === "dispose") disposals.add(request.id);
+          if (host.role === "grader" && request.method === "lease") {
+            graderVm = { host, vmId: request.params.vmId };
             loseGrader = () => {
-              lost.resolve({ reason: "host_lost", detail: "host died" });
+              graderVm?.host.deliver(lostReport(graderVm.vmId));
             };
-            return withExited(vm, Promise.race([vm.exited, lost.promise]));
-          };
-          return inner.lease(runtime, options, {
-            signal: owner.signal,
-            adopt: (vm) => owner.adopt(wrap(vm)),
-          });
+          }
+          return true;
         },
-        close: () => inner.close(),
-      };
+        fromHost: (message, host) => {
+          if (host.role !== "student") return true;
+          const { t, id, name } = message as { t?: string; id?: number; name?: string };
+          const ending = name === "exited" || (t === "res" && disposals.has(id ?? -1));
+          if (!ending) return true;
+          setTimeout(() => {
+            host.deliver(message);
+          }, 50);
+          return false;
+        },
+      });
     };
-    const result = await runJob(new JobProviders(attempt(), attempt()), { ...job, graders });
+    const result = await runJob(new JobAttempts(attempt(), attempt()), { ...job, graders });
     assert.equal(result.status, "infrastructure_error");
     assert.deepEqual(
       result.tests.map((t) => [t.name, t.status, t.detail]),
@@ -1724,7 +1540,7 @@ void describe("runJob after losing a host process", () => {
   });
 
   void it("grades the job again when a lease reports its host lost", async () => {
-    const jobs = new JobProviders(
+    const jobs = new JobAttempts(
       troubled((lease) => (lease === 2 ? "refuse" : undefined)),
       fine(),
     );
@@ -1734,7 +1550,7 @@ void describe("runJob after losing a host process", () => {
   });
 
   void it("treats running out of job time while leasing as a timeout, not a lost host", async () => {
-    const jobs = new JobProviders(troubled((lease) => (lease === 3 ? "stall" : undefined)));
+    const jobs = new JobAttempts(troubled((lease) => (lease === 3 ? "stall" : undefined)));
     const result = await runJob(jobs, spec("S", ["g"], { jobTimeoutMs: 300 }));
     assert.equal(result.retried, undefined);
     assert.equal(jobs.attempts, 1);
@@ -1985,33 +1801,25 @@ void describe("verdicts", () => {
     assert.equal(result.verdict.kind, "error");
   });
 
-  void it("passes requirements and verdicts through a remote provider", async () => {
-    const { provider: local } = setup({
+  void it("passes requirements and verdicts through a host", async () => {
+    const { provider } = setup({
       g: [ending("gate", 0, pass, true), ending("enough", 2, score(1), 1)],
     });
-    const { port1, port2 } = new MessageChannel();
-    serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
-    try {
-      const job = spec("S", ["g"]);
-      const graders = await compileGraders(remote, "fake", job.graders, job.limits);
-      assert.deepEqual(
-        graders[0]?.plan.tests.map((t) => t.required),
-        [true, 1],
-      );
-      const result = await runJob(remote, { ...job, graders });
-      assert.deepEqual(
-        result.tests.map((t) => [t.status, t.required]),
-        [
-          ["passed", true],
-          ["failed", 1],
-        ],
-      );
-      assert.deepEqual(result.verdict, { kind: "passed" });
-    } finally {
-      await remote.close();
-      port1.close();
-    }
+    const job = spec("S", ["g"]);
+    const graders = await compileGraders(provider, "fake", job.graders, job.limits);
+    assert.deepEqual(
+      graders[0]?.plan.tests.map((t) => t.required),
+      [true, 1],
+    );
+    const result = await runJob(provider, { ...job, graders });
+    assert.deepEqual(
+      result.tests.map((t) => [t.status, t.required]),
+      [
+        ["passed", true],
+        ["failed", 1],
+      ],
+    );
+    assert.deepEqual(result.verdict, { kind: "passed" });
   });
 
   void it("refuses a plan whose required score is above the maximum", async () => {

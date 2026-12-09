@@ -12,8 +12,9 @@ import { promisify } from "node:util";
 
 import {
   type Channel,
+  type HostControl,
   type ProcessScope,
-  RemoteVmProvider,
+  type StartedHost,
   type Teardown,
   type VmRole,
 } from "@dp-wasm/core";
@@ -81,7 +82,7 @@ const EXIT_WAIT_MS = 5_000;
  * The teardown ends {@link Teardown complete} only if that is confirmed by
  * then: whatever waits for the host to be gone must check.
  */
-export class HostProcess {
+export class HostProcess implements StartedHost {
   readonly role: VmRole;
   /** The VMs it runs: a job's VMs of its role, or a single one. */
   readonly scope: ProcessScope;
@@ -97,7 +98,10 @@ export class HostProcess {
   #started: Promise<void> = Promise.resolve();
   #resolveTorndown!: (teardown: Teardown) => void;
   #disposing = false;
-  #provider: RemoteVmProvider | undefined;
+  #channel: Channel | undefined;
+  /** Its session, once attached; what it is told before waits until then. */
+  #session: HostControl | undefined;
+  readonly #untold: ((session: HostControl) => void)[] = [];
 
   constructor(role: VmRole, scope: ProcessScope) {
     this.role = role;
@@ -107,9 +111,33 @@ export class HostProcess {
     });
   }
 
-  get provider(): RemoteVmProvider {
-    if (this.#provider === undefined) throw new Error("host process is not started");
-    return this.#provider;
+  get channel(): Channel {
+    if (this.#channel === undefined) throw new Error("host process is not started");
+    return this.#channel;
+  }
+
+  /** How its session treats it (see `HostSession`). */
+  get session(): StartedHost["session"] {
+    return {
+      // Only grader host processes may send requests: student VMs have
+      // nothing to ask the coordinator.
+      graderRequests: this.role === "grader" ? MAX_GRADER_REQUESTS : 0,
+      // A process for a single VM is gone before the next VM loads what it compiled.
+      exportArtifacts: this.scope === "vm",
+      singleVm: this.scope === "vm",
+      heartbeatMs: HEARTBEAT_MS,
+      vmStopMs: VM_STOP_MS,
+    };
+  }
+
+  attach(session: HostControl): void {
+    this.#session = session;
+    for (const tell of this.#untold.splice(0)) tell(session);
+  }
+
+  #tell(what: (session: HostControl) => void): void {
+    if (this.#session === undefined) this.#untold.push(what);
+    else what(this.#session);
   }
 
   /**
@@ -193,8 +221,10 @@ export class HostProcess {
     child.once("exit", () => {
       // Lost, unless stopped on purpose before: reported at once, not only
       // when the channel closes, as the job may be releasing it already.
-      this.#provider?.exited();
-      this.#tearDown();
+      this.#tell((session) => {
+        session.exited();
+      });
+      this.tearDown();
     });
 
     const input = child.stdio[CHANNEL_FD];
@@ -205,16 +235,18 @@ export class HostProcess {
       launch.log(`killed a ${this.role} host process: ${reason}`);
       this.kill(`killed: ${reason}`);
     };
-    this.#attach(
-      streamChannel(input, child.stdin, {
-        maxMessageBytes: launch.maxMessageBytes,
-        // Messages to a host process are requests, which it reads at once,
-        // and replies to its grader requests.
-        maxQueuedBytes: 2 * launch.maxMessageBytes,
-        onInvalid: invalid,
-      }),
-      launch.log,
-    );
+    this.#channel = streamChannel(input, child.stdin, {
+      maxMessageBytes: launch.maxMessageBytes,
+      // Messages to a host process are requests, which it reads at once,
+      // and replies to its grader requests.
+      maxQueuedBytes: 2 * launch.maxMessageBytes,
+      onInvalid: invalid,
+    });
+    void this.torndown.then((teardown) => {
+      this.#tell((session) => {
+        session.torndown(teardown);
+      });
+    });
     if (cgroup !== null) {
       await cgroup.add(child.pid);
       confined = true;
@@ -270,26 +302,6 @@ export class HostProcess {
     return child;
   }
 
-  #attach(channel: Channel, log: (message: string) => void): void {
-    // Only grader host processes may send requests: student VMs have nothing
-    // to ask the coordinator.
-    const grader = this.role === "grader";
-    this.#provider = new RemoteVmProvider(channel, {
-      role: this.role,
-      graderRequests: grader ? MAX_GRADER_REQUESTS : 0,
-      // A process for a single VM is gone before the next VM loads what it compiled.
-      exportArtifacts: this.scope === "vm",
-      singleVm: this.scope === "vm",
-      heartbeatMs: HEARTBEAT_MS,
-      vmStopMs: VM_STOP_MS,
-      log,
-      tearDown: () => {
-        this.#tearDown();
-      },
-    });
-    void this.torndown.then((teardown) => this.#provider?.torndown(teardown));
-  }
-
   /**
    * Stops the process and releases everything acquired for it (see the
    * class); its VMs report `reason` as why they were lost. Closing the
@@ -298,9 +310,11 @@ export class HostProcess {
    * dropped): a host process exits by itself when it closes.
    */
   kill(reason?: string): void {
-    if (reason === undefined) this.#provider?.stop();
-    else this.#provider?.lose(reason);
-    this.#tearDown();
+    this.#tell((session) => {
+      if (reason === undefined) session.stop();
+      else session.kill(reason);
+    });
+    this.tearDown();
   }
 
   /**
@@ -313,14 +327,17 @@ export class HostProcess {
   }
 
   /**
-   * Releases everything acquired for the host, once. A start in progress
-   * stops at its next step (the host is no longer alive) and is waited for,
-   * so that nothing it acquires is missed.
+   * Releases everything acquired for the host, once, as its session decided
+   * (which has closed the channel). A start in progress stops at its next
+   * step (the host is no longer alive) and is waited for, so that nothing it
+   * acquires is missed.
    */
-  #tearDown(): void {
+  tearDown(): void {
     if (this.#disposing) return;
     this.#disposing = true;
     this.alive = false;
+    // Without a session yet, nothing else closes it.
+    if (this.#session === undefined) this.#channel?.close();
     void this.#started
       .then(() => this.#resources.disposeAsync())
       .then(

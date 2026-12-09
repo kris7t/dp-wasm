@@ -2,25 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import type { HostLosses, Vm, VmOwner } from "@dp-wasm/core";
+import { Leases } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
-
-import type { JobSandbox } from "../src/confinement.ts";
-import type { HostProcess } from "../src/host.ts";
-import { PoolJob } from "../src/pool-job.ts";
-
-/** Owns a VM leased directly: takes it on as it is, and records it. */
-function owner(signal: AbortSignal = new AbortController().signal) {
-  const adopted: Vm[] = [];
-  const own: VmOwner = {
-    signal,
-    adopt: (vm) => {
-      adopted.push(vm);
-      return vm;
-    },
-  };
-  return { own, adopted };
-}
 
 const options = {
   role: "student",
@@ -41,9 +24,11 @@ void describe("ProcessPool", () => {
       const pool = new ProcessPool({ user: { first: 1, last: 1 }, confine: "none" });
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
-          await assert.rejects(pool.lease("popcorn", options, owner().own), {
+          const leases = new Leases(pool.forJob(), "popcorn", { scopes: { student: "vm" } });
+          await assert.rejects(leases.lease(options).vm, {
             message: /^the host process didn't start: spawn EPERM/,
           });
+          await leases.close();
         }
       } finally {
         await pool.close();
@@ -82,37 +67,31 @@ void describe("ProcessPool", () => {
 
   void it("starts no host process for a job once it is closed", async () => {
     const pool = new ProcessPool({ user: "none", confine: "none" });
-    const job = pool.forJob({ student: "vm" });
-    // Takes the job's turn, then gives up before starting a process.
-    await assert.rejects(
-      job.lease("popcorn", options, owner(AbortSignal.abort(new Error("aborted"))).own),
-      {
-        message: "aborted",
-      },
-    );
+    const job = pool.forJob();
+    // Takes the job's turn, then the pool closes before it starts a process.
+    await job.turn(new AbortController().signal);
     await pool.close();
-    await assert.rejects(job.lease("popcorn", options, owner().own), {
+    await assert.rejects(job.start("student", "vm", new AbortController().signal).ready, {
       message: "process pool is closed",
     });
-    await job.close();
+    await job.release();
   });
 
-  void it("closes a job waiting for its turn without waiting for it", async () => {
+  void it("releases a job waiting for its turn without waiting for it", async () => {
     const pool = new ProcessPool({ jobs: 1, user: "none", confine: "none" });
-    // Gets the pool's one turn, then gives up waiting for a process.
-    const first = pool.forJob({ student: "vm" });
-    const aborted = AbortSignal.abort(new Error("aborted"));
-    await assert.rejects(first.lease("popcorn", options, owner(aborted).own), {
-      message: "aborted",
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    // Waits for that turn, until it is closed.
-    const second = pool.forJob({ student: "vm" });
-    const waiting = second.lease("popcorn", options, owner().own);
+    // Gets the pool's one turn.
+    const first = pool.forJob();
+    await first.turn(new AbortController().signal);
+    // Waits for that turn, until it is released.
+    const second = pool.forJob();
+    const waiting = second.turn(new AbortController().signal);
     const timeout = new Promise((resolve) => setTimeout(resolve, 1_000, "pending"));
-    assert.equal(await Promise.race([second.close().then(() => "closed"), timeout]), "closed");
+    assert.equal(
+      await Promise.race([second.release().then(() => "released"), timeout]),
+      "released",
+    );
     await assert.rejects(waiting, { message: "the job's VMs are closed" });
-    await first.close();
+    await first.release();
     await pool.close();
   });
 
@@ -125,38 +104,5 @@ void describe("ProcessPool", () => {
       () => new ProcessPool({ confine: "none", user: { first: 0, last: 5 } }),
       /invalid sandbox user/,
     );
-  });
-});
-
-void describe("PoolJob", () => {
-  void it("reports its host processes lost, VMs or not", async () => {
-    let report: ((losses: HostLosses) => void) | undefined;
-    const host = {
-      role: "student",
-      kill: () => undefined,
-      torndown: new Promise(() => undefined),
-      ready: Promise.resolve(),
-      provider: {
-        onHostLost: (handler: (losses: HostLosses) => void) => {
-          report = handler;
-        },
-      },
-    } as unknown as HostProcess;
-    const job = new PoolJob(
-      {},
-      {
-        turn: () => Promise.resolve(undefined as unknown as JobSandbox),
-        release: () => Promise.resolve(),
-        spawn: () => host,
-        leaseFrom: () => Promise.reject(new Error("no VM")),
-        log: () => undefined,
-      },
-    );
-    const losses: HostLosses[] = [];
-    job.onHostLost((lost) => losses.push(lost));
-    await assert.rejects(job.lease("popcorn", options, owner().own), { message: "no VM" });
-    await host.ready;
-    report?.({ student: "exited" });
-    assert.deepEqual(losses, [{ student: "exited" }]);
   });
 });

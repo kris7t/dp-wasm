@@ -2,14 +2,10 @@
  * The host processes of one job of a process pool, and its turn.
  */
 import {
-  abortable,
-  type HostLosses,
+  type HostStart,
+  type JobHosts,
   type ProcessScope,
-  Slot,
-  type Vm,
-  type VmOptions,
-  type VmOwner,
-  type VmProvider,
+  type StartedHost,
   type VmRole,
 } from "@dp-wasm/core";
 
@@ -24,173 +20,72 @@ export interface JobPool {
   release(sandbox: JobSandbox, hosts: readonly HostProcess[]): Promise<void>;
   /** Starts a host process, unless the pool is closed or has failed. */
   spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess;
-  /** Leases a VM from `host`, within the lease timeout. */
-  leaseFrom(host: HostProcess, runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
+  leaseTimeoutMs: number;
   log: (message: string) => void;
 }
 
 /**
- * Where a job is (see {@link PoolJob}):
- *
- * - `waiting`: it has asked for no turn yet;
- * - `queued`: waiting for a turn, which closing cancels;
- * - `running`: it has a turn, and the sandbox its processes get their users
- *   and cgroups from;
- * - `closed`: no lease succeeds, and what it held is `released`.
+ * The host processes of one job (see `ProcessPool.forJob`), in the sandbox
+ * of its turn: the job (`JobVms`) decides which to start, and when; this
+ * starts them, and releases them all, and its turn, once the job is done.
  */
-type JobPhase =
-  | { kind: "waiting" }
-  | { kind: "queued"; turn: Promise<JobSandbox>; cancel: AbortController }
-  | { kind: "running"; sandbox: JobSandbox }
-  | { kind: "closed"; released: Promise<void> };
-
-/**
- * The host processes of one job (see `ProcessPool.forJob`). It asks for a
- * turn with its first lease (`waiting` to `queued`), and has it once it is
- * `running`; leases that give up waiting leave it queued. Closing it, in any
- * phase, cancels a turn not given yet, kills its processes, and releases
- * its turn once they are torn down; closing again is the same.
- */
-export class PoolJob implements VmProvider {
-  readonly #scopes: Partial<Record<VmRole, ProcessScope>>;
+export class PoolJob implements JobHosts {
+  readonly leaseTimeoutMs: number;
+  readonly log: (message: string) => void;
   readonly #pool: JobPool;
-  #phase: JobPhase = { kind: "waiting" };
+  /** The turn asked for, if one was: its sandbox once given. */
+  #turn: Promise<JobSandbox> | undefined;
+  /** Gives up waiting for the turn once released. */
+  readonly #cancel = new AbortController();
+  #sandbox: JobSandbox | undefined;
   /** Host processes not torn down yet. */
   readonly #hosts = new Set<HostProcess>();
-  /** The process the job's VMs of a role share, if they do. */
-  readonly #shared = new Map<VmRole, HostProcess>();
-  /**
-   * For a role whose VMs have processes of their own: held from starting a
-   * VM's process until it is torn down, and the pool has failed if that
-   * can't be confirmed (see `ProcessPool.#spawn`).
-   */
-  readonly #own: Record<VmRole, Slot> = { student: new Slot(), grader: new Slot() };
-  readonly #lostHandlers: ((losses: HostLosses) => void)[] = [];
+  #released: Promise<void> | undefined;
 
-  constructor(scopes: Partial<Record<VmRole, ProcessScope>>, pool: JobPool) {
-    this.#scopes = scopes;
+  constructor(pool: JobPool) {
     this.#pool = pool;
+    this.leaseTimeoutMs = pool.leaseTimeoutMs;
+    this.log = pool.log;
   }
 
-  /**
-   * The VM is `owner`'s as soon as the host process's client creates it.
-   * With a host of its own, it ends once the coordinator has torn that host
-   * down, and as `unconfirmed` if that can't be confirmed (see `HostSession`).
-   */
-  async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
-    const { role } = options;
-    const ownsHost = (this.#scopes[role] ?? "job") === "vm";
-    const host = ownsHost
-      ? await this.#ownHost(role, owner.signal)
-      : await this.#sharedHost(role, owner.signal);
+  async turn(signal: AbortSignal): Promise<void> {
+    if (this.#released !== undefined) throw closed();
+    const turn = this.#pool.turn(AbortSignal.any([signal, this.#cancel.signal]));
+    this.#turn = turn;
+    this.#sandbox = await turn;
+  }
+
+  start(role: VmRole, scope: ProcessScope, signal: AbortSignal): HostStart {
+    const sandbox = this.#sandbox;
+    let host: HostProcess;
     try {
-      return await this.#pool.leaseFrom(host, runtime, options, owner);
+      if (this.#released !== undefined || sandbox === undefined) throw closed();
+      host = this.#pool.spawn(role, scope, sandbox);
     } catch (error) {
-      // A host of its own serves only this VM. (If it can't be torn down,
-      // the VM, if it got one, ends `unconfirmed`, and the pool fails.)
-      if (ownsHost) host.kill();
-      throw error;
+      const failed = error instanceof Error ? error : new Error(String(error));
+      return { ready: Promise.reject(failed), gone: Promise.resolve() };
     }
-  }
-
-  /** Calls `handler` for each of the job's host processes lost (see `VmProvider.onHostLost`). */
-  onHostLost(handler: (losses: HostLosses) => void): void {
-    this.#lostHandlers.push(handler);
-  }
-
-  close(): Promise<void> {
-    const phase = this.#phase;
-    if (phase.kind === "closed") return phase.released;
-    const released = this.#release(phase);
-    this.#phase = { kind: "closed", released };
-    return released;
-  }
-
-  /** The job's sandbox, once it has its turn. */
-  async #sandbox(signal: AbortSignal | undefined): Promise<JobSandbox> {
-    const phase = this.#phase;
-    switch (phase.kind) {
-      case "closed":
-        throw closed();
-      case "running":
-        return phase.sandbox;
-      case "queued":
-        // The phase moves on before this resumes.
-        await abortable(phase.turn, signal);
-        return this.#sandbox(signal);
-      case "waiting": {
-        const cancel = new AbortController();
-        const queued = { kind: "queued", turn: this.#pool.turn(cancel.signal), cancel } as const;
-        this.#phase = queued;
-        void queued.turn.then(
-          (sandbox) => {
-            if (this.#phase === queued) this.#phase = { kind: "running", sandbox };
-          },
-          () => {
-            // E.g. the pool closed: the next lease asks again.
-            if (this.#phase === queued) this.#phase = { kind: "waiting" };
-          },
-        );
-        return this.#sandbox(signal);
-      }
-    }
-  }
-
-  /** Starts a host process, unless the job is closed (checked right before). */
-  #spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess {
-    if (this.#phase.kind === "closed") throw closed();
-    const host = this.#pool.spawn(role, scope, sandbox);
     this.#hosts.add(host);
-    // Once started, it has a client to report its loss; one that didn't
-    // start fails the lease that started it.
-    host.ready.then(
-      () => {
-        host.provider.onHostLost((losses) => {
-          for (const handler of this.#lostHandlers) handler(losses);
-        });
-      },
-      () => undefined,
-    );
     void host.torndown.then(() => this.#hosts.delete(host));
-    return host;
+    signal.addEventListener(
+      "abort",
+      () => {
+        host.kill();
+      },
+      { once: true },
+    );
+    return { ready: host.ready.then((): StartedHost => host), gone: host.torndown };
   }
 
-  async #sharedHost(role: VmRole, signal: AbortSignal | undefined): Promise<HostProcess> {
-    const host = this.#shared.get(role);
-    if (host !== undefined) return host;
-    const sandbox = await this.#sandbox(signal);
-    // Another lease may have started it meanwhile.
-    let started = this.#shared.get(role);
-    if (started === undefined) {
-      started = this.#spawn(role, "job", sandbox);
-      this.#shared.set(role, started);
-    }
-    return started;
+  release(): Promise<void> {
+    return (this.#released ??= this.#release());
   }
 
-  async #ownHost(role: VmRole, signal: AbortSignal | undefined): Promise<HostProcess> {
-    const sandbox = await this.#sandbox(signal);
-    // Nothing that ran in the role's last VM may run alongside the next.
-    const free = await this.#own[role].take(signal);
-    let host: HostProcess | undefined;
-    try {
-      host = this.#spawn(role, "vm", sandbox);
-      return host;
-    } finally {
-      free(host?.torndown ?? Promise.resolve());
-    }
-  }
-
-  async #release(phase: Exclude<JobPhase, { kind: "closed" }>): Promise<void> {
+  async #release(): Promise<void> {
+    this.#cancel.abort(closed());
     for (const host of this.#hosts) host.kill();
-    let sandbox: JobSandbox | undefined;
-    if (phase.kind === "running") {
-      sandbox = phase.sandbox;
-    } else if (phase.kind === "queued") {
-      phase.cancel.abort(closed());
-      // Settles at once: cancelled, or given just before.
-      sandbox = await phase.turn.catch(() => undefined);
-    }
+    // Given just before, if at all: the turn's wait was given up.
+    const sandbox = await this.#turn?.catch(() => undefined);
     // Without a turn, the job started nothing.
     if (sandbox === undefined) return;
     await this.#pool.release(sandbox, [...this.#hosts]);

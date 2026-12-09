@@ -1,26 +1,24 @@
 /**
- * The observation layer of the `leases` replay: the coordinator's code
- * (`Leases`, `VmScope`, and `RemoteVmProvider` with its `HostSession`), set up as a pool
- * job's, over a channel the replay scripts, driven by a trace's actions;
- * and what it shows of its state, in the model's terms. The only part of
- * the replay that follows the code when it changes.
+ * The observation layer of the `leases` replay: the coordinator's code (a
+ * job's `Leases`, with its `JobVms` core, and the `HostSession` of its
+ * student host), over a channel the replay scripts, driven by a trace's
+ * actions; and what it shows of its state, in the model's terms. The only
+ * part of the replay that follows the code when it changes.
  */
 import assert from "node:assert/strict";
 
-import {
-  type Channel,
-  type HostLosses,
-  HostLostError,
-  RemoteVmProvider,
-  type Vm,
-  type VmExit,
-  type VmOptions,
-  type VmOwner,
-  type VmProvider,
+import type {
+  Channel,
+  HostControl,
+  JobHosts,
+  StartedHost,
+  Vm,
+  VmExit,
+  VmOptions,
 } from "@dp-wasm/core";
 
-import { type Cleanup, Leases } from "../../src/job/leases.ts";
-import type { Lease } from "../../src/owner.ts";
+import type { Outcome as CoreOutcome } from "../../src/job/job-vms.ts";
+import { type Lease, Leases } from "../../src/job/leases.ts";
 import type { C2H, H2C, Outcome, Reason, State } from "./leases-model.ts";
 import type { Driver, Observed } from "./leases-observed.ts";
 
@@ -75,62 +73,23 @@ class ScriptedChannel implements Channel {
   }
 }
 
-/**
- * Sees each lease of `inner`, in order: how it settled, in the model's terms
- * (the model's outcome is the provider's, which the caller may see as given
- * up if the scope closed meanwhile), and how its VM ended.
- */
-class ObservedProvider implements VmProvider {
-  readonly outcomes: Outcome[] = [];
-  readonly exits: (VmExit | undefined)[] = [];
-  readonly #inner: VmProvider;
+const OUTCOMES: Record<CoreOutcome, Outcome> = {
+  pending: "Pending",
+  handedOut: "HandedOut",
+  givenUp: "GivenUp",
+  failedLost: "FailedLost",
+  failedStopped: "FailedStopped",
+  failedError: "FailedError",
+};
 
-  constructor(inner: VmProvider) {
-    this.#inner = inner;
-  }
-
-  lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
-    const id = this.exits.length;
-    this.exits.push(undefined);
-    this.outcomes.push("Pending");
-    const leasing = this.#inner.lease(runtime, options, {
-      signal: owner.signal,
-      adopt: (vm) => {
-        void vm.exited.then((exit) => {
-          this.exits[id] = exit;
-        });
-        return owner.adopt(vm);
-      },
-    });
-    leasing.then(
-      () => {
-        this.outcomes[id] = "HandedOut";
-      },
-      (error: unknown) => {
-        this.outcomes[id] = failure(error, owner.signal);
-      },
-    );
-    return leasing;
-  }
-
-  onHostLost(handler: (losses: HostLosses) => void): void {
-    this.#inner.onHostLost?.(handler);
-  }
-
-  close(): Promise<void> {
-    return this.#inner.close();
-  }
-}
+const RELEASES = {
+  notReleased: "NotReleased",
+  releasing: "Releasing",
+  released: "Released",
+  releaseFailed: "ReleaseFailed",
+} as const;
 
 class GivenUp extends Error {}
-
-/** How a lease failed, in the model's terms. */
-function failure(error: unknown, signal: AbortSignal): Outcome {
-  if (signal.aborted && error === signal.reason) return "GivenUp";
-  if (error instanceof HostLostError) return "FailedLost";
-  if (error instanceof Error && error.message === "its host was stopped") return "FailedStopped";
-  return "FailedError";
-}
 
 const REASONS: Record<VmExit["reason"], Reason> = {
   disposed: "Disposed",
@@ -158,34 +117,59 @@ interface LeaseEntry {
   vm?: Vm;
 }
 
+/**
+ * The job's one student host, as a host process is: started on the job's
+ * first lease (prepared ahead here, as the model starts with it), and
+ * stopped on purpose once the job's VMs are gone, which releasing then
+ * waits for (`PoolJob.release`).
+ */
+class ScriptedHosts implements JobHosts {
+  readonly channel = new ScriptedChannel();
+  control: HostControl | undefined;
+  readonly released = Promise.withResolvers<undefined>();
+  releasing = false;
+
+  turn(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  start() {
+    const host: StartedHost = {
+      channel: this.channel,
+      // A student host process: no grader requests.
+      session: { graderRequests: 0 },
+      attach: (control) => {
+        this.control = control;
+      },
+      tearDown: () => undefined,
+    };
+    return { ready: Promise.resolve(host), gone: new Promise<never>(() => undefined) };
+  }
+
+  release(): Promise<void> {
+    this.releasing = true;
+    this.host.stop();
+    return this.released.promise;
+  }
+
+  get host(): HostControl {
+    assert.ok(this.control, "the host started");
+    return this.control;
+  }
+}
+
 /** The coordinator's code, set up as a pool job's, and driven by a trace's actions. */
 export class Coordinator implements Driver {
-  readonly channel = new ScriptedChannel();
-  readonly provider: RemoteVmProvider;
-  readonly observed: ObservedProvider;
-  readonly leases: Leases;
+  readonly hosts = new ScriptedHosts();
+  readonly channel: ScriptedChannel = this.hosts.channel;
+  readonly leases = new Leases(this.hosts, "fake");
   readonly #leases: LeaseEntry[] = [];
-  #release: "NotReleased" | "Releasing" | "Released" | "ReleaseFailed" = "NotReleased";
-  readonly #released = Promise.withResolvers<undefined>();
-  #cleanup: Cleanup | undefined;
   /** The state before the step being replayed. */
   before!: State;
 
   constructor() {
-    // As `HostProcess` attaches a student host process: no grader requests,
-    // and a breach of the protocol kills it (lost, and the channel closes).
-    this.provider = new RemoteVmProvider(this.channel, { graderRequests: 0 });
-    this.observed = new ObservedProvider(this.provider);
-    // As `PoolJob` releases: it stops the host process on purpose
-    // (`HostProcess.kill()`), then waits for its teardown.
-    this.leases = new Leases(this.observed, "fake", {
-      release: () => {
-        this.#release = "Releasing";
-        this.provider.stop();
-        this.channel.close();
-        return this.#released.promise;
-      },
-    });
+    // The model starts with the host there.
+    this.leases.prepare("student");
   }
 
   init(): void {
@@ -208,15 +192,6 @@ export class Coordinator implements Driver {
     );
   }
 
-  #scopeReason(): unknown {
-    try {
-      this.leases.throwIfStopped();
-      return undefined;
-    } catch (error) {
-      return error;
-    }
-  }
-
   cGiveUp({ id }: { id: number }): void {
     this.#lease(id).giveUp.abort(new GivenUp());
   }
@@ -228,15 +203,12 @@ export class Coordinator implements Driver {
   }
 
   cClose(): void {
-    void this.leases.close().then((cleanup) => {
-      this.#cleanup = cleanup;
-    });
+    void this.leases.close();
   }
 
   cReleased({ ok }: { ok: boolean }): void {
-    if (ok) this.#released.resolve(undefined);
-    else this.#released.reject(new Error("its teardown failed"));
-    this.#release = ok ? "Released" : "ReleaseFailed";
+    if (ok) this.hosts.released.resolve(undefined);
+    else this.hosts.released.reject(new Error("its teardown failed"));
   }
 
   cReceive(): void {
@@ -245,7 +217,7 @@ export class Coordinator implements Driver {
     if (message === "Oversized") {
       // `streamChannel` refuses it from its header: `onInvalid` kills the
       // host (`kill(reason)`), and the channel ends at once.
-      this.provider.lose("killed: a message over the bound");
+      this.hosts.host.kill("killed: a message over the bound");
       this.channel.close();
       this.channel.end();
     } else {
@@ -255,7 +227,7 @@ export class Coordinator implements Driver {
 
   cEof({ exited }: { exited: boolean }): void {
     // `HostProcess` learns of its process exiting (`child.once("exit")`).
-    if (exited) this.provider.exited();
+    if (exited) this.hosts.host.exited();
     // The host closed its end: `streamChannel` closes this one.
     this.channel.close();
   }
@@ -266,13 +238,13 @@ export class Coordinator implements Driver {
 
   cStop(): void {
     // The pool closes: `HostProcess.dispose()`.
-    this.provider.stop();
+    this.hosts.host.stop();
     this.channel.close();
   }
 
   cKill(): void {
     // A bound ran out: `HostProcess.kill(reason)`.
-    this.provider.lose("killed: stopped answering");
+    this.hosts.host.kill("killed: stopped answering");
     this.channel.close();
   }
 
@@ -344,23 +316,25 @@ export class Coordinator implements Driver {
   }
 
   observe(): Observed {
-    const scopeClosed = this.#scopeReason() !== undefined;
+    const { core } = this.leases;
+    const session = this.leases.session(0);
+    assert.ok(session, "the host started");
+    const leases = core.leases();
     return {
-      nextId: this.#leases.length,
-      leases: this.#leases.map((entry, id) => {
-        const exit = this.observed.exits[id];
-        const outcome = this.observed.outcomes[id] ?? "Pending";
-        // The caller gets the VM exactly if the provider handed it out.
-        if (outcome === "Pending")
+      nextId: leases.filter((lease) => lease.requested).length,
+      leases: leases.map(({ outcome, exit }, id) => {
+        const entry = this.#lease(id);
+        // The caller gets the VM exactly if it was handed out.
+        if (outcome === "pending")
           assert.equal(entry.got, "nothing", `lease ${String(id)} is pending`);
         else
           assert.equal(
             entry.got === "vm",
-            outcome === "HandedOut",
+            outcome === "handedOut",
             `lease ${String(id)}: ${outcome}`,
           );
         return {
-          outcome,
+          outcome: OUTCOMES[outcome],
           exit: exit === undefined ? "NoExit" : { tag: "Ended", value: REASONS[exit.reason] },
         };
       }),
@@ -369,12 +343,12 @@ export class Coordinator implements Driver {
         value: r.params.vmId,
       })),
       chanClosed: this.channel.closed,
-      peerClosed: this.provider.session.peerClosed,
+      peerClosed: session.peerClosed,
       ended: this.channel.ended,
-      scopeClosed,
-      closedExit: REASONS[this.provider.closedExit.reason],
-      release: this.#release,
-      cleanup: this.#cleanup === undefined ? "NoCleanup" : CLEANUPS[this.#cleanup.kind],
+      scopeClosed: core.stopped !== undefined,
+      closedExit: REASONS[session.closedExit.reason],
+      release: RELEASES[core.release],
+      cleanup: core.cleanup === undefined ? "NoCleanup" : CLEANUPS[core.cleanup.kind],
     };
   }
 }
