@@ -1,0 +1,44 @@
+[
+  {
+    "name": "unknown-vm-report-ignored",
+    "file": "packages/core/src/remote/client.ts",
+    "old": "          this.lose(\"reported a VM it wasn't asked for\");\n          peer.close();",
+    "new": ""
+  },
+  {
+    "name": "closed-exit-always-lost",
+    "file": "packages/core/src/remote/client.ts",
+    "old": "    return this.#ending !== undefined && \"stopped\" in this.#ending\n      ? { reason: \"disposed\", detail: \"its host was stopped\" }\n      : { reason: \"host_lost\", detail: this.lostReason };",
+    "new": "    return { reason: \"host_lost\", detail: this.lostReason };"
+  },
+  {
+    "name": "disposed-twice",
+    "file": "packages/core/src/remote/client.ts",
+    "old": "    if (this.#currentExit() !== undefined) return;\n    this.#disposing = true;",
+    "new": "    if (this.#exit !== undefined) return;\n    this.#disposing = true;"
+  },
+  {
+    "name": "failed-lease-vm-not-disposed",
+    "file": "packages/core/src/owner.ts",
+    "old": "        // It won't be handed out.\n        adopted?.dispose();",
+    "new": ""
+  },
+  {
+    "name": "give-up-ignored-by-provider",
+    "file": "packages/core/src/remote/client.ts",
+    "old": "      await abortable(leasing, owner.signal);",
+    "new": "      await leasing;"
+  },
+  {
+    "name": "unconfirmed-does-not-stop-job",
+    "file": "packages/core/src/job/leases.ts",
+    "old": "      this.#scope.close(new TeardownError(detail));",
+    "new": ""
+  },
+  {
+    "name": "host-loss-without-vm-ignored",
+    "file": "packages/core/src/job/leases.ts",
+    "old": "    provider.onHostLost?.((losses) => {\n      this.#lose(losses);\n    });",
+    "new": ""
+  }
+]

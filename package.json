@@ -21,6 +21,7 @@
     "format:check": "prettier --check .",
     "test": "node --conditions=source --test \"packages/*/test/*.test.ts\"",
     "test:replay": "node --conditions=source --test \"packages/*/test/replay/*.test.ts\"",
+    "test:mutants": "node packages/core/test/replay/mutants.ts",
     "test:integration": "node --conditions=source --test --test-timeout=300000 \"packages/*/test/integration/*.test.ts\"",
     "check": "npm run format:check && npm run lint && npm run build && npm test",
     "check:spec": "node spec/check.mjs",

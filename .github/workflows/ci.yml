@@ -43,6 +43,7 @@ jobs:
       - run: npm ci
       - run: npm run check:spec
       - run: npm run test:replay
+      - run: npm run test:mutants
 
   integration:
     name: Integration tests
