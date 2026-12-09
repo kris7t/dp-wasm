@@ -12,10 +12,9 @@ import { promisify } from "node:util";
 
 import {
   type Channel,
-  HOST_EXITED,
   type ProcessScope,
   RemoteVmProvider,
-  RpcPeer,
+  type Teardown,
   type VmRole,
 } from "@dp-wasm/core";
 
@@ -26,6 +25,12 @@ import { DISABLED_FEATURES } from "./sandbox-runtime.ts";
 import type { UserId } from "./sandbox-users.ts";
 
 const HEARTBEAT_MS = 5_000;
+/**
+ * How long a disposed VM may take to stop before its host process is killed:
+ * longer than a host process gives a VM's threads before it exits by itself
+ * (see `host-process.ts`).
+ */
+export const VM_STOP_MS = 10_000;
 /**
  * Grader requests a host process may have the coordinator serve at once. A
  * grader makes them one at a time, unless it calls the student VM from
@@ -63,15 +68,11 @@ export interface HostSandbox {
 const EXIT_WAIT_MS = 5_000;
 
 /**
- * How a host's teardown ended: `complete` once nothing of its process can
- * remain and all it held is released; otherwise, why that can't be told
- * (its process may still run, and its user is kept).
- */
-export type Teardown = { complete: true } | { complete: false; reason: string };
-
-/**
  * One sandbox host process, and everything acquired for it: its user, its
- * cgroup, the process. Each is pushed onto a stack as soon as it is
+ * cgroup, the process. What happens to it is decided by its client's
+ * session (see `HostSession`): its ending, its heartbeat, the bound on a
+ * disposed VM stopping, and, for a process of a single VM, the VM's end
+ * once the process is torn down. Each is pushed onto a stack as soon as it is
  * acquired, so whatever ends the host (its exit, a failed start, a kill, the
  * pool closing) unwinds exactly what it holds, in reverse: the process is
  * stopped, then its cgroup emptied and removed, then its user given back,
@@ -96,15 +97,7 @@ export class HostProcess {
   #started: Promise<void> = Promise.resolve();
   #resolveTorndown!: (teardown: Teardown) => void;
   #disposing = false;
-  /**
-   * How the process came to end, as the coordinator first recorded it:
-   * stopped by it on purpose (`kill()` without a reason, or disposing of
-   * it), or lost (killed with a reason, or exited by itself).
-   */
-  #ended: { stopped: true } | { lost: string } | undefined;
   #provider: RemoteVmProvider | undefined;
-  #channel: Channel | undefined;
-  #heartbeat: ReturnType<typeof setInterval> | undefined;
 
   constructor(role: VmRole, scope: ProcessScope) {
     this.role = role;
@@ -198,11 +191,10 @@ export class HostProcess {
       }
     });
     child.once("exit", () => {
-      this.#ended ??= { lost: HOST_EXITED };
-      // Reported at once, not only when the channel closes: the job may be
-      // releasing it already.
-      if ("lost" in this.#ended) this.#provider?.lose(this.#ended.lost);
-      void this.dispose();
+      // Lost, unless stopped on purpose before: reported at once, not only
+      // when the channel closes, as the job may be releasing it already.
+      this.#provider?.exited();
+      this.#tearDown();
     });
 
     const input = child.stdio[CHANNEL_FD];
@@ -221,7 +213,7 @@ export class HostProcess {
         maxQueuedBytes: 2 * launch.maxMessageBytes,
         onInvalid: invalid,
       }),
-      invalid,
+      launch.log,
     );
     if (cgroup !== null) {
       await cgroup.add(child.pid);
@@ -278,37 +270,24 @@ export class HostProcess {
     return child;
   }
 
-  #attach(channel: Channel, invalid: (reason: string) => void): void {
-    this.#channel = channel;
+  #attach(channel: Channel, log: (message: string) => void): void {
     // Only grader host processes may send requests: student VMs have nothing
     // to ask the coordinator.
     const grader = this.role === "grader";
-    const peer = new RpcPeer(channel, {
-      maxIncomingRequests: grader ? MAX_GRADER_REQUESTS : 0,
-      onViolation: invalid,
-    });
-    this.#provider = new RemoteVmProvider(peer, {
+    this.#provider = new RemoteVmProvider(channel, {
       role: this.role,
-      graderRequests: grader,
+      graderRequests: grader ? MAX_GRADER_REQUESTS : 0,
       // A process for a single VM is gone before the next VM loads what it compiled.
       exportArtifacts: this.scope === "vm",
+      singleVm: this.scope === "vm",
+      heartbeatMs: HEARTBEAT_MS,
+      vmStopMs: VM_STOP_MS,
+      log,
+      tearDown: () => {
+        this.#tearDown();
+      },
     });
-    // The main thread of a host process never runs VM code, so it should
-    // always answer; if it doesn't, the process is killed.
-    this.#heartbeat = setInterval(() => {
-      const timer = setTimeout(() => {
-        this.kill("stopped answering");
-      }, HEARTBEAT_MS);
-      peer.request("ping", null).then(
-        () => {
-          clearTimeout(timer);
-        },
-        () => {
-          clearTimeout(timer);
-        },
-      );
-    }, HEARTBEAT_MS);
-    this.#heartbeat.unref();
+    void this.torndown.then((teardown) => this.#provider?.torndown(teardown));
   }
 
   /**
@@ -319,41 +298,42 @@ export class HostProcess {
    * dropped): a host process exits by itself when it closes.
    */
   kill(reason?: string): void {
-    this.#ended ??= reason === undefined ? { stopped: true } : { lost: reason };
-    if (reason !== undefined) this.#provider?.lose(reason);
-    void this.dispose();
+    if (reason === undefined) this.#provider?.stop();
+    else this.#provider?.lose(reason);
+    this.#tearDown();
   }
 
   /**
-   * Releases everything acquired for the host, once; resolves with how that
-   * ended (see {@link torndown}). A start in progress stops at its next step
-   * (the host is no longer alive) and is waited for, so that nothing it
-   * acquires is missed.
+   * Stops the process, as {@link kill} does without a reason; resolves with
+   * how its teardown ended (see {@link torndown}).
    */
   dispose(): Promise<Teardown> {
-    this.#ended ??= { stopped: true };
-    if (!this.#disposing) {
-      this.#disposing = true;
-      this.alive = false;
-      clearInterval(this.#heartbeat);
-      // Said before the channel closes: its closing then tells nothing new.
-      if ("stopped" in this.#ended) this.#provider?.stop();
-      this.#channel?.close();
-      void this.#started
-        .then(() => this.#resources.disposeAsync())
-        .then(
-          (): Teardown =>
-            this.#remaining.length === 0
-              ? { complete: true }
-              : { complete: false, reason: this.#remaining.join("; ") },
-          (error: unknown): Teardown => ({
-            complete: false,
-            reason: `its teardown failed: ${error instanceof Error ? error.message : String(error)}`,
-          }),
-        )
-        .then(this.#resolveTorndown);
-    }
+    this.kill();
     return this.torndown;
+  }
+
+  /**
+   * Releases everything acquired for the host, once. A start in progress
+   * stops at its next step (the host is no longer alive) and is waited for,
+   * so that nothing it acquires is missed.
+   */
+  #tearDown(): void {
+    if (this.#disposing) return;
+    this.#disposing = true;
+    this.alive = false;
+    void this.#started
+      .then(() => this.#resources.disposeAsync())
+      .then(
+        (): Teardown =>
+          this.#remaining.length === 0
+            ? { complete: true }
+            : { complete: false, reason: this.#remaining.join("; ") },
+        (error: unknown): Teardown => ({
+          complete: false,
+          reason: `its teardown failed: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      )
+      .then(this.#resolveTorndown);
   }
 }
 

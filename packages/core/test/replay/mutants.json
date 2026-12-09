@@ -1,21 +1,21 @@
 [
   {
     "name": "unknown-vm-report-ignored",
-    "file": "packages/core/src/remote/client.ts",
-    "old": "          this.lose(\"reported a VM it wasn't asked for\");\n          peer.close();",
+    "file": "packages/core/src/remote/session.ts",
+    "old": "      else if (vmId >= this.#nextId) this.#breach(\"reported a VM it wasn't asked for\");\n",
     "new": ""
   },
   {
     "name": "closed-exit-always-lost",
-    "file": "packages/core/src/remote/client.ts",
-    "old": "    return this.#ending !== undefined && \"stopped\" in this.#ending\n      ? { reason: \"disposed\", detail: \"its host was stopped\" }\n      : { reason: \"host_lost\", detail: this.lostReason };",
-    "new": "    return { reason: \"host_lost\", detail: this.lostReason };"
+    "file": "packages/core/src/remote/session.ts",
+    "old": "    return this.#ending !== undefined && \"stopped\" in this.#ending\n      ? { reason: \"disposed\", detail: \"its host was stopped\" }\n      : { reason: \"host_lost\", detail: this.#lostReason() };",
+    "new": "    return { reason: \"host_lost\", detail: this.#lostReason() };"
   },
   {
     "name": "disposed-twice",
-    "file": "packages/core/src/remote/client.ts",
-    "old": "    if (this.#currentExit() !== undefined) return;\n    this.#disposing = true;",
-    "new": "    if (this.#exit !== undefined) return;\n    this.#disposing = true;"
+    "file": "packages/core/src/remote/session.ts",
+    "old": "    if (vm.exit !== undefined || vm.disposing) return;",
+    "new": "    if (vm.exit !== undefined) return;"
   },
   {
     "name": "failed-lease-vm-not-disposed",
@@ -25,9 +25,9 @@
   },
   {
     "name": "give-up-ignored-by-provider",
-    "file": "packages/core/src/remote/client.ts",
-    "old": "      await abortable(leasing, owner.signal);",
-    "new": "      await leasing;"
+    "file": "packages/core/src/remote/session.ts",
+    "old": "        if (vm?.lease === \"pending\") this.#failLease(vm, { kind: \"givenUp\" });\n",
+    "new": ""
   },
   {
     "name": "unconfirmed-does-not-stop-job",

@@ -25,13 +25,14 @@ export interface Channel {
   close(): void;
 }
 
-const Message = z.union([
+/** A message of the protocol, as sent on a {@link Channel}. */
+export const RpcMessage = z.union([
   z.strictObject({ t: z.literal("req"), id: z.int(), method: z.string(), params: z.unknown() }),
   z.strictObject({ t: z.literal("res"), id: z.int(), ok: z.literal(true), result: z.unknown() }),
   z.strictObject({ t: z.literal("res"), id: z.int(), ok: z.literal(false), error: z.string() }),
   z.strictObject({ t: z.literal("evt"), name: z.string(), params: z.unknown() }),
 ]);
-type Message = z.infer<typeof Message>;
+export type RpcMessage = z.infer<typeof RpcMessage>;
 
 export class RpcClosedError extends Error {
   override name = "RpcClosedError";
@@ -132,7 +133,7 @@ export class RpcPeer {
     this.#channel.close();
   }
 
-  #send(message: Message): void {
+  #send(message: RpcMessage): void {
     try {
       this.#channel.send(message);
     } catch {
@@ -141,7 +142,7 @@ export class RpcPeer {
   }
 
   #receive(raw: unknown): void {
-    const parsed = Message.safeParse(raw);
+    const parsed = RpcMessage.safeParse(raw);
     if (!parsed.success) return; // Ignore garbage; callers time out.
     const message = parsed.data;
     switch (message.t) {

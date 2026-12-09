@@ -1,22 +1,21 @@
 /**
- * Using a {@link VmProvider} served on the other end of an {@link RpcPeer}.
+ * Using VMs served on the other end of a {@link Channel}: a shell around a
+ * {@link HostSession}, which decides everything about them.
  */
 import type * as z from "zod";
 
-import { abortable } from "../deadline.ts";
 import { dispatchGraderRequest, type GraderHost, GraderRequest } from "../grader.ts";
-import { RpcClosedError, type RpcPeer } from "../rpc.ts";
+import { type Address, Mailbox } from "../mailbox.ts";
+import type { Channel } from "../rpc.ts";
 import {
   type Artifact,
   type CompileOutcome,
   type GraderBuild,
   type GraderCode,
   type GraderRun,
-  HOST_EXITED,
   HostLostError,
   type HostLosses,
   type Outcome,
-  reasonOf,
   type Recycled,
   type Vm,
   type VmCallOutcome,
@@ -27,25 +26,32 @@ import {
   type VmRole,
 } from "../vm.ts";
 import {
+  HostSession,
+  type LeaseFailure,
+  type OperationResult,
+  type SessionMessage,
+  type SessionOptions,
+  type SessionTimer,
+  type Teardown,
+} from "./session.ts";
+import {
   type ArtifactRef,
   CallOutcome,
   CompileOutcomeSchema,
-  ExitedEvent,
   GraderBuildOutcome,
-  GraderRequestParams,
   GraderRunOutcome,
   LoadOutcome,
   RecycleOutcome,
-  VmRef,
 } from "./wire.ts";
 
-export interface RemoteVmProviderOptions {
+export interface RemoteVmProviderOptions extends Partial<Omit<SessionOptions, "graderRequests">> {
   /**
-   * Whether the other end may send grader requests, i.e. runs grader VMs.
-   * Without, it may send no request at all: one closes `peer` (see
-   * {@link RpcPeer}). Default true.
+   * Grader requests the other end may have outstanding at once, i.e.
+   * whether it runs grader VMs: with 0, any request it sends breaks the
+   * protocol, and the other end is lost (see {@link HostSession}).
+   * Required, so that each caller decides how far it trusts the other end.
    */
-  graderRequests?: boolean;
+  graderRequests: number;
   /**
    * Whether compiled submissions come back as bytes, which any VM of the
    * runtime can load, rather than as references to bytes the other end
@@ -53,207 +59,234 @@ export interface RemoteVmProviderOptions {
    * outlive the VM that compiled them (see `ProcessScope`). Default false.
    */
   exportArtifacts?: boolean;
-  /** The role of the VMs the other end runs, as its loss is reported. Default `student`. */
-  role?: VmRole;
+  /** Receives notable events, such as the other end being killed. */
+  log?: (message: string) => void;
+  /** Tears the other end down (e.g. kills its process), once it ends. */
+  tearDown?: () => void;
 }
 
-/** A {@link VmProvider} whose VMs live on the other end of `peer`. */
+/** A {@link VmProvider} whose VMs live on the other end of a channel. */
 export class RemoteVmProvider implements VmProvider {
-  readonly #peer: RpcPeer;
-  /**
-   * VMs not ended yet, by id: this end picks the id of each before it asks
-   * for its lease, so whatever the other end reports of a VM is about one
-   * it asked for, or a breach of the protocol.
-   */
-  readonly #vms = new Map<number, RemoteVm>();
-  #nextId = 0;
-  readonly #exportArtifacts: boolean;
-  /**
-   * Why the channel is closing, as this end decided it before closing it:
-   * the other end was lost, or is being stopped on purpose. The first
-   * recorded wins (see {@link lose} and {@link stop}).
-   */
-  #ending: { lost: string } | { stopped: true } | undefined;
+  /** Decides everything; read it to see how things stand. */
+  readonly session: HostSession<RemoteVm>;
+  readonly #post: Address<SessionMessage<RemoteVm>>;
   readonly #role: VmRole;
+  readonly #exportArtifacts: boolean;
   readonly #lostHandlers: ((losses: HostLosses) => void)[] = [];
-  #lostReported = false;
+  readonly #operations = new Map<number, (result: OperationResult) => void>();
+  #nextOperation = 0;
+  readonly #timers = new Map<SessionTimer, ReturnType<typeof setTimeout>>();
 
-  constructor(peer: RpcPeer, options: RemoteVmProviderOptions = {}) {
-    this.#peer = peer;
-    this.#exportArtifacts = options.exportArtifacts ?? false;
+  constructor(channel: Channel, options: RemoteVmProviderOptions) {
+    const mailbox = new Mailbox();
     this.#role = options.role ?? "student";
-    peer.onEvent("exited", (params) => {
-      const event = ExitedEvent.safeParse(params);
-      if (event.success) {
-        const { vmId, exit } = event.data;
-        const vm = this.#vms.get(vmId);
-        if (vm !== undefined) {
+    this.#exportArtifacts = options.exportArtifacts ?? false;
+    const log = options.log ?? (() => undefined);
+    this.session = new HostSession<RemoteVm>(
+      {
+        send: (message) => {
+          try {
+            channel.send(message);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        close: () => {
+          channel.close();
+        },
+        tearDown: () => options.tearDown?.(),
+        leased: (vm) => {
+          vm.leasing.resolve(undefined);
+        },
+        leaseFailed: (vm, failure) => {
+          vm.leasing.reject(failure);
+        },
+        exited: (vm, exit) => {
           vm.markExited(exit);
-        } else if (vmId >= this.#nextId) {
-          // Not a VM it was asked for (one that ended already may be reported again).
-          this.lose("reported a VM it wasn't asked for");
-          peer.close();
-        }
-        return;
-      }
-      // A report this end can't read tells only that the VM ended somehow:
-      // whatever it ran may still run.
-      const vmId = VmRef.safeParse(params).data?.vmId;
-      const vm = vmId === undefined ? undefined : this.#vms.get(vmId);
-      vm?.markExited({ reason: "unconfirmed", detail: "its host's report of its end was invalid" });
-      this.lose("sent an invalid report of a VM's end");
-      peer.close();
+        },
+        lost: (reason) => {
+          const losses = { [this.#role]: reason };
+          for (const handler of this.#lostHandlers.splice(0)) handler(losses);
+        },
+        operationDone: (operation, result) => {
+          const done = this.#operations.get(operation);
+          this.#operations.delete(operation);
+          done?.(result);
+        },
+        request: (id, vm, request) => {
+          void this.#serve(id, vm, request);
+        },
+        startTimer: (timer, ms) => {
+          clearTimeout(this.#timers.get(timer));
+          const handle = setTimeout(() => {
+            this.#timers.delete(timer);
+            this.#post({ type: "timeout", timer });
+          }, ms);
+          // The heartbeat alone doesn't keep a process running.
+          if (timer === "heartbeat") (handle as { unref?: () => void }).unref?.();
+          this.#timers.set(timer, handle);
+        },
+        stopTimer: (timer) => {
+          clearTimeout(this.#timers.get(timer));
+          this.#timers.delete(timer);
+        },
+        log,
+        // The callers' reactions (e.g. `VmScope` closing, which gives up
+        // each lease, then disposes of its VMs) run synchronously, outside the
+        // mailbox: they are done once the current task is.
+        later: (message) => {
+          queueMicrotask(() => {
+            this.#post(message);
+          });
+        },
+      },
+      { ...options, role: this.#role },
+    );
+    this.#post = mailbox.addressOf(this.session);
+    channel.onMessage((message) => {
+      this.#post({ type: "received", message });
     });
-    if (options.graderRequests ?? true) {
-      peer.handle("graderRequest", async (params) => {
-        const { vmId, request } = GraderRequestParams.parse(params);
-        const host = this.#vms.get(vmId)?.graderHost;
-        if (host === undefined) throw new Error("no grader is running in this VM");
-        return dispatchGraderRequest(host, GraderRequest.parse(request));
-      });
-    }
-    peer.onClose(() => {
-      // Recorded when it closes, unless this end decided why before: the
-      // VMs and leases still there all see the same cause.
-      this.#ending ??= { lost: HOST_EXITED };
-      const exit = this.closedExit;
-      for (const vm of [...this.#vms.values()]) vm.markExited(exit);
-      this.#vms.clear();
-      this.#reportLost();
+    channel.onClose(() => {
+      this.#post({ type: "ended" });
     });
   }
 
-  /** Why the other end is gone, as reported to its VMs. */
-  get lostReason(): string {
-    return this.#ending !== undefined && "lost" in this.#ending ? this.#ending.lost : HOST_EXITED;
-  }
-
-  /**
-   * How a VM still there ended once the channel closed: `disposed` if this
-   * end stopped the other on purpose (the closing then tells nothing new;
-   * that it is gone is for whoever tears it down to confirm), else as lost
-   * with it.
-   */
+  /** How a VM still there ends once the channel closes (see {@link HostSession}). */
   get closedExit(): VmExit {
-    return this.#ending !== undefined && "stopped" in this.#ending
-      ? { reason: "disposed", detail: "its host was stopped" }
-      : { reason: "host_lost", detail: this.lostReason };
+    return this.session.closedExit;
   }
 
-  /**
-   * Records why the other end is about to be closed; its VMs report this,
-   * and so does `onHostLost`, once the caller has closed the channel (so
-   * that nothing more is asked of the other end).
-   */
+  /** The other end is lost, killed for `reason` (see {@link HostSession}). */
   lose(reason: string): void {
-    this.#ending ??= { lost: reason };
-    queueMicrotask(() => {
-      this.#reportLost();
-    });
+    this.#post({ type: "kill", reason });
   }
 
-  /** Reports the other end lost, VMs or not, once, if it was. */
-  #reportLost(): void {
-    if (this.#lostReported || this.#ending === undefined || !("lost" in this.#ending)) return;
-    this.#lostReported = true;
-    const losses = { [this.#role]: this.#ending.lost };
-    for (const handler of this.#lostHandlers.splice(0)) handler(losses);
-  }
-
-  /** Records that this end is about to close the channel on purpose, the other end not lost. */
+  /** The other end is stopped on purpose, not lost. */
   stop(): void {
-    this.#ending ??= { stopped: true };
+    this.#post({ type: "stop" });
+  }
+
+  /** The other end's process exited. */
+  exited(): void {
+    this.#post({ type: "exited" });
+  }
+
+  /** The other end was torn down (see {@link RemoteVmProviderOptions.tearDown}). */
+  torndown(teardown: Teardown): void {
+    this.#post({ type: "torndown", teardown });
   }
 
   /**
    * The VM exists here before it is asked for, and is `owner`'s as it is:
-   * whatever
-   * becomes of the lease, it ends, with what the other end reports of it,
-   * or as lost with the other end. One whose lease fails is disposed of by
-   * its owner, which the other end confirms once nothing of it is left.
+   * whatever becomes of the lease, it ends, with what the other end reports
+   * of it, or as lost with the other end. One whose lease fails is disposed
+   * of by its owner, which the other end confirms once nothing of it is left.
    */
   async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
-    const vmId = this.#nextId++;
-    const forget = () => this.#vms.delete(vmId);
-    const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
-    this.#vms.set(vmId, vm);
-    if (this.#peer.closed) vm.markExited(this.closedExit);
-    // Asked for before it is adopted (nothing is awaited in between): an
-    // owner that disposes of it at once asks the other end to after.
-    const leasing = this.#peer.request("lease", { vmId, runtime, options });
+    const vm = new RemoteVm(this, runtime, this.#exportArtifacts);
+    // Asked for before it is adopted: an owner that disposes of it at once
+    // asks the other end to after.
+    this.#post({ type: "lease", ref: vm, runtime, options });
     let adopted: Vm;
     try {
       adopted = owner.adopt(vm);
     } catch (error) {
       // Handed over to no one: still this end's to dispose of (which fails
       // its lease, now of no one's concern).
-      leasing.catch(() => undefined);
+      vm.leasing.promise.catch(() => undefined);
       vm.dispose();
       throw error;
     }
+    const { signal } = owner;
+    const giveUp = () => {
+      this.#post({ type: "giveUp", ref: vm });
+    };
+    if (signal.aborted) giveUp();
+    else signal.addEventListener("abort", giveUp, { once: true });
     try {
-      await abortable(leasing, owner.signal);
-    } catch (error) {
-      if (!(error instanceof RpcClosedError)) throw error;
-      const exit = this.closedExit;
-      if (exit.reason !== "host_lost") throw new Error("its host was stopped", { cause: error });
-      throw new HostLostError({ [options.role]: this.lostReason });
+      await vm.leasing.promise;
+      return adopted;
+    } catch (failure) {
+      throw leaseError(failure as LeaseFailure, signal, options.role);
+    } finally {
+      signal.removeEventListener("abort", giveUp);
     }
-    return adopted;
   }
 
-  /** Calls `handler` once the other end is lost: when that is recorded, or the channel closes. */
+  /** Calls `handler` once the other end is lost (see {@link HostSession}). */
   onHostLost(handler: (losses: HostLosses) => void): void {
     this.#lostHandlers.push(handler);
   }
 
   close(): Promise<void> {
-    this.#peer.close();
+    this.#post({ type: "close" });
     return Promise.resolve();
+  }
+
+  /** Runs an operation on `vm`. */
+  operate(vm: RemoteVm, method: string, params: object): Promise<OperationResult> {
+    const operation = this.#nextOperation++;
+    const { promise, resolve } = Promise.withResolvers<OperationResult>();
+    this.#operations.set(operation, resolve);
+    this.#post({ type: "operation", ref: vm, operation, method, params });
+    return promise;
+  }
+
+  dispose(vm: RemoteVm): void {
+    this.#post({ type: "dispose", ref: vm });
+  }
+
+  /** Serves a grader request of the other end, to the grader running in `vm`. */
+  async #serve(id: number, vm: RemoteVm | undefined, request: unknown): Promise<void> {
+    // Not while the session decides: the grader's code may do anything.
+    await Promise.resolve();
+    let reply: { ok: true; result: unknown } | { ok: false; error: string };
+    try {
+      const host = vm?.graderHost;
+      if (host === undefined) throw new Error("no grader is running in this VM");
+      reply = { ok: true, result: await dispatchGraderRequest(host, GraderRequest.parse(request)) };
+    } catch (error) {
+      reply = { ok: false, error: String(error) };
+    }
+    this.#post({ type: "answer", id, reply });
+  }
+}
+
+/** Why a lease failed, as its caller sees it. */
+function leaseError(failure: LeaseFailure, signal: AbortSignal, role: VmRole): unknown {
+  switch (failure.kind) {
+    case "givenUp":
+      return signal.reason;
+    case "lost":
+      return new HostLostError({ [role]: failure.reason });
+    case "stopped":
+      return new Error("its host was stopped");
+    case "refused":
+      return new Error(failure.error);
   }
 }
 
 class RemoteVm implements Vm {
   readonly runtime: string;
   readonly exited: Promise<VmExit>;
+  /** Settles once the lease does: rejects with a {@link LeaseFailure}. */
+  readonly leasing = Promise.withResolvers<undefined>();
   graderHost: GraderHost | undefined;
-  readonly #peer: RpcPeer;
-  readonly #vmId: number;
-  readonly #forget: () => void;
   readonly #provider: RemoteVmProvider;
   readonly #exportArtifacts: boolean;
-  #resolveExited!: (exit: VmExit) => void;
-  #exit: VmExit | undefined;
-  #disposing = false;
+  readonly #resolveExited: (exit: VmExit) => void;
 
-  constructor(
-    peer: RpcPeer,
-    vmId: number,
-    runtime: string,
-    forget: () => void,
-    provider: RemoteVmProvider,
-    exportArtifacts: boolean,
-  ) {
-    this.#peer = peer;
-    this.#vmId = vmId;
-    this.runtime = runtime;
-    this.#forget = forget;
+  constructor(provider: RemoteVmProvider, runtime: string, exportArtifacts: boolean) {
     this.#provider = provider;
+    this.runtime = runtime;
     this.#exportArtifacts = exportArtifacts;
-    this.exited = new Promise((resolve) => {
-      this.#resolveExited = resolve;
-    });
-  }
-
-  /** Not narrowed by TypeScript across awaits, unlike reading `#exit` directly. */
-  #currentExit(): VmExit | undefined {
-    return this.#exit ?? (this.#disposing ? { reason: "disposed" } : undefined);
+    const { promise, resolve } = Promise.withResolvers<VmExit>();
+    this.exited = promise;
+    this.#resolveExited = resolve;
   }
 
   markExited(exit: VmExit): void {
-    if (this.#exit !== undefined) return;
-    this.#exit = exit;
-    this.#forget();
     this.#resolveExited(exit);
   }
 
@@ -325,25 +358,7 @@ class RemoteVm implements Vm {
   }
 
   dispose(): void {
-    if (this.#currentExit() !== undefined) return;
-    this.#disposing = true;
-    // The other end reports the VM's exit, with its output, before it
-    // confirms that nothing of it is left (if it ever had it).
-    void this.#peer.request("dispose", { vmId: this.#vmId }).then(
-      () => {
-        this.markExited({ reason: "disposed" });
-      },
-      (error: unknown) => {
-        this.markExited(
-          error instanceof RpcClosedError
-            ? this.#provider.closedExit
-            : {
-                reason: "unconfirmed",
-                detail: `its host didn't dispose of it: ${reasonOf(error)}`,
-              },
-        );
-      },
-    );
+    this.#provider.dispose(this);
   }
 
   async #request<T>(
@@ -351,21 +366,14 @@ class RemoteVm implements Vm {
     method: string,
     params: object,
   ): Promise<T | VmOperationFailure> {
-    const stopped = this.#currentExit();
-    if (stopped !== undefined) return exitFailure(stopped);
-    try {
-      const result = await this.#peer.request(method, { vmId: this.#vmId, ...params });
-      const parsed = schema.safeParse(result);
+    const result = await this.#provider.operate(this, method, params);
+    if (result.ok) {
+      const parsed = schema.safeParse(result.result);
       if (parsed.success) return parsed.data;
       return { ok: false, failure: { kind: "protocol_error", detail: `invalid ${method} reply` } };
-    } catch (error) {
-      const exit = this.#currentExit();
-      if (exit !== undefined) return exitFailure(exit);
-      if (error instanceof RpcClosedError) {
-        return exitFailure(this.#provider.closedExit);
-      }
-      return { ok: false, failure: { kind: "crashed", detail: String(error) } };
     }
+    if ("exit" in result) return exitFailure(result.exit);
+    return { ok: false, failure: { kind: "crashed", detail: String(new Error(result.error)) } };
   }
 }
 

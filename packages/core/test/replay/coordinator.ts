@@ -1,6 +1,6 @@
 /**
  * The observation layer of the `leases` replay: the coordinator's code
- * (`Leases`, `VmScope`, `RemoteVmProvider` and `RpcPeer`), set up as a pool
+ * (`Leases`, `VmScope`, and `RemoteVmProvider` with its `HostSession`), set up as a pool
  * job's, over a channel the replay scripts, driven by a trace's actions;
  * and what it shows of its state, in the model's terms. The only part of
  * the replay that follows the code when it changes.
@@ -9,11 +9,9 @@ import assert from "node:assert/strict";
 
 import {
   type Channel,
-  HOST_EXITED,
   type HostLosses,
   HostLostError,
   RemoteVmProvider,
-  RpcPeer,
   type Vm,
   type VmExit,
   type VmOptions,
@@ -174,18 +172,10 @@ export class Coordinator implements Driver {
   before!: State;
 
   constructor() {
-    // As `HostProcess` attaches a student host process: a breach kills it,
-    // with a reason (`kill(reason)`: lost, and the channel closes).
-    const peer = new RpcPeer(this.channel, {
-      maxIncomingRequests: 0,
-      onViolation: (reason) => {
-        this.provider.lose(reason);
-        this.channel.close();
-      },
-    });
-    this.provider = new RemoteVmProvider(peer, { graderRequests: false });
+    // As `HostProcess` attaches a student host process: no grader requests,
+    // and a breach of the protocol kills it (lost, and the channel closes).
+    this.provider = new RemoteVmProvider(this.channel, { graderRequests: 0 });
     this.observed = new ObservedProvider(this.provider);
-    this.peer = peer;
     // As `PoolJob` releases: it stops the host process on purpose
     // (`HostProcess.kill()`), then waits for its teardown.
     this.leases = new Leases(this.observed, "fake", {
@@ -197,8 +187,6 @@ export class Coordinator implements Driver {
       },
     });
   }
-
-  readonly peer: RpcPeer;
 
   init(): void {
     // Nothing to do: the code starts as the model does.
@@ -267,7 +255,7 @@ export class Coordinator implements Driver {
 
   cEof({ exited }: { exited: boolean }): void {
     // `HostProcess` learns of its process exiting (`child.once("exit")`).
-    if (exited) this.provider.lose(HOST_EXITED);
+    if (exited) this.provider.exited();
     // The host closed its end: `streamChannel` closes this one.
     this.channel.close();
   }
@@ -381,7 +369,7 @@ export class Coordinator implements Driver {
         value: r.params.vmId,
       })),
       chanClosed: this.channel.closed,
-      peerClosed: this.peer.closed,
+      peerClosed: this.provider.session.peerClosed,
       ended: this.channel.ended,
       scopeClosed,
       closedExit: REASONS[this.provider.closedExit.reason],

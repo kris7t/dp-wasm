@@ -15,7 +15,6 @@ import {
 
 import type { JobSandbox } from "./confinement.ts";
 import type { HostProcess } from "./host.ts";
-import { HostedVm } from "./hosted-vm.ts";
 
 /** What a {@link PoolJob} gets from its pool. */
 export interface JobPool {
@@ -74,24 +73,18 @@ export class PoolJob implements VmProvider {
   }
 
   /**
-   * The VM is `owner`'s as soon as the host process's client creates it, as
-   * the host's VM ({@link HostedVm}): with a host of its own, it ends once
-   * the coordinator has torn that host down, and as `unconfirmed` if that
-   * can't be confirmed.
+   * The VM is `owner`'s as soon as the host process's client creates it.
+   * With a host of its own, it ends once the coordinator has torn that host
+   * down, and as `unconfirmed` if that can't be confirmed (see `HostSession`).
    */
   async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
     const { role } = options;
-    const { log } = this.#pool;
     const ownsHost = (this.#scopes[role] ?? "job") === "vm";
     const host = ownsHost
       ? await this.#ownHost(role, owner.signal)
       : await this.#sharedHost(role, owner.signal);
-    const hosting: VmOwner = {
-      signal: owner.signal,
-      adopt: (vm) => owner.adopt(new HostedVm(vm, host, { ownsHost, log })),
-    };
     try {
-      return await this.#pool.leaseFrom(host, runtime, options, hosting);
+      return await this.#pool.leaseFrom(host, runtime, options, owner);
     } catch (error) {
       // A host of its own serves only this VM. (If it can't be torn down,
       // the VM, if it got one, ends `unconfirmed`, and the pool fails.)

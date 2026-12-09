@@ -27,6 +27,8 @@ import { Leases } from "../src/job/leases.ts";
 import { VmScope } from "../src/owner.ts";
 
 const UNLIMITED = { maxIncomingRequests: Infinity };
+/** A host trusted to make any number of grader requests. */
+const TRUSTED = { graderRequests: Infinity };
 const options: VmOptions = {
   role: "student",
   memoryBytes: 1,
@@ -134,7 +136,7 @@ function served(provider: VmProvider) {
   const { port1, port2 } = new MessageChannel();
   const server = new RpcPeer(messagePortChannel(port1), UNLIMITED);
   serveVmProvider(server, provider);
-  const client = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+  const client = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
   return { server, client };
 }
 
@@ -277,7 +279,7 @@ void describe("the coordinator's end of a host process", () => {
 
   void it("keeps how a VM ended if its channel closes before its lease is answered", async () => {
     const { channel, sent, deliver, close } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const { own, adopted } = owner();
     const leasing = client.lease("fake", options, own);
     const exit: VmExit = { reason: "output_limit", output: [["stderr", "too much"]] };
@@ -304,7 +306,7 @@ void describe("the coordinator's end of a host process", () => {
   void it("takes a channel it closed on purpose as no lost host", async () => {
     for (const stopped of [true, false]) {
       const { channel, sent, deliver, close } = controlledChannel();
-      const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+      const client = new RemoteVmProvider(channel, TRUSTED);
       const leasing = client.lease("fake", options, owner().own);
       deliver({ t: "res", id: sent[0]?.id, ok: true, result: null });
       const vm = await leasing;
@@ -355,7 +357,7 @@ void describe("the coordinator's end of a host process", () => {
 
   void it("takes a report it can't read as an unconfirmed end", async () => {
     const { channel, sent, deliver } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const { own, adopted } = owner();
     void client.lease("fake", options, own).catch(() => undefined);
     const vmId = sent[0]?.params?.vmId;
@@ -365,7 +367,7 @@ void describe("the coordinator's end of a host process", () => {
 
   void it("gives a VM and its lease the same cause when its host is lost", async () => {
     const { channel, close } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const { own, adopted } = owner();
     const leasing = client.lease("fake", options, own);
     // Lost, and only then stopped, e.g. as its VM is cleaned up.
@@ -392,7 +394,7 @@ void describe("the coordinator's end of a host process", () => {
 
   void it("counts a host that reports a VM it wasn't asked for as lost", async () => {
     const { channel, deliver } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const { own, adopted } = owner();
     void client.lease("fake", options, own).catch(() => undefined);
     deliver({ t: "evt", name: "exited", params: { vmId: 7, exit: { reason: "disposed" } } });
@@ -401,7 +403,7 @@ void describe("the coordinator's end of a host process", () => {
 
   void it("counts a VM its host didn't confirm disposing of as unconfirmed", async () => {
     const { channel, sent, deliver } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const leasing = client.lease("fake", options, owner().own);
     deliver({ t: "res", id: sent[0]?.id, ok: true, result: null });
     const vm = await leasing;
@@ -446,7 +448,7 @@ void describe("what a job's VMs' ends mean", () => {
 
   void it("is lost if its host breaks the protocol while no VM is there", async () => {
     const { channel, deliver } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const client = new RemoteVmProvider(channel, TRUSTED);
     const leases = new Leases(client, "fake", { release: released });
     deliver({ t: "evt", name: "exited", params: { vmId: 7, exit: { reason: "disposed" } } });
     await tick();
@@ -467,7 +469,7 @@ void describe("what a job's VMs' ends mean", () => {
       onClose: () => undefined,
       close: () => undefined,
     };
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED), { role: "grader" });
+    const client = new RemoteVmProvider(channel, { ...TRUSTED, role: "grader" });
     const leases = new Leases(client, "fake", { release: released });
     client.lose("killed: stopped answering");
     client.stop();

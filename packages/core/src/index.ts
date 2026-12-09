@@ -33,8 +33,21 @@ export type { LocalVmProviderOptions } from "./local-provider.ts";
 export { fitOutput } from "./output.ts";
 export { RemoteVmProvider } from "./remote/client.ts";
 export type { RemoteVmProviderOptions } from "./remote/client.ts";
+export { HostSession } from "./remote/session.ts";
+export type {
+  Ending,
+  LeaseFailure,
+  LeaseState,
+  OperationResult,
+  SessionMessage,
+  SessionOptions,
+  SessionOutputs,
+  SessionTimer,
+  Teardown,
+} from "./remote/session.ts";
+export { type Address, type Core, Mailbox } from "./mailbox.ts";
 export { serveVmProvider } from "./remote/serve.ts";
-export { messagePortChannel, RpcClosedError, RpcPeer } from "./rpc.ts";
+export { messagePortChannel, RpcClosedError, RpcMessage, RpcPeer } from "./rpc.ts";
 export { type FreeSlot, Slot } from "./slot.ts";
 export type { Channel, RpcPeerOptions } from "./rpc.ts";
 export { memoryProblem } from "./runtime-info.ts";

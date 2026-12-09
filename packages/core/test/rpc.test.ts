@@ -83,17 +83,20 @@ void describe("RpcPeer", () => {
 });
 
 void describe("RemoteVmProvider", () => {
-  void it("closes on a grader request when it runs no graders", async () => {
-    const reasons: string[] = [];
-    const { server, client, closed, close } = peers({
-      maxIncomingRequests: Infinity,
-      onViolation: (reason) => reasons.push(reason),
+  void it("takes a grader request as a breach when it runs no graders", async () => {
+    const { port1, port2 } = new MessageChannel();
+    const log: string[] = [];
+    const provider = new RemoteVmProvider(messagePortChannel(port1), {
+      graderRequests: 0,
+      log: (message) => log.push(message),
     });
-    const provider = new RemoteVmProvider(server, { graderRequests: false });
+    const lost = new Promise((resolve) => {
+      provider.onHostLost(resolve);
+    });
+    const client = new RpcPeer(messagePortChannel(port2), { maxIncomingRequests: Infinity });
     client.request("graderRequest", { vmId: 0, request: {} }).catch(() => undefined);
-    await closed;
-    assert.deepEqual(reasons, ["request for an unknown method"]);
-    await provider.close();
-    close();
+    assert.deepEqual(await lost, { student: "killed: request for an unknown method" });
+    assert.deepEqual(log, ["killed a student host process: request for an unknown method"]);
+    port2.close();
   });
 });

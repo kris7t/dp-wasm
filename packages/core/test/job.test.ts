@@ -46,6 +46,8 @@ import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fak
 
 /** Both ends of the channels here are trusted. */
 const UNLIMITED = { maxIncomingRequests: Infinity };
+/** A host trusted to make any number of grader requests. */
+const TRUSTED = { graderRequests: Infinity };
 
 /** Owns a VM leased directly by a test: takes it on as it is. */
 function own(signal: AbortSignal = new AbortController().signal): VmOwner {
@@ -781,7 +783,7 @@ void describe("runJob", () => {
     runtime.failTeardown = () => true;
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     const vm = await remote.lease("fake", vmOptions("student", DEFAULT_LIMITS), own());
     vm.dispose();
     assert.equal((await vm.exited).reason, "unconfirmed");
@@ -800,7 +802,7 @@ void describe("runJob", () => {
     runtime.failTeardown = (role, index) => role === "grader" && index === 1;
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     const result = await runJob(remote, spec("S", ["g"]));
     assert.equal(result.status, "infrastructure_error");
     assert.equal(result.retried, undefined);
@@ -811,7 +813,7 @@ void describe("runJob", () => {
     const { provider: local, runtime } = setup({ g: [] });
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     const options = vmOptions("student", DEFAULT_LIMITS);
     // The first VM's teardown fails, so the host process closes its channel.
     runtime.failTeardown = (_role, index) => index === 0;
@@ -1035,7 +1037,7 @@ void describe("compileGraders", () => {
     runtime.failTeardown = (role) => role === "grader";
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     const job = spec("S", ["g"]);
     await assert.rejects(compileGraders(remote, "fake", job.graders, job.limits), TeardownError);
   });
@@ -1206,9 +1208,7 @@ void describe("RemoteVmProvider", () => {
     });
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote: VmProvider = new RemoteVmProvider(
-      new RpcPeer(messagePortChannel(port2), UNLIMITED),
-    );
+    const remote: VmProvider = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
 
     const result: JobResult = await runJob(remote, spec("S", ["g"], { testTimeoutMs: 100 }));
     assert.equal(result.status, "graded");
@@ -1228,7 +1228,7 @@ void describe("RemoteVmProvider", () => {
     const remote = (provider: VmProvider) => {
       const { port1, port2 } = new MessageChannel();
       serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-      return new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+      return new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     };
     const options = {
       role: "student",
@@ -1263,8 +1263,7 @@ void describe("RemoteVmProvider", () => {
     const remote = (provider: VmProvider, exportArtifacts: boolean) => {
       const { port1, port2 } = new MessageChannel();
       serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), provider);
-      const peer = new RpcPeer(messagePortChannel(port2), UNLIMITED);
-      return new RemoteVmProvider(peer, { exportArtifacts });
+      return new RemoteVmProvider(messagePortChannel(port2), { ...TRUSTED, exportArtifacts });
     };
     const options = {
       role: "student",
@@ -1297,7 +1296,7 @@ void describe("RemoteVmProvider", () => {
     const { port1, port2 } = new MessageChannel();
     const serverPeer = new RpcPeer(messagePortChannel(port1), UNLIMITED);
     serveVmProvider(serverPeer, local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
 
     const vm = await remote.lease(
       "fake",
@@ -1491,9 +1490,7 @@ class SimulatedProcesses implements VmProvider {
   start(role: VmRole, exportArtifacts: boolean) {
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), this.#local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED), {
-      exportArtifacts,
-    });
+    const remote = new RemoteVmProvider(messagePortChannel(port2), { ...TRUSTED, exportArtifacts });
     const process = { role, vms: 0, alive: true };
     this.started.push(process);
     const stop = async () => {
@@ -1994,7 +1991,7 @@ void describe("verdicts", () => {
     });
     const { port1, port2 } = new MessageChannel();
     serveVmProvider(new RpcPeer(messagePortChannel(port1), UNLIMITED), local);
-    const remote = new RemoteVmProvider(new RpcPeer(messagePortChannel(port2), UNLIMITED));
+    const remote = new RemoteVmProvider(messagePortChannel(port2), TRUSTED);
     try {
       const job = spec("S", ["g"]);
       const graders = await compileGraders(remote, "fake", job.graders, job.limits);

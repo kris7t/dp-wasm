@@ -115,7 +115,7 @@ These come from building the `leases` model, and are what a new model should fol
 
 ### Structuring the code under verification
 
-- **Extract state machines per actor, as the model draws them, not per class.** Lifecycle code (concurrent, with cancellation, timeouts and an adversary) belongs in a pure core (`step(state, event) → [state, effects]`, one case per model action) with a thin shell for promises, signals, channels and processes. A core must cover the whole of a model component: a pilot that moved only `RemoteVmProvider`'s bookkeeping into a core, leaving the lease lifecycle in promise code around it, added indirection without giving the model or the replay anything they lacked, and was reverted. Straight-line flows (compile, load, call) stay `async`/`await`; parsing stays in the shell.
+- **Extract state machines per actor, as the model draws them, not per class.** Lifecycle code (concurrent, with cancellation, timeouts and an adversary) belongs in a core (a state machine that receives one message at a time, one case per model action, and acts only through its outputs; see [mailbox.ts](../packages/core/src/mailbox.ts)) with a thin shell for promises, signals, channels and processes. A core must cover the whole of a model component: a pilot that moved only `RemoteVmProvider`'s bookkeeping into a core, leaving the lease lifecycle in promise code around it, added indirection without giving the model or the replay anything they lacked, and was reverted. Straight-line flows (compile, load, call) stay `async`/`await`; parsing stays in the shell.
 - **Keep both replays.** A core replay drives the cores with a trace's events and compares their whole state; the end-to-end replay drives the real shells through their public API, and checks the events they feed the cores against the model's actions, not only the outcomes it can observe.
 - **Change the code or the model, never both at once.** Two of the three (model, code, the tests that don't depend on the change) stay fixed and check the third; see [Refactoring the lifecycle](#refactoring-the-lifecycle).
 
@@ -170,17 +170,17 @@ Each step is a commit of its own, and passes the unit tests, `check:spec`, the r
 
 1. The replay's observation layer (no change to the code).
 2. The runtime primitive: the queue, `step`, effects, with tests.
-3. `HostSession`, behind the current `RemoteVmProvider` and `HostProcess` APIs at first.
+3. `HostSession`, behind the current `RemoteVmProvider` and `HostProcess` APIs at first. Its callers are still promise code, whose reactions (`VmScope` giving up each lease as its scope closes) run outside the mailbox: until step 4, the requests that fail as the channel closes settle in a microtask, as they did before.
 4. `JobVms`, with the new job API: `run`, `grade`, `compile` and `compile-graders` move to it; `VmScope`, `Leases`, `VmPool`, `PoolJob` and `VmProvider` go.
 5. `HostServer`, with local VMs through it.
 6. `Pool`.
 7. Phase B: the models, and the core replay.
 
-Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
+Steps 1 to 3 are done. Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
 
 ## Status
 
-The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) covers `Leases`, `VmScope`, `RemoteVmProvider` and `serveVmProvider` for one student host process, honest or compromised, with leasing and disposing as the only requests.
+The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) covers `Leases`, `VmScope`, `HostSession` (behind `RemoteVmProvider`) and `serveVmProvider` for one student host process, honest or compromised, with leasing and disposing as the only requests.
 
 - **Properties:** ten safety properties against any host (e.g. a VM whose lease failed is disposed of; `Cleanup` is `clean` only if no host was lost or in breach of the protocol, no VM's teardown is unconfirmed, and the release fulfilled), and six correctness properties with an honest host (e.g. it is never taken for lost; a VM's end as recorded is how it ended; it reports a VM's exit before confirming its disposal).
 - **Checks:** simulation of 2500 traces per run (2000 weighted, 500 uniform), which take all 20 actions and reach all 95 reachable values of the state; TLC, exhaustively, about 0.65 million states with an honest host (5 s) and 6.6 million with a compromised one (2 min, on 24 cores). Each of twelve bugs seeded into the model fails a check.

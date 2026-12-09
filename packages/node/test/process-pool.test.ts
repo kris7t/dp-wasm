@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import type { HostLosses, Vm, VmExit, VmOwner } from "@dp-wasm/core";
+import type { HostLosses, Vm, VmOwner } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { JobSandbox } from "../src/confinement.ts";
-import type { HostProcess, Teardown } from "../src/host.ts";
-import { HostedVm, VM_STOP_MS, type VmHost } from "../src/hosted-vm.ts";
+import type { HostProcess } from "../src/host.ts";
 import { PoolJob } from "../src/pool-job.ts";
 
 /** Owns a VM leased directly: takes it on as it is, and records it. */
@@ -129,102 +128,7 @@ void describe("ProcessPool", () => {
   });
 });
 
-/** A VM that exits only when told to, from a host that records its kills. */
-function fakeHosted(ownsHost: boolean, teardown: Teardown = { complete: true }) {
-  const { promise: exited, resolve: exit } = Promise.withResolvers<VmExit>();
-  const kills: (string | undefined)[] = [];
-  const host: VmHost = {
-    role: "student",
-    kill: (reason) => kills.push(reason),
-    torndown: Promise.resolve(teardown),
-  };
-  const vm = { runtime: "fake", exited, dispose: () => undefined } as unknown as Vm;
-  const log: string[] = [];
-  const hosted = new HostedVm(vm, host, { ownsHost, log: (message) => log.push(message) });
-  return { hosted, exit, kills, log };
-}
-
-void describe("HostedVm", () => {
-  void it("kills its host process if a disposed VM doesn't stop in time", (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { hosted, kills, log } = fakeHosted(false);
-    hosted.dispose();
-    hosted.dispose();
-    t.mock.timers.tick(VM_STOP_MS - 1);
-    assert.deepEqual(kills, []);
-    t.mock.timers.tick(1);
-    assert.deepEqual(kills, [`killed: a VM didn't stop within ${String(VM_STOP_MS)} ms`]);
-    assert.match(log.join("\n"), /killed a student host process: a VM didn't stop/);
-  });
-
-  void it("leaves its host process alone if a disposed VM stops in time", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { hosted, exit, kills } = fakeHosted(false);
-    hosted.dispose();
-    exit({ reason: "disposed" });
-    assert.deepEqual(await hosted.exited, { reason: "disposed" });
-    t.mock.timers.tick(VM_STOP_MS);
-    assert.deepEqual(kills, []);
-  });
-
-  void it("exits once its own host process is torn down", async () => {
-    const { hosted, exit, kills } = fakeHosted(true);
-    exit({ reason: "crashed" });
-    assert.deepEqual(await hosted.exited, { reason: "crashed" });
-    assert.deepEqual(kills, [undefined]);
-  });
-
-  void it("ends unconfirmed if its own host process's teardown is incomplete", async () => {
-    const { hosted, exit } = fakeHosted(true, { complete: false, reason: "its cgroup remains" });
-    exit({ reason: "disposed" });
-    assert.deepEqual(await hosted.exited, {
-      reason: "unconfirmed",
-      detail: "the sandbox host process may still run: its cgroup remains",
-    });
-  });
-});
-
 void describe("PoolJob", () => {
-  void it("has a VM of a host of its own end with that host's teardown", async () => {
-    const host = {
-      role: "student",
-      kill: () => undefined,
-      torndown: Promise.resolve({ complete: false, reason: "its cgroup remains" }),
-      ready: Promise.resolve(),
-      provider: { onHostLost: () => undefined },
-    } as unknown as HostProcess;
-    const exit = Promise.withResolvers<VmExit>();
-    const vm = {
-      runtime: "fake",
-      exited: exit.promise,
-      dispose: () => {
-        exit.resolve({ reason: "disposed" });
-      },
-    } as unknown as Vm;
-    const job = new PoolJob(
-      { student: "vm" },
-      {
-        turn: () => Promise.resolve(undefined as unknown as JobSandbox),
-        release: () => Promise.resolve(),
-        spawn: () => host,
-        // The host's client creates the VM, then the lease fails.
-        leaseFrom: (_host, _runtime, _options, hosting) => {
-          hosting.adopt(vm);
-          return Promise.reject(new Error("no VM"));
-        },
-        log: () => undefined,
-      },
-    );
-    const { own, adopted } = owner();
-    await assert.rejects(job.lease("popcorn", options, own), { message: "no VM" });
-    // Its owner disposes of it: it ended once its host was torn down, or not.
-    adopted[0]?.dispose();
-    assert.deepEqual(await adopted[0]?.exited, {
-      reason: "unconfirmed",
-      detail: "the sandbox host process may still run: its cgroup remains",
-    });
-  });
-
   void it("reports its host processes lost, VMs or not", async () => {
     let report: ((losses: HostLosses) => void) | undefined;
     const host = {

@@ -8,6 +8,8 @@ import { streamChannel } from "../src/ipc-channel.ts";
 
 const limits = { maxMessageBytes: 1_000_000, maxQueuedBytes: 1_000_000 };
 const UNLIMITED = { maxIncomingRequests: Infinity };
+/** A host trusted to make any number of grader requests. */
+const TRUSTED = { graderRequests: Infinity };
 const options = {
   role: "student",
   memoryBytes: 1,
@@ -102,7 +104,8 @@ void describe("a host process's last report", () => {
       UNLIMITED,
     );
     const client = new RemoteVmProvider(
-      new RpcPeer(streamChannel(toClient.readable, toServer.writable, limits), UNLIMITED),
+      streamChannel(toClient.readable, toServer.writable, limits),
+      TRUSTED,
     );
     // A VM whose teardown its host can't confirm: it reports that, and closes.
     const ended = Promise.withResolvers<VmExit>();
