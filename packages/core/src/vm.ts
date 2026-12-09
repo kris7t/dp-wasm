@@ -198,8 +198,13 @@ export interface VmOwner {
 export interface RuntimeAdapter {
   readonly id: string;
   /**
-   * Boots a VM, which `owner` adopts as soon as it exists; resolves with the
-   * adopted VM once it is booted (see {@link VmProvider.lease}).
+   * Boots a VM, which `owner` adopts as soon as it exists (see
+   * {@link VmOwner}); resolves with the adopted VM once it can be used;
+   * rejects if it can't, or once `owner.signal` aborts. It settles only once
+   * it adopts nothing more: whoever cleans up after it relies on that.
+   * Either way, the VM `owner` adopted is its to dispose of, and its end
+   * tells how it ended. A host boots each VM when it is leased (see
+   * `serveHost`).
    */
   boot(options: VmOptions, owner: VmOwner): Promise<Vm>;
 }
@@ -211,25 +216,6 @@ export interface RuntimeAdapter {
  * artifacts it compiles (see {@link Artifact}).
  */
 export type ProcessScope = "job" | "vm";
-
-/**
- * Source of fresh VMs in a host: boots them in its realm
- * (`LocalVmProvider`), which `serveVmProvider` serves to the coordinator.
- */
-export interface VmProvider {
-  /**
-   * Boots or hands out a VM for `owner`, which adopts it as soon as it
-   * exists (see {@link VmOwner}). Resolves with the adopted VM once it can
-   * be used; rejects if it can't: with {@link HostLostError} if the process
-   * that would run it is lost (or, for providers that bound it, takes too
-   * long to hand out the VM), or with `owner.signal`'s reason once it is
-   * aborted. It settles only once it adopts nothing more: whoever cleans up
-   * after it relies on that. Either way, the VMs `owner` adopted are its to
-   * dispose of, and their ends tell how they ended.
-   */
-  lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm>;
-  close(): Promise<void>;
-}
 
 /**
  * Host processes that were lost, by the role of the VMs they run (or would

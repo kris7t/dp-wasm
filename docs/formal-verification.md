@@ -172,15 +172,15 @@ Each step is a commit of its own, and passes the unit tests, `check:spec`, the r
 2. The runtime primitive: the queue, `step`, effects, with tests.
 3. `HostSession`, behind the current `RemoteVmProvider` and `HostProcess` APIs at first. Its callers are still promise code, whose reactions (`VmScope` giving up each lease as its scope closes) run outside the mailbox: until step 4, the requests that fail as the channel closes settle in a microtask, as they did before.
 4. `JobVms`, with the new job API: `run`, `grade`, `compile` and `compile-graders` move to it; `VmScope`, `Leases`, `VmPool`, `PoolJob` and `VmProvider` go. Done as: `JobVms` decides the leases, the job's turn and hosts (shared, or one per VM, one at a time) and the cleanup; `Leases` stays as its shell, with the API the job's code had; jobs get hosts from `Hosts` (`ProcessPool`, or `LocalHosts` in this realm: one path for local VMs already, through `serveVmProvider` until step 5); `VmProvider` stays on the hosts' side until then. `VmPool` (the slot, and keeping a VM for the next test) stays edge code for now: the model has no `Slot` yet, and it moves into `JobVms` with it. The model starts with its host there, which the replay gets by preparing the job's host ahead (`Leases.prepare`). A session reports the requests that fail together as one batch, so that the job learns of all of them before it acts on any, as the model's `settle` does.
-5. `HostServer`, with local VMs through it.
+5. `HostServer`, with local VMs through it. Done: `HostServer` decides what becomes of each VM a host serves (`host.qnt`'s steps), and its shell `serveHost` boots them with runtime adapters and runs their operations; `serveVmProvider`, `LocalVmProvider`, `VmProvider` and `RpcPeer` (whose two sides the two cores now keep) are gone. The replay still scripts the host; the job tests run every VM through it.
 6. `Pool`.
 7. Phase B: the models, and the core replay.
 
-Steps 1 to 4 are done. Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
+Steps 1 to 5 are done. Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
 
 ## Status
 
-The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) covers `JobVms` (behind `Leases`), `HostSession` and `serveVmProvider` for one student host process, honest or compromised, with leasing and disposing as the only requests.
+The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) covers `JobVms` (behind `Leases`), `HostSession` and `HostServer` for one student host process, honest or compromised, with leasing and disposing as the only requests.
 
 - **Properties:** ten safety properties against any host (e.g. a VM whose lease failed is disposed of; `Cleanup` is `clean` only if no host was lost or in breach of the protocol, no VM's teardown is unconfirmed, and the release fulfilled), and six correctness properties with an honest host (e.g. it is never taken for lost; a VM's end as recorded is how it ended; it reports a VM's exit before confirming its disposal).
 - **Checks:** simulation of 2500 traces per run (2000 weighted, 500 uniform), which take all 20 actions and reach all 95 reachable values of the state; TLC, exhaustively, about 0.65 million states with an honest host (5 s) and 6.6 million with a compromised one (2 min, on 24 cores). Each of twelve bugs seeded into the model fails a check.
@@ -197,12 +197,12 @@ In order:
 3. **TLC in CI,** on the small instances, with Java; then **liveness** under fairness: `Leases.close()` settles against any host; every request to an honest host gets its reply.
 4. **More replay configurations:**
 
-   | Coordinator side         | Host side                                      | Channel                                        | Traces        | Checks                                                       |
-   | ------------------------ | ---------------------------------------------- | ---------------------------------------------- | ------------- | ------------------------------------------------------------ |
-   | scripted                 | real (`serveVmProvider` with the fake runtime) | in memory                                      | honest        | the host's code when it isn't hijacked                       |
-   | real                     | real                                           | in memory                                      | honest        | both sides together                                          |
-   | real                     | real, in a host process                        | real (pipes, frames)                           | honest        | the same across a process boundary, in the integration tests |
-   | scripted sender/receiver | —                                              | real (`frames.ts`, `ipc-channel.ts`, `rpc.ts`) | channel model | the transport, with chunk boundaries chosen by the trace     |
+   | Coordinator side         | Host side                                | Channel                                        | Traces        | Checks                                                       |
+   | ------------------------ | ---------------------------------------- | ---------------------------------------------- | ------------- | ------------------------------------------------------------ |
+   | scripted                 | real (`serveHost` with the fake runtime) | in memory                                      | honest        | the host's code when it isn't hijacked                       |
+   | real                     | real                                     | in memory                                      | honest        | both sides together                                          |
+   | real                     | real, in a host process                  | real (pipes, frames)                           | honest        | the same across a process boundary, in the integration tests |
+   | scripted sender/receiver | —                                        | real (`frames.ts`, `ipc-channel.ts`, `rpc.ts`) | channel model | the transport, with chunk boundaries chosen by the trace     |
 
 5. **The channel model:** a sender's messages, cut into frames, arrive as byte chunks of any size; the receiver gets each whole, once, in order, up to a close; it refuses a message over the bound from its header, and closes; an incomplete frame at close is never delivered; each side queues within its bounds (16 requests at once for a grader host, none for a sandbox host).
 6. **Extend the `leases` model:** VM operations (compile, load, call, recycle) with their outcomes and output limits, grader requests, and `Slot` (a job's VMs of a role hold its slot one at a time; every slot taken is freed).

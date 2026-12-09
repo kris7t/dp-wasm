@@ -148,4 +148,21 @@ void describe("HostSession", () => {
     assert.deepEqual(lost, ["killed: request for an unknown method"]);
     assert.deepEqual(log, ["killed a student host process: request for an unknown method"]);
   });
+
+  void it("takes more grader requests at once than allowed as a breach", () => {
+    const { receive, lost } = session({ graderRequests: 2 });
+    const ask = (id: number) => {
+      receive({
+        type: "received",
+        message: { t: "req", id, method: "graderRequest", params: { vmId: 0, request: {} } },
+      });
+    };
+    ask(0);
+    ask(1);
+    receive({ type: "answer", id: 0, reply: { ok: true, result: null } });
+    ask(2);
+    assert.deepEqual(lost, []);
+    ask(3);
+    assert.deepEqual(lost, ["killed: more than 2 requests at once"]);
+  });
 });

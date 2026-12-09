@@ -4,11 +4,10 @@
  * ({@link LocalHosts}). Either way the coordinator talks to a host over a
  * channel, through its session (see `HostSession`).
  */
-import { LocalVmProvider } from "./local-provider.ts";
-import { serveVmProvider } from "./remote/serve.ts";
+import { serveHost } from "./remote/serve.ts";
 import type { SessionOptions, Teardown } from "./remote/session.ts";
-import { type Channel, RpcPeer } from "./rpc.ts";
-import type { ProcessScope, RuntimeAdapter, VmProvider, VmRole } from "./vm.ts";
+import type { Channel } from "./rpc.ts";
+import type { ProcessScope, RuntimeAdapter, VmRole } from "./vm.ts";
 
 /** Where jobs get their hosts. */
 export interface Hosts {
@@ -85,9 +84,7 @@ export interface HostControl {
 
 export interface LocalHostsOptions {
   /** Runtimes to boot VMs of. */
-  adapters?: readonly RuntimeAdapter[];
-  /** Or the provider a host serves VMs from (e.g. one wrapping adapters, in tests). */
-  provider?: VmProvider;
+  adapters: readonly RuntimeAdapter[];
 }
 
 /**
@@ -98,10 +95,10 @@ export interface LocalHostsOptions {
  */
 export class LocalHosts implements Hosts {
   readonly processes = false;
-  readonly #provider: VmProvider;
+  readonly #adapters: readonly RuntimeAdapter[];
 
   constructor(options: LocalHostsOptions) {
-    this.#provider = options.provider ?? new LocalVmProvider({ adapters: options.adapters ?? [] });
+    this.#adapters = options.adapters;
   }
 
   forJob(): JobHosts {
@@ -114,7 +111,7 @@ export class LocalHosts implements Hosts {
           const error = new Error("the job's VMs are closed");
           return { ready: Promise.reject(error), gone: Promise.resolve() };
         }
-        const host = serveLocally(this.#provider, scope);
+        const host = serveLocally(this.#adapters, scope);
         stops.push(host.stop);
         signal.addEventListener("abort", host.stop, { once: true });
         return { ready: Promise.resolve(host.started), gone: host.gone };
@@ -128,10 +125,10 @@ export class LocalHosts implements Hosts {
   }
 }
 
-/** Serves `provider` over an in-memory channel. */
-function serveLocally(provider: VmProvider, scope: ProcessScope) {
+/** Serves VMs of `adapters` over an in-memory channel. */
+function serveLocally(adapters: readonly RuntimeAdapter[], scope: ProcessScope) {
   const [coordinator, host] = memoryChannels();
-  serveVmProvider(new RpcPeer(host, { maxIncomingRequests: Infinity }), provider);
+  serveHost(host, { adapters });
   const gone = Promise.withResolvers<undefined>();
   let control: HostControl | undefined;
   let stopped = false;

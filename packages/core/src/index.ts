@@ -30,8 +30,6 @@ export type { CompiledGrader, Grader, GraderSource, JobSpec } from "./job/spec.t
 export { plansOf, summarize } from "./job/verdict.ts";
 export type { GraderPlans, JobOutcome } from "./job/verdict.ts";
 export { vmOptions } from "./job/vm-options.ts";
-export { LocalVmProvider } from "./local-provider.ts";
-export type { LocalVmProviderOptions } from "./local-provider.ts";
 export { fitOutput } from "./output.ts";
 export { LocalHosts, memoryChannels } from "./hosts.ts";
 export type {
@@ -56,10 +54,13 @@ export type {
   Teardown,
 } from "./remote/session.ts";
 export { type Address, type Core, Mailbox } from "./mailbox.ts";
-export { serveVmProvider } from "./remote/serve.ts";
-export { messagePortChannel, RpcClosedError, RpcMessage, RpcPeer } from "./rpc.ts";
+export { serveHost } from "./remote/serve.ts";
+export type { ServeHostOptions } from "./remote/serve.ts";
+export { HostServer } from "./remote/server.ts";
+export type { Reply, ServerMessage, ServerOutputs } from "./remote/server.ts";
+export { messagePortChannel, RpcMessage } from "./rpc.ts";
 export { type FreeSlot, Slot } from "./slot.ts";
-export type { Channel, RpcPeerOptions } from "./rpc.ts";
+export type { Channel } from "./rpc.ts";
 export { memoryProblem } from "./runtime-info.ts";
 export type { RuntimeInfo } from "./runtime-info.ts";
 export { describeLosses, HOST_EXITED, HostLostError, hostName, TeardownError } from "./vm.ts";
@@ -83,6 +84,5 @@ export type {
   VmOptions,
   VmOutputChunk,
   VmOwner,
-  VmProvider,
   VmRole,
 } from "./vm.ts";

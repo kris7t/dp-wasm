@@ -5,7 +5,7 @@
  */
 import { createWriteStream } from "node:fs";
 
-import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
+import { serveHost } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
@@ -76,19 +76,16 @@ function workerBooted(worker: Worker): void {
   worker.seal();
 }
 
-// One VM at a time, booted when leased: a VM booting next to a running one
-// would take CPU from its student code (see `JobCgroup`), and one booting
-// before the last one's threads have stopped would need memory for both.
-const provider = new LocalVmProvider({
-  adapters: [new PopcornRuntime({ workerStopped, workerBooted })],
-});
 // The coordinator is trusted: what it sends is not limited.
 const channel = streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD }), {
   maxMessageBytes: Infinity,
   maxQueuedBytes: Infinity,
 });
-const peer = new RpcPeer(channel, { maxIncomingRequests: Infinity });
-serveVmProvider(peer, provider);
-peer.onClose(() => {
-  void provider.close().finally(() => process.exit(0));
+// One VM at a time, booted when leased: a VM booting next to a running one
+// would take CPU from its student code (see `JobCgroup`), and one booting
+// before the last one's threads have stopped would need memory for both.
+// Once the channel closes, this process exits, which ends its VMs.
+serveHost(channel, {
+  adapters: [new PopcornRuntime({ workerStopped, workerBooted })],
+  onClosed: () => process.exit(0),
 });

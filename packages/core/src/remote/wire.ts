@@ -1,5 +1,5 @@
 /**
- * Messages between a `RemoteVmProvider` and `serveVmProvider`.
+ * Messages between the coordinator (`HostSession`) and a host (`HostServer`).
  * The client validates everything it receives with these: the serving side
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
@@ -17,7 +17,7 @@ export const VmOptionsSchema = z.strictObject({
 });
 
 export const VmParams = z.strictObject({ vmId: z.int().nonnegative() });
-/** The asking side picks the VM's id (see `RemoteVmProvider.lease`). */
+/** The asking side picks the VM's id (see `HostSession`). */
 export const LeaseParams = VmParams.extend({ runtime: z.string(), options: VmOptionsSchema });
 export const CompileParams = VmParams.extend({
   source: z.string(),
@@ -59,7 +59,7 @@ const Output = z.array(z.tuple([z.enum(["stdout", "stderr"]), z.string()]));
 /** Which VM a message is about, whatever else it holds. */
 export const VmRef = z.object({ vmId: z.int().nonnegative() });
 
-/** A VM's end; its `detail` is cut to fit (see `serveVmProvider`). */
+/** A VM's end; its `detail` is cut to fit (see `HostServer`). */
 export const VmExitSchema = z.strictObject({
   reason: z.enum(["disposed", "crashed", "output_limit", "timeout", "host_lost", "unconfirmed"]),
   detail: z.string().max(MAX_TEXT).optional(),

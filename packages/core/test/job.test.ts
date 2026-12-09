@@ -23,26 +23,19 @@ import {
   type Hosts,
   type JobSpec,
   LocalHosts,
-  LocalVmProvider,
   type Plan,
   runJob,
   TeardownError,
   type TestOutcome,
   vmOptions,
   type VmOptions,
-  type VmOwner,
-  type VmProvider,
+  type RuntimeAdapter,
 } from "@dp-wasm/core";
 import type * as z from "zod";
 
 import { Leases } from "../src/job/leases.ts";
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
 import { JobAttempts, type TestHost, TestHosts, type TestHostsOptions } from "./hosts.ts";
-
-/** Owns a VM leased directly by a test: takes it on as it is. */
-function own(signal: AbortSignal = new AbortController().signal): VmOwner {
-  return { signal, adopt: (vm) => vm };
-}
 
 function spec(
   source: string,
@@ -105,8 +98,7 @@ function test(name: string, maxScore: number, run: FakeTest["run"]): FakeTest {
 function setup(graders: Record<string, GraderScript>) {
   const runtime = new FakeRuntime();
   for (const [name, script] of Object.entries(graders)) runtime.graders.set(name, script);
-  const local = new LocalVmProvider({ adapters: [runtime] });
-  return { runtime, provider: new LocalHosts({ provider: local }), local };
+  return { runtime, provider: new LocalHosts({ adapters: [runtime] }), local: [runtime] };
 }
 
 void describe("runJob", () => {
@@ -1150,9 +1142,9 @@ void describe("compileGraders", () => {
   });
 });
 
-void describe("LocalVmProvider", () => {
+void describe("a host", () => {
   void it("boots a VM for each lease, and none ahead", async () => {
-    const { runtime, local } = setup({});
+    const { runtime, provider } = setup({});
     const options = {
       role: "student",
       memoryBytes: 1,
@@ -1160,14 +1152,16 @@ void describe("LocalVmProvider", () => {
       payloadBytes: 1,
       artifactBytes: 1,
     } as const;
-    const vm = await local.lease("fake", options, own());
+    const leases = new Leases(provider.forJob(), "fake");
+    const vm = await leases.lease(options).vm;
     assert.equal(runtime.boots, 1);
     vm.dispose();
-    await local.lease("fake", options, own());
+    await leases.lease(options).vm;
     assert.equal(runtime.boots, 2);
-    await local.close();
-    await assert.rejects(local.lease("fake", options, own()), /provider is closed/);
-    await assert.rejects(setup({}).local.lease("nope", options, own()), /unknown runtime: nope/);
+    await leases.close();
+    const unknown = new Leases(provider.forJob(), "nope");
+    await assert.rejects(unknown.lease(options).vm, /unknown runtime: nope/);
+    await unknown.close();
   });
 });
 
@@ -1290,7 +1284,7 @@ function lostReport(vmId: number) {
  * out in time (`refuse`).
  */
 function troubledHosts(
-  local: VmProvider,
+  local: readonly RuntimeAdapter[],
   trouble: (lease: number, options: VmOptions) => Trouble,
   options: TestHostsOptions = {},
 ): TestHosts {

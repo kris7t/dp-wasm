@@ -11,10 +11,9 @@ import {
   type JobHosts,
   memoryChannels,
   type ProcessScope,
-  RpcPeer,
-  serveVmProvider,
+  type RuntimeAdapter,
+  serveHost,
   type StartedHost,
-  type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
 
@@ -55,18 +54,18 @@ export interface TestHostsOptions {
   release?: () => Promise<void>;
 }
 
-/** Hosts serving `provider` in this realm, as {@link TestHostsOptions} say. */
+/** Hosts serving VMs of `adapters` in this realm, as {@link TestHostsOptions} say. */
 export class TestHosts implements Hosts {
   readonly processes: boolean;
   /** Every host started, in order. */
   readonly started: TestHost[] = [];
   /** Job attempts that were released. */
   released = 0;
-  readonly #provider: VmProvider;
+  readonly #adapters: readonly RuntimeAdapter[];
   readonly #options: TestHostsOptions;
 
-  constructor(provider: VmProvider, options: TestHostsOptions = {}) {
-    this.#provider = provider;
+  constructor(adapters: readonly RuntimeAdapter[], options: TestHostsOptions = {}) {
+    this.#adapters = adapters;
     this.#options = options;
     this.processes = options.processes ?? true;
   }
@@ -78,7 +77,7 @@ export class TestHosts implements Hosts {
       turn: () => Promise.resolve(),
       start: (role, scope, signal): HostStart => {
         const [coordinator, host] = memoryChannels();
-        serveVmProvider(new RpcPeer(host, { maxIncomingRequests: Infinity }), this.#provider);
+        serveHost(host, { adapters: this.#adapters });
         const gone = Promise.withResolvers<undefined>();
         const deliver: ((message: unknown) => void)[] = [];
         const test: TestHost = {

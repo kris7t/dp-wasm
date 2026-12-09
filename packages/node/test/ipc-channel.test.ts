@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 
-import { Leases, RpcPeer, serveVmProvider, type Vm, type VmExit } from "@dp-wasm/core";
+import { Leases, serveHost, type Vm, type VmExit } from "@dp-wasm/core";
 
 import { streamChannel } from "../src/ipc-channel.ts";
 
 const limits = { maxMessageBytes: 1_000_000, maxQueuedBytes: 1_000_000 };
-const UNLIMITED = { maxIncomingRequests: Infinity };
 const options = {
   role: "student",
   memoryBytes: 1,
@@ -97,10 +96,6 @@ void describe("a host process's last report", () => {
   void it("reaches the coordinator though the host closes the channel right after", async () => {
     const toClient = pipe();
     const toServer = pipe();
-    const server = new RpcPeer(
-      streamChannel(toServer.readable, toClient.writable, limits),
-      UNLIMITED,
-    );
     const channel = streamChannel(toClient.readable, toServer.writable, limits);
     // The coordinator's one host, at the other end of the stream.
     const leases = new Leases(
@@ -128,9 +123,8 @@ void describe("a host process's last report", () => {
         ended.resolve({ reason: "unconfirmed", detail: "its worker may still run" });
       },
     } as unknown as Vm;
-    serveVmProvider(server, {
-      lease: (_runtime, _options, owner) => Promise.resolve(owner.adopt(vm)),
-      close: () => Promise.resolve(),
+    serveHost(streamChannel(toServer.readable, toClient.writable, limits), {
+      adapters: [{ id: "fake", boot: (_options, owner) => Promise.resolve(owner.adopt(vm)) }],
     });
     const leased = await leases.lease(options).vm;
     leased.dispose();

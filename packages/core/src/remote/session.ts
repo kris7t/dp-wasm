@@ -1,7 +1,7 @@
 /**
  * The coordinator's side of one host (a host process, or a host served in
  * this process): a core (see `mailbox.ts`) that decides everything about
- * it. Its shell (`RemoteVmProvider`, and `HostProcess` for a process) does
+ * it. Its shell (`Leases`, and `HostProcess` for a process) does
  * the I/O and passes on what happens as messages.
  */
 import { MAX_TEXT } from "../bounds.ts";
