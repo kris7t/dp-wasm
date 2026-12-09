@@ -239,6 +239,13 @@ export interface VmProvider {
    * lease from this provider directly, and can't have processes per VM.
    */
   forJob?(scopes?: Partial<Record<VmRole, ProcessScope>>): VmProvider;
+  /**
+   * Registers `handler` for a host process of this provider being lost,
+   * whether or not a VM of it was there: a job takes that as reason to
+   * stop, as it does a VM that ended `host_lost`. Providers without host
+   * processes needn't have it.
+   */
+  onHostLost?(handler: (losses: HostLosses) => void): void;
   close(): Promise<void>;
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import type { Vm, VmExit, VmOwner } from "@dp-wasm/core";
+import type { HostLosses, Vm, VmExit, VmOwner } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { JobSandbox } from "../src/confinement.ts";
@@ -190,6 +190,8 @@ void describe("PoolJob", () => {
       role: "student",
       kill: () => undefined,
       torndown: Promise.resolve({ complete: false, reason: "its cgroup remains" }),
+      ready: Promise.resolve(),
+      provider: { onHostLost: () => undefined },
     } as unknown as HostProcess;
     const exit = Promise.withResolvers<VmExit>();
     const vm = {
@@ -221,5 +223,36 @@ void describe("PoolJob", () => {
       reason: "unconfirmed",
       detail: "the sandbox host process may still run: its cgroup remains",
     });
+  });
+
+  void it("reports its host processes lost, VMs or not", async () => {
+    let report: ((losses: HostLosses) => void) | undefined;
+    const host = {
+      role: "student",
+      kill: () => undefined,
+      torndown: new Promise(() => undefined),
+      ready: Promise.resolve(),
+      provider: {
+        onHostLost: (handler: (losses: HostLosses) => void) => {
+          report = handler;
+        },
+      },
+    } as unknown as HostProcess;
+    const job = new PoolJob(
+      {},
+      {
+        turn: () => Promise.resolve(undefined as unknown as JobSandbox),
+        release: () => Promise.resolve(),
+        spawn: () => host,
+        leaseFrom: () => Promise.reject(new Error("no VM")),
+        log: () => undefined,
+      },
+    );
+    const losses: HostLosses[] = [];
+    job.onHostLost((lost) => losses.push(lost));
+    await assert.rejects(job.lease("popcorn", options, owner().own), { message: "no VM" });
+    await host.ready;
+    report?.({ student: "exited" });
+    assert.deepEqual(losses, [{ student: "exited" }]);
   });
 });

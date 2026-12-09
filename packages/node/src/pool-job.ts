@@ -3,6 +3,7 @@
  */
 import {
   abortable,
+  type HostLosses,
   type ProcessScope,
   Slot,
   type Vm,
@@ -65,6 +66,7 @@ export class PoolJob implements VmProvider {
    * can't be confirmed (see `ProcessPool.#spawn`).
    */
   readonly #own: Record<VmRole, Slot> = { student: new Slot(), grader: new Slot() };
+  readonly #lostHandlers: ((losses: HostLosses) => void)[] = [];
 
   constructor(scopes: Partial<Record<VmRole, ProcessScope>>, pool: JobPool) {
     this.#scopes = scopes;
@@ -96,6 +98,11 @@ export class PoolJob implements VmProvider {
       if (ownsHost) host.kill();
       throw error;
     }
+  }
+
+  /** Calls `handler` for each of the job's host processes lost (see `VmProvider.onHostLost`). */
+  onHostLost(handler: (losses: HostLosses) => void): void {
+    this.#lostHandlers.push(handler);
   }
 
   close(): Promise<void> {
@@ -141,6 +148,16 @@ export class PoolJob implements VmProvider {
     if (this.#phase.kind === "closed") throw closed();
     const host = this.#pool.spawn(role, scope, sandbox);
     this.#hosts.add(host);
+    // Once started, it has a client to report its loss; one that didn't
+    // start fails the lease that started it.
+    host.ready.then(
+      () => {
+        host.provider.onHostLost((losses) => {
+          for (const handler of this.#lostHandlers) handler(losses);
+        });
+      },
+      () => undefined,
+    );
     void host.torndown.then(() => this.#hosts.delete(host));
     return host;
   }

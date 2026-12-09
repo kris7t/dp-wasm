@@ -218,6 +218,14 @@ module coordinator {
       { ...s, c: shut({ ...record(s.c, Stopped), release: Releasing }) }
     else s
 
+  /**
+   * `RemoteVmProvider.lose` reports the host lost (`onHostLost`) once its
+   * caller has closed the channel, before the handlers of the requests that
+   * failed: `Leases` stops at once. Nothing if it was stopped on purpose.
+   */
+  pure def reportLoss(s: CS): CS =
+    if (s.c.ending == Lost) closeScope({ ...s, c: { ...s.c, lost: true } }) else s
+
   /** The host is in breach of the protocol: lost, and the peer closed. */
   pure def breachOf(c: Coord): Coord =
     { ...record(c, Lost), peer: stopPeer(closeChannel(c.peer)) }
@@ -334,21 +342,32 @@ module coordinator {
    * once (`streamChannel`'s `invalid`), running its close handlers.
    */
   pure def receiveMessage(c: Coord, m: H2C): CS =
-    if (m == Oversized) channelEnded(record(c, Lost)) else settle(receive(c, m))
+    if (m == Oversized) channelEnded(record(c, Lost))
+    else if (c.ending == NoEnding) settle(reportLoss(receive(c, m)))
+    else settle(receive(c, m))
 
-  /** The host closed its end, and all it sent was read: this end closes. */
-  pure def channelEof(c: Coord): CS = settle({ c: shut(c), out: List() })
+  /**
+   * The host closed its end, and all it sent was read: this end closes. If
+   * its process `exited`, `HostProcess` learned of that first, and records
+   * it as lost.
+   */
+  pure def channelEof(c: Coord, exited: bool): CS =
+    if (exited and c.ending == NoEnding) settle(reportLoss({ c: shut(record(c, Lost)), out: List() }))
+    else settle({ c: shut(c), out: List() })
 
   /**
    * The channel's close handlers: the peer stops, and `RemoteVmProvider`
    * records the host as lost unless it had decided why, and ends every VM
-   * still there.
+   * still there; if the host was lost, it says so (`onHostLost`), VMs or
+   * not, and `Leases` stops at once, before the handlers of failed requests
+   * run.
    */
   pure def channelEnded(c: Coord): CS = {
     val c1 = record({ ...c, peer: endChannel(c.peer) }, Lost)
     val c2 = ids(c1).foldl(c1, (c0, id) =>
       if (leaseOf(c0, id).started) markExited(c0, id, closedExit(c0)) else c0)
-    settle({ c: c2, out: List() })
+    val s: CS = { c: c2, out: List() }
+    settle(if (c2.ending == Lost) closeScope({ ...s, c: { ...c2, lost: true } }) else s)
   }
 
   /**
@@ -361,5 +380,7 @@ module coordinator {
    * A bound runs out (a disposed VM not stopping in time, the heartbeat):
    * `HostProcess.kill(reason)`.
    */
-  pure def killHost(c: Coord): CS = settle({ c: shut(record(c, Lost)), out: List() })
+  pure def killHost(c: Coord): CS =
+    if (c.ending == NoEnding) settle(reportLoss({ c: shut(record(c, Lost)), out: List() }))
+    else settle({ c: shut(c), out: List() })
 }

@@ -199,6 +199,9 @@ export class HostProcess {
     });
     child.once("exit", () => {
       this.#ended ??= { lost: HOST_EXITED };
+      // Reported at once, not only when the channel closes: the job may be
+      // releasing it already.
+      if ("lost" in this.#ended) this.#provider?.lose(this.#ended.lost);
       void this.dispose();
     });
 
@@ -285,6 +288,7 @@ export class HostProcess {
       onViolation: invalid,
     });
     this.#provider = new RemoteVmProvider(peer, {
+      role: this.role,
       graderRequests: grader,
       // A process for a single VM is gone before the next VM loads what it compiled.
       exportArtifacts: this.scope === "vm",

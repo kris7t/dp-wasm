@@ -67,25 +67,32 @@ module leases_test {
       .then(cLease)
       .then(xSend(Exited({ id: 1, reason: Crashed })))
       .then(cReceive)
-      .expect(c.ending == Lost and allInvariants)
+      // The job stops at once: the pending lease is given up.
+      .expect(c.ending == Lost and leaseOf(c, 0).outcome == GivenUp and allInvariants)
       .then(cEnd)
-      .expect(leaseOf(c, 0).exit == Ended(HostLost) and leaseOf(c, 0).outcome == FailedLost and allInvariants)
+      .expect(leaseOf(c, 0).exit == Ended(HostLost) and allInvariants)
+      .then(cClose)
+      .then(cReleased(true))
+      .expect(c.cleanup == CleanupLost and allInvariants)
+
+  /** The same report while the job has no VM there: lost all the same. */
+  run breachWithoutVmsIsLostTest =
+    initWith(false)
+      .then(xSend(Exited({ id: 1, reason: Crashed })))
+      .then(cReceive)
+      .expect(c.ending == Lost and ghost.breach and c.scopeClosed)
       .then(cClose)
       .then(cReleased(true))
       .expect(c.cleanup == CleanupLost and allInvariants)
 
   /**
-   * The gap `breachNotClean` states: the same report while the job has no
-   * VM there reaches `RemoteVmProvider` but not `Leases`, and the job is
-   * `clean`.
+   * A bound runs out while the job has no VM, and the job is released
+   * before the channel's close handlers run: lost all the same.
    */
-  run breachWithoutVmsIsCleanTest =
+  run killedWithoutVmsIsLostTest =
     initWith(false)
-      .then(xSend(Exited({ id: 1, reason: Crashed })))
-      .then(cReceive)
-      .expect(c.ending == Lost and ghost.breach)
-      .then(cEnd)
+      .then(cKill)
       .then(cClose)
       .then(cReleased(true))
-      .expect(c.cleanup == Clean and allInvariants and not(breachNotClean))
+      .expect(not(c.peer.ended) and c.cleanup == CleanupLost and allInvariants)
 }

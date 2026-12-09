@@ -68,6 +68,12 @@ module leases_props {
       IDS.exists(id => leaseOf(c, id).exit == Ended(HostLost)) implies c.cleanup != Clean,
     }
 
+  /**
+   * A job is `clean` only if its host was neither in breach of the protocol
+   * nor lost, whether or not a VM of it was there.
+   */
+  val breachNotClean: bool = c.cleanup == Clean implies (not(ghost.breach) and c.ending != Lost)
+
   val safety: bool = and {
     settled,
     notHandedOutIsDisposed,
@@ -78,14 +84,8 @@ module leases_props {
     cleanIsClean,
     cleanNeedsHost,
     cleanupReflectsEnds,
+    breachNotClean,
   }
-
-  /**
-   * Not a property of the implementation yet, so not checked: a breach of
-   * the protocol, or a host lost, while the job has no VM there reaches
-   * `RemoteVmProvider` but not `Leases`, whose `Cleanup` can then be `clean`.
-   */
-  val breachNotClean: bool = c.cleanup == Clean implies (not(ghost.breach) and c.ending != Lost)
 
   // ---------------------------------------------------------------------
   // Correctness with an honest host

@@ -174,11 +174,12 @@ module leases {
     coordinatorReads(receiveMessage(c, h2c.head()), h2c.tail(), isBreach(c, h2c.head())),
   }
 
-  action cEof = all {
+  /** The host closed its end, or its process `exited`. */
+  action cEof(exited: bool): bool = all {
     hostClosed,
     h2c.length() == 0,
     not(c.peer.chanClosed),
-    coordinatorStep(channelEof(c)),
+    coordinatorStep(channelEof(c, exited)),
   }
 
   action cEnd = all {
@@ -293,7 +294,7 @@ module leases {
     cClose,
     { nondet ok = Set(true, false).oneOf() cReleased(ok) },
     cReceive,
-    cEof,
+    { nondet exited = Set(true, false).oneOf() cEof(exited) },
     cEnd,
     cStop,
     cKill,

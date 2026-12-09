@@ -11,6 +11,8 @@ import { describe, it } from "node:test";
 
 import {
   type Channel,
+  HOST_EXITED,
+  type HostLosses,
   HostLostError,
   RemoteVmProvider,
   RpcPeer,
@@ -122,6 +124,10 @@ class ObservedProvider implements VmProvider {
       },
     );
     return leasing;
+  }
+
+  onHostLost(handler: (losses: HostLosses) => void): void {
+    this.#inner.onHostLost?.(handler);
   }
 
   close(): Promise<void> {
@@ -284,7 +290,9 @@ class Coordinator implements Actions<void> {
     }
   }
 
-  cEof(): void {
+  cEof({ exited }: { exited: boolean }): void {
+    // `HostProcess` learns of its process exiting (`child.once("exit")`).
+    if (exited) this.provider.lose(HOST_EXITED);
     // The host closed its end: `streamChannel` closes this one.
     this.channel.close();
   }

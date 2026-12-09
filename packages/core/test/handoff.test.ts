@@ -444,6 +444,39 @@ void describe("what a job's VMs' ends mean", () => {
     }
   });
 
+  void it("is lost if its host breaks the protocol while no VM is there", async () => {
+    const { channel, deliver } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const leases = new Leases(client, "fake", { release: released });
+    deliver({ t: "evt", name: "exited", params: { vmId: 7, exit: { reason: "disposed" } } });
+    await tick();
+    assert.throws(() => {
+      leases.throwIfStopped();
+    }, HostLostError);
+    assert.deepEqual(await leases.close(), {
+      kind: "lost",
+      losses: { student: "reported a VM it wasn't asked for" },
+    });
+  });
+
+  void it("is lost if its host is lost with no VM there, released before its channel closes", async () => {
+    // The channel never closes: the loss is reported when it is recorded.
+    const channel: Channel = {
+      send: () => undefined,
+      onMessage: () => undefined,
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED), { role: "grader" });
+    const leases = new Leases(client, "fake", { release: released });
+    client.lose("killed: stopped answering");
+    client.stop();
+    assert.deepEqual(await leases.close(), {
+      kind: "lost",
+      losses: { grader: "killed: stopped answering" },
+    });
+  });
+
   void it("releases even if a VM can't be disposed of, and is failed", async () => {
     let releases = 0;
     const cleanup = await closed("throws", () => {

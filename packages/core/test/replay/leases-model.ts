@@ -83,6 +83,7 @@ export type State = z.infer<typeof State>;
 export const Picks = z.object({
   id: z.number().optional(),
   ok: z.boolean().optional(),
+  exited: z.boolean().optional(),
   reason: Reason.optional(),
   m: H2C.optional(),
   isHonest: z.boolean().optional(),
@@ -98,7 +99,7 @@ export interface Actions<R> {
   cClose(): R;
   cReleased(picks: { ok: boolean }): R;
   cReceive(): R;
-  cEof(): R;
+  cEof(picks: { exited: boolean }): R;
   cEnd(): R;
   cStop(): R;
   cKill(): R;

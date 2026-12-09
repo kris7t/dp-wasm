@@ -42,8 +42,8 @@ export type Cleanup =
  * ends, and judges what their ends mean ({@link close}).
  *
  * The ends it learns of are reports: a VM that ended `host_lost` or
- * `unconfirmed`, or a lease that failed because its host was lost, is
- * reason enough to stop, and the job stops at once: no VM is leased or
+ * `unconfirmed`, a lease that failed because its host was lost, or a host
+ * lost with no VM there (`VmProvider.onHostLost`), is reason enough to stop, and the job stops at once: no VM is leased or
  * handed out again, and the VMs still there are disposed of. But no VM's
  * report proves that what it ran is gone: only releasing (`release`, e.g.
  * closing the job's provider, which tears its host processes down) does.
@@ -75,6 +75,9 @@ export class Leases {
     this.#runtime = runtime;
     this.#jobDeadline = options.deadline;
     this.#release = options.release;
+    provider.onHostLost?.((losses) => {
+      this.#lose(losses);
+    });
   }
 
   /**
