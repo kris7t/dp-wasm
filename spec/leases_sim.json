@@ -1,0 +1,54 @@
+{
+  "model": {
+    "module": "leases_props",
+    "file": "./leases_props"
+  },
+  "constants": {
+    "N": "3",
+    "MAX_FORGED": "2",
+    "HOSTS": "Set(true, false)"
+  },
+  "weights": {
+    "default": 10,
+    "actions": {
+      "cClose": 1,
+      "cStop": 1,
+      "cKill": 1,
+      "cEof": 1,
+      "xClose": 1,
+      "cGiveUp": 3,
+      "hBootReject": 3,
+      "hVmEnds": 3
+    }
+  },
+  "plan": {
+    "maxSteps": 60,
+    "samples": [
+      {
+        "step": "simStep",
+        "traces": 2000
+      },
+      {
+        "step": "step",
+        "traces": 500
+      }
+    ]
+  },
+  "witnesses": [
+    "noCleanHonestJob",
+    "noCrashReported",
+    "noGiveUpWhileBooting",
+    "noHostExitWithVms",
+    "noStoppedLease",
+    "noLostJob",
+    "noFailedJob"
+  ],
+  "unreachable": [
+    "S ghost.brokeStep=true",
+    "S c.peer.rejected[]=LeaseReq",
+    "S c.peer.rejected[]=DisposeReq",
+    "S h.recs.*.vm.HEnded=HostLost",
+    "S h.recs.*.vm.HEnded=Unconfirmed",
+    "S h.recs.*.confirmedEarly=true"
+  ]
+}

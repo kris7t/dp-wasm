@@ -472,13 +472,7 @@ async function replay(trace: Trace): Promise<void> {
 }
 
 void describe("replaying the leases model against the coordinator", () => {
-  const traces = modelTraces({
-    file: "leases_instances.qnt",
-    main: "leases_sim",
-    seed: 1,
-    traces: 2000,
-    maxSteps: 40,
-  });
+  const traces = modelTraces("leases_sim", 1);
   for (const [index, trace] of traces.entries()) {
     const honest = trace.states[0]?.vars["honest"] === true;
     void it(`trace ${String(index)} (${honest ? "honest" : "compromised"} host)`, () =>

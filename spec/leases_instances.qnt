@@ -1,9 +1,7 @@
-/** The instances of `leases` that `npm run check:spec` and the model checkers check. */
-
-/** Simulated: three VMs, either host. */
-module leases_sim {
-  import leases_props(N = 3, MAX_FORGED = 2, HOSTS = Set(true, false)).* from "./leases_props"
-}
+/**
+ * The instances of `leases` that the model checkers check exhaustively. The
+ * simulated instance is described in leases_sim.json (see mbt.mjs).
+ */
 
 /** Small enough to check exhaustively: two VMs, an honest host. */
 module leases_honest {

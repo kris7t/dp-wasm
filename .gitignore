@@ -8,5 +8,6 @@ packages/runtime-popcorn/bundle/
 # Entrypoint helper build output
 docker/init/target/
 
-# Model checker output (quint verify)
+# Model checker output (quint verify), and modules generated for simulation (spec/mbt.mjs)
 _apalache-out/
+spec/generated/

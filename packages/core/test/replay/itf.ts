@@ -1,6 +1,7 @@
 /**
- * Traces of the Quint models (spec/), for replaying against the code: runs
- * `quint run --mbt` and decodes the ITF traces it writes
+ * Traces of the Quint models (spec/), for replaying against the code:
+ * samples a model's simulated instance as its plan says (`spec/mbt.mjs`,
+ * e.g. spec/leases_sim.json), and decodes the ITF traces it writes
  * (https://apalache-mc.org/docs/adr/015adr-trace.html).
  */
 import { spawnSync } from "node:child_process";
@@ -9,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..", "..", "..", "..");
-const quint = join(root, "node_modules", ".bin", "quint");
 
 /** One state of a trace: the action that led to it, its picks, and the variables. */
 export interface TraceState {
@@ -26,42 +26,25 @@ export interface Trace {
   states: TraceState[];
 }
 
-export interface TraceOptions {
-  /** A file under spec/. */
-  file: string;
-  /** The module to simulate. */
-  main: string;
-  seed: number;
-  traces: number;
-  maxSteps: number;
-}
-
-/** Simulates a model, and returns the traces it took. */
-export function modelTraces(options: TraceOptions): Trace[] {
+/** Samples a simulated instance (`spec/<instance>.json`) with `seed`, and returns its traces. */
+export function modelTraces(instance: string, seed: number): Trace[] {
   const out = mkdtempSync(join(tmpdir(), "dp-wasm-replay-"));
   const result = spawnSync(
-    quint,
-    [
-      "run",
-      options.file,
-      `--main=${options.main}`,
-      "--mbt",
-      `--seed=${String(options.seed)}`,
-      `--max-samples=${String(options.traces)}`,
-      `--n-traces=${String(options.traces)}`,
-      `--max-steps=${String(options.maxSteps)}`,
-      `--out-itf=${join(out, "trace_{seq}.itf.json")}`,
-    ],
-    { cwd: join(root, "spec"), encoding: "utf8" },
+    process.execPath,
+    [join(root, "spec", "mbt.mjs"), "plan", instance, String(seed), out],
+    { encoding: "utf8" },
   );
   if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`quint run failed:\n${result.stdout}${result.stderr}`);
-  }
+  if (result.status !== 0) throw new Error(`sampling failed:\n${result.stdout}${result.stderr}`);
+  const byNumber = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
   return readdirSync(out)
-    .filter((name) => name.endsWith(".itf.json"))
-    .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
-    .map((name) => readTrace(join(out, name)));
+    .sort(byNumber)
+    .flatMap((sample) =>
+      readdirSync(join(out, sample))
+        .filter((name) => name.endsWith(".itf.json"))
+        .sort(byNumber)
+        .map((name) => readTrace(join(out, sample, name))),
+    );
 }
 
 function readTrace(file: string): Trace {

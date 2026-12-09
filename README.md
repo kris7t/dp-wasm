@@ -117,7 +117,7 @@ npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
 npm run grade -- examples/fib examples/fib/submissions
 npm run check              # format:check + lint + build + unit tests
-npm run check:spec         # simulates the Quint models in spec/ against their invariants
+npm run check:spec         # simulates the Quint models in spec/ against their invariants, and checks what they cover
 npm run test:replay        # replays traces of the models against the code
 npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
 npm run format             # Prettier

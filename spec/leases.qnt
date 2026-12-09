@@ -142,14 +142,14 @@ module leases {
   }
 
   /** A pending lease's own signal aborts. */
-  action cGiveUp(id: int): bool = all {
+  action cGiveUpOf(id: int): bool = all {
     leaseOf(c, id).started,
     leaseOf(c, id).outcome == Pending,
     coordinatorStep(giveUp(c, id)),
   }
 
   /** The job disposes of a VM it was handed. */
-  action cDispose(id: int): bool = all {
+  action cDisposeOf(id: int): bool = all {
     leaseOf(c, id).outcome == HandedOut,
     not(isExited(leaseOf(c, id))),
     not(leaseOf(c, id).disposing),
@@ -161,7 +161,7 @@ module leases {
     coordinatorStep(closeLeases(c)),
   }
 
-  action cReleased(ok: bool): bool = all {
+  action cReleasedOf(ok: bool): bool = all {
     c.release == Releasing,
     coordinatorStep(finishRelease(c, ok)),
   }
@@ -175,7 +175,7 @@ module leases {
   }
 
   /** The host closed its end, or its process `exited`. */
-  action cEof(exited: bool): bool = all {
+  action cEofOf(exited: bool): bool = all {
     hostClosed,
     h2c.length() == 0,
     not(c.peer.chanClosed),
@@ -210,7 +210,7 @@ module leases {
     honestStep(serve(h, c2h.head()), true),
   }
 
-  action hCreate(id: int): bool = all {
+  action hCreateOf(id: int): bool = all {
     honest,
     not(h.exited),
     recOf(h, id).phase == HPending,
@@ -218,7 +218,7 @@ module leases {
     honestStep(createVm(h, id), false),
   }
 
-  action hBootOk(id: int): bool = all {
+  action hBootOkOf(id: int): bool = all {
     honest,
     not(h.exited),
     recOf(h, id).phase == HPending,
@@ -226,7 +226,7 @@ module leases {
     honestStep(bootOk(h, id), false),
   }
 
-  action hBootReject(id: int): bool = all {
+  action hBootRejectOf(id: int): bool = all {
     honest,
     not(h.exited),
     recOf(h, id).phase == HPending,
@@ -234,7 +234,7 @@ module leases {
   }
 
   /** A VM ends by itself. */
-  action hVmEnds(id: int, reason: Reason): bool = all {
+  action hVmEndsOf(id: int, reason: Reason): bool = all {
     honest,
     not(h.exited),
     OWN_ENDS.contains(reason),
@@ -243,7 +243,7 @@ module leases {
   }
 
   /** A disposed VM's threads stopped. */
-  action hVmStopped(id: int): bool = all {
+  action hVmStoppedOf(id: int): bool = all {
     honest,
     not(h.exited),
     recOf(h, id).vm == HStopping,
@@ -262,7 +262,7 @@ module leases {
   // --- Compromised host
 
   /** Sends anything, about any VM. */
-  action xSend(m: H2C): bool = all {
+  action xSendOf(m: H2C): bool = all {
     not(honest),
     not(forgerClosed),
     h2c.length() < MAX_FORGED,
@@ -285,27 +285,40 @@ module leases {
 
   // ---------------------------------------------------------------------
 
-  // Each action picks its own values: picking them all first makes most
-  // attempts of the simulator fail.
+  // Each action of the step picks its own values: picking them all first
+  // makes most attempts of the simulator fail. Each is a named action, so
+  // that the simulator's weighted steps can list it (see spec/mbt.mjs).
+
+  action cGiveUp = { nondet id = IDS.oneOf() cGiveUpOf(id) }
+  action cDispose = { nondet id = IDS.oneOf() cDisposeOf(id) }
+  action cReleased = { nondet ok = Set(true, false).oneOf() cReleasedOf(ok) }
+  action cEof = { nondet exited = Set(true, false).oneOf() cEofOf(exited) }
+  action hCreate = { nondet id = IDS.oneOf() hCreateOf(id) }
+  action hBootOk = { nondet id = IDS.oneOf() hBootOkOf(id) }
+  action hBootReject = { nondet id = IDS.oneOf() hBootRejectOf(id) }
+  action hVmEnds = { nondet id = IDS.oneOf() nondet reason = OWN_ENDS.oneOf() hVmEndsOf(id, reason) }
+  action hVmStopped = { nondet id = IDS.oneOf() hVmStoppedOf(id) }
+  action xSend = { nondet m = FORGEABLE.oneOf() xSendOf(m) }
+
   action step = any {
     cLease,
-    { nondet id = IDS.oneOf() cGiveUp(id) },
-    { nondet id = IDS.oneOf() cDispose(id) },
+    cGiveUp,
+    cDispose,
     cClose,
-    { nondet ok = Set(true, false).oneOf() cReleased(ok) },
+    cReleased,
     cReceive,
-    { nondet exited = Set(true, false).oneOf() cEof(exited) },
+    cEof,
     cEnd,
     cStop,
     cKill,
     hReceive,
-    { nondet id = IDS.oneOf() hCreate(id) },
-    { nondet id = IDS.oneOf() hBootOk(id) },
-    { nondet id = IDS.oneOf() hBootReject(id) },
-    { nondet id = IDS.oneOf() nondet reason = OWN_ENDS.oneOf() hVmEnds(id, reason) },
-    { nondet id = IDS.oneOf() hVmStopped(id) },
+    hCreate,
+    hBootOk,
+    hBootReject,
+    hVmEnds,
+    hVmStopped,
     hEof,
-    { nondet m = FORGEABLE.oneOf() xSend(m) },
+    xSend,
     xReceive,
     xClose,
   }
