@@ -127,7 +127,8 @@ docker build -t dp-wasm . && DP_WASM_IMAGE=dp-wasm npm run test:image
 ```
 
 See [Repository layout](docs/architecture.md#repository-layout) for the packages
-and conventions.
+and conventions, and [Formal verification](docs/formal-verification.md) for the
+Quint models of the VM lifecycle and how the code is checked against them.
 
 ### Sandboxing outside Docker
 

@@ -1,13 +1,13 @@
 /**
  * Leases of VMs from one host process, as a job's coordinator and the host
- * process see them (Phase 1 of docs/formal-verification-plan.md): the
+ * process see them (see docs/formal-verification.md): the
  * coordinator (`coordinator`), an honest host (`host`) or a compromised one,
  * and the channel between them as two FIFO queues.
  *
  * One host process, of the `student` role (it may send no requests). Not
  * modelled yet: VM operations other than leasing and disposing (compile,
  * load, call, ...), grader requests, `Slot`, and the environment's ghost
- * state (see the plan).
+ * state (see docs/formal-verification.md).
  *
  * Atomicity: each action is one macrotask of the event loop (a message
  * received, a timer, a step of the job's code) with all the microtasks it

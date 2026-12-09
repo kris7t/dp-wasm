@@ -1,4 +1,4 @@
-// Checks the Quint models (see docs/formal-verification-plan.md):
+// Checks the Quint models (see docs/formal-verification.md):
 // - type checks them, and runs their scenario tests (`*_test.qnt`);
 // - samples each simulated instance (`*_sim.json`) as its plan says, checking
 //   its invariants on every trace;

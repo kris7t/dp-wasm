@@ -1,8 +1,7 @@
 /**
  * The state of the `leases` model (spec/leases.qnt), as decoded from its
  * traces (see `itf.ts`): what the replay reads of it. Written by hand for
- * now; to be generated from the model (docs/formal-verification-plan.md,
- * Phase 2).
+ * now; to be generated from the model (see docs/formal-verification.md).
  */
 import * as z from "zod";
 

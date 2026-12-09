@@ -1,0 +1,160 @@
+# Formal verification
+
+The lifecycle of leases, host processes, VMs and tests is subtle enough that reviews and tests alone don't convince us it is right, especially against a compromised host process or VM. So we model it in [Quint](https://github.com/quint-co/quint), check the models, and test that the TypeScript code follows them by replaying model traces against it. This document lists the tooling, how to work with it, the guidelines we learned building the first model, and what to verify next.
+
+What this gives, and what it doesn't:
+
+- **The models are checked:** simulated against their invariants, and small instances checked exhaustively with TLC. Proofs for any number of steps (inductive invariants) are still to come.
+- **The code is tested against the models,** not proved: replay shows that the code agrees with the model on the traces it replays. The code between the modelled components (promise wiring, signals, channels) is exercised by replay, but not verified.
+- **Environment assumptions are stated** (kernel, cgroups, `/proc`, seccomp), so that each property says what it rests on.
+
+Not in scope: verifying the TypeScript itself (no usable prover exists for it), and modelling Wasm, the BEAM or Node internals.
+
+## Tools
+
+| Tool                                                        | Use                                                                                            | License    |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------- |
+| Quint (`@informalsystems/quint`, pinned dev dep.)           | Specification language, type checker, `quint test`, simulator, `quint run --mbt` traces        | Apache-2.0 |
+| TLC (`quint verify --backend tlc`, needs Java)              | Exhaustive checking of small instances; liveness under fairness                                | MIT        |
+| [Apalache](https://github.com/apalache-mc/apalache)         | Inductive invariants for fixed constants (not used yet)                                        | Apache-2.0 |
+| [Veil](https://github.com/verse-lab/veil) on Lean 4         | Inductive invariants for every value of the constants (not used yet)                           | Apache-2.0 |
+| [spec/mbt.mjs](../spec/mbt.mjs)                             | Generates each simulated instance's weighted step, samples its traces, measures their coverage | Apache-2.0 |
+| [spec/check.mjs](../spec/check.mjs)                         | `npm run check:spec`: type checks, scenario tests, invariants, coverage and witnesses          | Apache-2.0 |
+| [packages/core/test/replay/](../packages/core/test/replay/) | `npm run test:replay`: replays model traces against the code                                   | Apache-2.0 |
+
+**Why Quint over plain TLA+:** it is typed, its simulator runs from npm without Java, and `quint run --mbt` traces name each action taken and its nondeterministic picks, which replay needs. TLA+ is more mature, and `quint compile --target tlaplus` keeps it within reach should Quint stall.
+
+**Why our own replay harness:** the official replay library, `quint-connect`, is Rust only, and its TypeScript port depends on Effect and Vitest, with a single maintainer. What we need is small: sample traces, decode ITF, dispatch on `mbt::actionTaken`, compare states.
+
+**Known tool issues and quirks** (Quint 0.35.0):
+
+- The backends disagree in a few open cases ([#2070](https://github.com/quint-co/quint/issues/2070), [#2072](https://github.com/quint-co/quint/issues/2072), [#2073](https://github.com/quint-co/quint/issues/2073), [#2074](https://github.com/quint-co/quint/issues/2074)), and the Veil backend can report `[ok]` wrongly ([#2096](https://github.com/quint-co/quint/issues/2096)). Pin versions, and confirm a "no violation" with a second backend before relying on it.
+- Bounded model checking with Apalache doesn't finish at the depths where anything happens (a lease alone takes some six steps); use TLC on small instances instead.
+- `quint compile` exits before it has written all its output to a pipe: use `--out`, and discard its stdout, which it prints anyway.
+- A module can't pass on an import whose constants it set (`export` of an instance fails at run time): instantiate a model with its constants where it is used.
+- The simulator retries an action's nondeterministic picks until the action is enabled, so a coin toss inside an action doesn't make it rarer; listing an action several times in `any` does.
+- `quint run` keeps the traces it writes in memory: sample a few thousand at a time.
+
+## Running the checks
+
+```sh
+npm run check:spec                  # type checks, scenario tests, invariants, coverage, witnesses (about 40 s)
+npm run check:spec -- --estimate    # also: what the sampling plan misses of a ten times larger sample
+npm run test:replay                 # replays the sampling plans' traces against the code (about 20 s)
+npx quint verify spec/leases_instances.qnt --main=leases_honest --backend=tlc --invariant=allInvariants
+npx quint verify spec/leases_instances.qnt --main=leases_compromised --backend=tlc --invariant=allInvariants
+```
+
+`npm run check` runs none of these: they need Quint, take longer, and matter when a model or the code it models changes. CI runs `check:spec` and `test:replay` in a job of their own ("Formal models"), which needs no TypeScript build: tests run the code from source.
+
+## Layout
+
+| File                                                                                     | Contents                                                                                                         |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [vm.qnt](../spec/vm.qnt), [wire.qnt](../spec/wire.qnt), [rpc.qnt](../spec/rpc.qnt)       | Shared vocabulary: how a VM ends; the messages between coordinator and host; the requesting side of an `RpcPeer` |
+| [coordinator.qnt](../spec/coordinator.qnt), [host.qnt](../spec/host.qnt)                 | Components: `Leases`, `VmScope`, `RemoteVmProvider`; `serveVmProvider` and its host process                      |
+| [leases.qnt](../spec/leases.qnt)                                                         | A system: its state variables, and its actions wiring the components together, with a compromised host           |
+| [leases_props.qnt](../spec/leases_props.qnt), [leases_test.qnt](../spec/leases_test.qnt) | Its invariants and witnesses; its scenarios, run by `quint test`                                                 |
+| [leases_instances.qnt](../spec/leases_instances.qnt)                                     | The small instances TLC checks                                                                                   |
+| [leases_sim.json](../spec/leases_sim.json)                                               | The simulated instance: constants, weights, sampling plan, witnesses, values it can't reach                      |
+| `spec/generated/`                                                                        | The simulated instances' modules, generated by `mbt.mjs` (git ignores them)                                      |
+| [packages/core/test/replay/](../packages/core/test/replay/)                              | The replay: trace decoding, the model's types, and a driver per model                                            |
+
+## Modelling
+
+- **Each host process is honest or compromised.** An honest host runs our code: its steps model the serving side ([serve.ts](../packages/core/src/remote/serve.ts), [host-process.ts](../packages/node/src/host-process.ts)), and its VMs may still crash, time out or exceed their limits, as student code makes them. A compromised host, taken over by a sandbox escape, is an explicit adversary: it may send anything the channel carries, about any VM id, in any order, or close the channel. Graders are trusted but may fail.
+- **Two kinds of properties.** _Safety against any host_ must hold whatever a compromised host does, so it holds with an honest one too. _Correctness with an honest host_ is what the system must achieve when nothing is compromised: that an honest host is never taken for lost, that a VM's end as the coordinator records it is how it ended. Without the second kind, a coordinator that distrusts everything, and grades nothing, would satisfy the models.
+- **The channel is modelled abstractly,** as two FIFO queues: closing one end stops it reading, and what it sent is still delivered. A separate channel model is to check that the transport ([rpc.ts](../packages/core/src/rpc.ts), [frames.ts](../packages/node/src/frames.ts), [ipc-channel.ts](../packages/node/src/ipc-channel.ts)) provides this over a byte stream.
+- **Fairness only for what we control.** Liveness against any host assumes fairness of the coordinator and its timers only; correctness with an honest host may also assume the host is fair and timely. A timer that only a slow host lets run out (the dispose bound, the heartbeat) is not taken with an honest host.
+- **Each action is one macrotask** of the event loop (a message received, a timer, a step of the calling code) with all the microtasks it queues: a promise reaction never interleaves with another macrotask. Where the order of microtasks within a macrotask matters, the model applies them in the order the code queues them.
+- **The environment is ghost state.** What the coordinator can't see, such as the live OS processes with their uid and cgroup, is a state variable that adversary actions change. The coordinator learns of it only through observations, each backed by a stated assumption:
+
+  | Observation                                     | Assumption it rests on                                                                        | Backed by                                   |
+  | ----------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------- |
+  | A cgroup was removed                            | Removing a cgroup succeeds only if it is empty: no live process was in it                     | Kernel cgroup v2 semantics                  |
+  | The `/proc` scan passed                         | A scan that passes the mount and `hidepid` checks sees every live process                     | `/proc` checks in the uid allocator         |
+  | No process has uid _u_                          | Only a process of uid _u_, or a privileged one, creates a process of uid _u_                  | Kernel credentials; no `CAP_SETUID` for VMs |
+  | A host process runs under `sandbox-exec`        | It creates threads only, no processes, IPC objects or files                                   | seccomp and Landlock; `npm run test:image`  |
+  | A host's main thread says a VM's worker stopped | Trusted for scheduling only: if false, properties about turns may fail, but never a verdict's | Design decision                             |
+
+## Guidelines
+
+These come from building the `leases` model, and are what a new model should follow.
+
+### Structuring a model
+
+- **Split it as the code is.** A component is a module of pure functions, one per method or event handler and named after it, each returning the component's next state and the messages it sends. Component modules have no constants and no state variables; a system module holds the state and wires the components' functions into actions; properties, scenario tests and instances are modules of their own. Shared vocabulary (`vm`, `wire`, `rpc`) is reused, not copied.
+- **Bounds are constants,** set only where a model is instantiated: in the instances TLC checks, and in the simulated instance's JSON.
+- **`step` is `any` over named actions without parameters,** each picking its own nondeterministic values (`action cGiveUp = { nondet id = IDS.oneOf() cGiveUpOf(id) }`). The parameterized version (`cGiveUpOf`) is what scenario tests call; the named one is what traces record and the sampling plan weights. Picking all values before choosing an action makes most of the simulator's attempts fail.
+- **Follow the code's macrotasks.** For each event, check what the code does in the same macrotask and what it leaves for later, and model exactly that: `Leases.close()` releases in the macrotask that drains its scope, not in a later one; a message over the bound ends the channel at once. Replay finds where the model gets this wrong.
+- **Keep ghost state small.** TLC's state space multiplies with it: a copy of the previous state, kept to check properties of a step, made an instance three times larger. Check such properties in the step and keep a flag; don't store action names, which traces record anyway.
+
+### Stating properties
+
+- **Derive ghost state from what happened, not from the code under check.** A "breach" flag that the model's receive function sets itself can't catch that function forgetting a breach; one derived from the message received can.
+- **Give each invariant witnesses:** states it rules out that the checks must reach, so that it doesn't hold for want of reaching anything. Spell out the cases a reviewer wants to see, and known gaps, as scenario tests.
+- **Seed bugs to show the checks are strong enough.** Plausible bugs seeded into a copy of the model must each make a check fail; bugs seeded into the code must each make replay fail. A seeded bug that passes points at a missing property, a gap in coverage, or a part of the model that doesn't do what it should (one did: the coordinator never closed the channel while VMs ran, so no check exercised the host disposing of them).
+
+### Checking
+
+- **Simulate for everyday checks, TLC for exhaustive ones.** Simulation of a larger instance (three VMs) runs in `check:spec`; TLC checks small instances (two VMs, one forged message in flight) exhaustively. Note their state counts: a jump points at state that shouldn't be there.
+- **A model check that fails on a fix is the point.** The first fix of the gap found below reported a host's loss when the channel closed; TLC found that the job's release may finish before that.
+
+### Sampling and coverage
+
+- **Each simulated instance has a sampling plan** ([leases_sim.json](../spec/leases_sim.json)). The simulator picks uniformly among enabled actions, and the actions that end a job are nearly always enabled, so uniform traces mostly end within a few steps. The plan gives weights for the actions of `step`, from which `mbt.mjs` generates a `simStep` listing each action as often as its weight (it allows the same transitions as `step`, so model checking is unaffected), and how many traces to sample with each step: mostly weighted, which get deep, and some uniform, which take disruptive actions at moments the weights make rare.
+- **Coverage is checked against the model's types.** `check:spec` requires the plan to take every action of `step`, and to reach every value the state's types allow (each variant, each boolean), but those the instance lists as `unreachable`, which it must not reach. Weights that go stale, or a model change that stops reaching something, fail the check, and nothing generated is committed. Finer features (combinations of values, values an action makes true) have no universe the model can give; `--estimate` reports what the plan misses of a ten times larger sample. Run it when changing a model or its weights.
+
+### Replaying
+
+- **Observe the state the model means.** The model's outcome of a lease is how the provider settled it; the caller may see the scope's error first. Decide, for each model variable, where it lives in the code, and observe it there.
+- **A test wrapper must pass on every method, optional ones too.** A wrapper that implemented `VmProvider` by hand hid the new `onHostLost`, and replay passed against a model the code no longer followed.
+- **Let the code settle before comparing:** after each step, wait for a macrotask (`setImmediate`), so that every microtask has run.
+- **When changing the code, run the replay before updating the model.** Its differences show what the change does in the model's terms; then update the model, and run its checks, which may find what the change missed.
+
+### Structuring the code under verification
+
+- **Refactor where it makes the model match more obviously, or lets replay observe more.** The target is a pure core (`step(state, event) → [state, effects]`, one case per model action) with a thin shell that turns promises, signals and channel messages into events and carries out the effects. The core then maps to the model nearly one to one, callback order is decided in the core rather than in the event loop, and replay can compare all of its state.
+- **Keep both replays.** A core replay drives the pure state machine with the model's actions and compares its whole state; the end-to-end replay drives the real classes, shell included, through their public API. The shell follows one pattern everywhere, and logs the events it feeds its core, so that the end-to-end replay can check them against the model's actions, not only the outcomes it can observe.
+
+## Status
+
+The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) covers `Leases`, `VmScope`, `RemoteVmProvider` and `serveVmProvider` for one student host process, honest or compromised, with leasing and disposing as the only requests.
+
+- **Properties:** ten safety properties against any host (e.g. a VM whose lease failed is disposed of; `Cleanup` is `clean` only if no host was lost or in breach of the protocol, no VM's teardown is unconfirmed, and the release fulfilled), and six correctness properties with an honest host (e.g. it is never taken for lost; a VM's end as recorded is how it ended; it reports a VM's exit before confirming its disposal).
+- **Checks:** simulation of 2500 traces per run (2000 weighted, 500 uniform), which take all 20 actions and reach all 95 reachable values of the state; TLC, exhaustively, about 0.65 million states with an honest host (5 s) and 6.6 million with a compromised one (2 min, on 24 cores). Each of twelve bugs seeded into the model fails a check.
+- **Replay:** the 2500 traces against the real coordinator classes over a scripted channel, with the host's messages taken from the trace. Each of four bugs seeded into the code fails it.
+- **Found:** a host lost, or in breach of the protocol, while the job had no VM on it reached `RemoteVmProvider` but not `Leases`, so the job's `Cleanup` could be `clean`. Fixed: `VmProvider.onHostLost` reports such a loss, `RemoteVmProvider.lose` reports it at once, and `HostProcess` records its process exiting as soon as it learns of it.
+- **Not covered yet:** VM operations other than leasing and disposing, grader requests, `Slot`, the channel, liveness, inductive invariants, and the honest host's code (replay scripts the host).
+
+## Next
+
+In order:
+
+1. **Refactor the lease core into state machines:** `VmScope`'s lease state, `RemoteVmProvider`'s ending and VM table, and `Leases`' outcomes, behind a thin shell. Add the core replay, and have the end-to-end replay check the shell's event log.
+2. **Generate the model's types** for the replay from `quint compile --target json` (Zod schemas and an interface with one handler per action), committed and regenerated in CI, to replace the hand-written [leases-model.ts](../packages/core/test/replay/leases-model.ts).
+3. **TLC in CI,** on the small instances, with Java; then **liveness** under fairness: `Leases.close()` settles against any host; every request to an honest host gets its reply.
+4. **More replay configurations:**
+
+   | Coordinator side         | Host side                                      | Channel                                        | Traces        | Checks                                                       |
+   | ------------------------ | ---------------------------------------------- | ---------------------------------------------- | ------------- | ------------------------------------------------------------ |
+   | scripted                 | real (`serveVmProvider` with the fake runtime) | in memory                                      | honest        | the host's code when it isn't hijacked                       |
+   | real                     | real                                           | in memory                                      | honest        | both sides together                                          |
+   | real                     | real, in a host process                        | real (pipes, frames)                           | honest        | the same across a process boundary, in the integration tests |
+   | scripted sender/receiver | —                                              | real (`frames.ts`, `ipc-channel.ts`, `rpc.ts`) | channel model | the transport, with chunk boundaries chosen by the trace     |
+
+5. **The channel model:** a sender's messages, cut into frames, arrive as byte chunks of any size; the receiver gets each whole, once, in order, up to a close; it refuses a message over the bound from its header, and closes; an incomplete frame at close is never delivered; each side queues within its bounds (16 requests at once for a grader host, none for a sandbox host).
+6. **Extend the `leases` model:** VM operations (compile, load, call, recycle) with their outcomes and output limits, grader requests, and `Slot` (a job's VMs of a role hold its slot one at a time; every slot taken is freed).
+7. **Inductive invariants,** with Apalache for fixed constants and Veil for all of them, each confirmed by the other where both apply.
+8. **The process pool and teardown** ([process-pool.ts](../packages/node/src/process-pool.ts), [pool-job.ts](../packages/node/src/pool-job.ts), [uid-allocator.ts](../packages/node/src/uid-allocator.ts), [cgroup.ts](../packages/node/src/cgroup.ts)), over the environment's ghost state: a uid is handed out only if no live process has it; with `process` isolation, a role's next VM is leased only once the previous one's cgroup is removed; after the pool failed, no host process starts; an unconfirmed teardown never lets a job be graded again.
+9. **Test sessions and the grader protocol** ([test-session.ts](../packages/core/src/job/test-session.ts), [grade.ts](../packages/core/src/job/grade.ts), [run.ts](../packages/core/src/job/run.ts)): each planned test is recorded exactly once; an outcome the host decided overrides the grader's verdict; a VM is reused only after an ending that allows it; the maximum score doesn't depend on how far grading got.
+10. **Information flow between grader, coordinator and student:** with student-controlled state labelled, nothing labelled reaches a verdict except through call replies; with `process` isolation, nothing a test's student VM did reaches a later test's VM.
+11. **Trace checking of real runs:** the code logs its lifecycle events in the integration tests, and the logs are checked against the models, covering interleavings only real processes produce.
+
+## Risks
+
+- **The models drift from the code.** Replay runs in CI, so a change that disagrees with a model fails there.
+- **Replay covers only the traces it replays,** and the shell between components is exercised, not verified: races that no sampled trace produces stay possible. Coverage checks, the shell's event log, and trace checking of real runs narrow this.
+- **Quint depends on one company,** which is building a commercial product (Quint Studio) next to the open-source tools. The models export to TLA+, ITF is an open format, and our tooling doesn't depend on Quint's libraries.
+- **Tool bugs:** pinned versions, and results confirmed by a second backend.
+- **The environment assumptions are assumptions:** the image smoke tests check those they can; the rest are stated where the models use them.
