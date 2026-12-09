@@ -1,6 +1,7 @@
 /**
- * Messages between `RemoteVmProvider` and `serveVmProvider`
- * (packages/core/src/remote/wire.ts), as far as the models tell them apart.
+ * Messages between the coordinator's `HostSession` and a host's
+ * `HostServer` (packages/core/src/remote/wire.ts), as far as the models
+ * tell them apart.
  */
 module wire {
   import vm.* from "./vm"
@@ -17,9 +18,9 @@ module wire {
     | Exited({ id: int, reason: Reason })
     // An `exited` event with a valid `vmId` that fails `ExitedEvent`.
     | ExitedInvalid(int)
-    // A message `RpcPeer` can't parse: ignored.
+    // A message that isn't one of the protocol's (`RpcMessage`): ignored.
     | Garbage
-    // A request: a student host may send none (`maxIncomingRequests: 0`).
+    // A request: a student host may send none (`graderRequests: 0`).
     | Request
     // A frame over `maxMessageBytes`: refused from its header.
     | Oversized

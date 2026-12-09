@@ -45,8 +45,9 @@
   ],
   "unreachable": [
     "S ghost.brokeStep=true",
-    "S c.peer.rejected[]=LeaseReq",
-    "S c.peer.rejected[]=DisposeReq",
+    "S ghost.overflowed=true",
+    "S session.rejected[]=LeaseReq",
+    "S session.rejected[]=DisposeReq",
     "S h.recs.*.vm.HEnded=HostLost",
     "S h.recs.*.vm.HEnded=Unconfirmed",
     "S h.recs.*.confirmedEarly=true"

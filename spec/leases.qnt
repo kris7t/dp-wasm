@@ -1,17 +1,19 @@
 /**
  * Leases of VMs from one host process, as a job's coordinator and the host
- * process see them (see docs/formal-verification.md): the
- * coordinator (`coordinator`), an honest host (`host`) or a compromised one,
- * and the channel between them as two FIFO queues.
+ * process see them (see docs/formal-verification.md): the coordinator's
+ * cores (`job_vms`, `host_session`) and the mailbox between them, an honest
+ * host (`host`) or a compromised one, and the channel between them as two
+ * FIFO queues.
  *
  * One host process, of the `student` role (it may send no requests). Not
  * modelled yet: VM operations other than leasing and disposing (compile,
  * load, call, ...), grader requests, `Slot`, and the environment's ghost
  * state (see docs/formal-verification.md).
  *
- * Atomicity: each action is one macrotask of the event loop (a message
- * received, a timer, a step of the job's code) with all the microtasks it
- * queues; a promise reaction never interleaves with another macrotask.
+ * Atomicity: each coordinator action is an outside event posted to its
+ * mailbox (packages/core/src/mailbox.ts), with every message it causes,
+ * processed in order (`drain`); a host action is one macrotask of the
+ * host.
  *
  * The properties are in `leases_props`, the instances checked in
  * `leases_instances`.
@@ -19,7 +21,9 @@
 module leases {
   import vm.* from "./vm"
   import wire.* from "./wire"
-  import coordinator.* from "./coordinator"
+  import messages.* from "./messages"
+  import job_vms.* from "./job_vms"
+  import host_session.* from "./host_session"
   import host.* from "./host"
 
   // ---------------------------------------------------------------------
@@ -35,6 +39,8 @@ module leases {
   pure val IDS = 0.to(N - 1)
   /** What a compromised host may send: about any VM, including one never asked for. */
   pure val FORGEABLE = anyMessage(0.to(N))
+  /** More messages than one outside event causes (`overflowed` checks it). */
+  pure val MAX_MESSAGES = 12 * (N + 1)
 
   // ---------------------------------------------------------------------
   // State
@@ -47,10 +53,17 @@ module leases {
     closedUnderVms: bool,
     /** A coordinator step broke what every step keeps (`stepKeeps`). */
     brokeStep: bool,
+    /** Leases whose own signal aborted (job deadline, test closed). */
+    givenUp: Set[int],
+    /** A step left messages in the mailbox: `MAX_MESSAGES` is too small. */
+    overflowed: bool,
   }
 
   var honest: bool
-  var c: Coord
+  var job: Job
+  var session: Session
+  /** The coordinator's end of the channel is closed: nothing more is sent or received. */
+  var chanClosed: bool
   /** The honest host; unused when compromised. */
   var h: Host
   /** A compromised host closed its end. */
@@ -63,16 +76,43 @@ module leases {
   val hostClosed: bool = if (honest) h.exited else forgerClosed
 
   // ---------------------------------------------------------------------
+  // The coordinator's mailbox
+
+  /** The coordinator's cores, the mailbox, and what the session sends and closes. */
+  type Sys = { j: Job, s: Session, chanClosed: bool, sent: List[C2H], q: List[Msg] }
+
+  /** Processes the first message in the mailbox. */
+  pure def deliver(x: Sys): Sys = {
+    val rest = x.q.tail()
+    match x.q.head() {
+      | ToJob(m) =>
+        val r = jobReceive({ j: x.j, posts: List() }, m)
+        { ...x, j: r.j, q: rest.concat(r.posts) }
+      | ToSession(m) =>
+        val r = sessionReceive({ s: x.s, posts: List(), sent: List(), chanClosed: x.chanClosed }, m)
+        { ...x, s: r.s, chanClosed: r.chanClosed, sent: x.sent.concat(r.sent), q: rest.concat(r.posts) }
+    }
+  }
+
+  /** Posts `m`, and processes the mailbox to the end (`Mailbox.post`). */
+  pure def postAll(x: Sys, m: Msg): Sys =
+    range(0, MAX_MESSAGES).foldl({ ...x, q: x.q.append(m) }, (y, _) => if (y.q.length() > 0) deliver(y) else y)
+
+  val sys: Sys = { j: job, s: session, chanClosed: chanClosed, sent: List(), q: List() }
+
+  // ---------------------------------------------------------------------
   // Steps of each side
 
   action initWith(isHonest: bool): bool = all {
     honest' = isHonest,
-    c' = newCoord(N),
+    job' = newJob(N),
+    session' = newSession(N),
+    chanClosed' = false,
     h' = newHost(N),
     forgerClosed' = false,
     c2h' = List(),
     h2c' = List(),
-    ghost' = { breach: false, closedUnderVms: false, brokeStep: false },
+    ghost' = { breach: false, closedUnderVms: false, brokeStep: false, givenUp: Set(), overflowed: false },
   }
 
   action init = {
@@ -84,30 +124,49 @@ module leases {
    * Whether `m` breaks the protocol: a report about a VM never asked for, or
    * one that can't be read, a request, or a message over the bound.
    */
-  pure def isBreach(c: Coord, m: H2C): bool = match m {
-    | Exited(e) => e.id >= c.nextId
+  pure def isBreach(x: Session, m: H2C): bool = match m {
+    | Exited(e) => e.id >= x.nextId
     | ExitedInvalid(_) => true
     | Request => true
     | Oversized => true
     | _ => false
   }
 
+  /** What every coordinator step keeps, from `before` to `after` (see `stepsKept`). */
+  pure def stepKeeps(before: Sys, after: Sys, givenUp: Set[int]): bool = and {
+    // No VM handed out once its lease was given up, or the job stopped.
+    IDS.forall(id =>
+      (leaseOf(after.j, id).outcome == HandedOut and leaseOf(before.j, id).outcome != HandedOut) implies
+        not(givenUp.contains(id) or before.j.stopped)),
+    // The first recorded ending stands.
+    before.s.ending != NoEnding implies after.s.ending == before.s.ending,
+    // A VM's end, and a lease's outcome, are decided once.
+    IDS.forall(id => {
+      val b = leaseOf(before.j, id)
+      val a = leaseOf(after.j, id)
+      (b.exit != NoExit implies a.exit == b.exit) and (b.outcome != Pending implies a.outcome == b.outcome)
+    }),
+  }
+
   /**
-   * A coordinator step to `s`; `read` is the host's messages left to read,
+   * A coordinator step to `x`; `read` is the host's messages left to read,
    * and `breach` whether the one just read broke the protocol.
    */
-  action coordinatorReads(s: CS, read: List[H2C], breach: bool): bool = {
-    val closedUnder = not(c.peer.chanClosed) and s.c.peer.chanClosed and
-      s.c.ending != Stopped and hasVms(c)
+  action coordinatorReads(x: Sys, read: List[H2C], breach: bool, gaveUp: Set[int]): bool = {
+    val closedUnder = not(chanClosed) and x.chanClosed and x.s.ending != Stopped and hasVms(job)
     all {
-      c' = s.c,
-      c2h' = c2h.concat(s.out),
+      job' = x.j,
+      session' = x.s,
+      chanClosed' = x.chanClosed,
+      c2h' = c2h.concat(x.sent),
       // The coordinator stops reading once its end closes.
-      h2c' = if (s.c.peer.chanClosed) List() else read,
+      h2c' = if (x.chanClosed) List() else read,
       ghost' = {
         breach: ghost.breach or breach,
         closedUnderVms: ghost.closedUnderVms or closedUnder,
-        brokeStep: ghost.brokeStep or not(stepKeeps(c, s.c)),
+        brokeStep: ghost.brokeStep or not(stepKeeps(sys, x, ghost.givenUp)),
+        givenUp: ghost.givenUp.union(gaveUp),
+        overflowed: ghost.overflowed or x.q.length() > 0,
       },
       h' = h,
       forgerClosed' = forgerClosed,
@@ -115,90 +174,107 @@ module leases {
     }
   }
 
-  action coordinatorStep(s: CS): bool = coordinatorReads(s, h2c, false)
+  action coordinatorStep(x: Sys): bool = coordinatorReads(x, h2c, false, Set())
 
   /** A host step: it sends `out`, having read a request if `read`. */
   action hostStep(nextH: Host, out: List[H2C], read: bool, closed: bool): bool = all {
     h' = nextH,
     forgerClosed' = closed,
     // Unread once the coordinator stopped reading.
-    h2c' = if (c.peer.chanClosed) List() else h2c.concat(out),
+    h2c' = if (chanClosed) List() else h2c.concat(out),
     c2h' = if (read) c2h.tail() else c2h,
-    c' = c,
+    job' = job,
+    session' = session,
+    chanClosed' = chanClosed,
     ghost' = ghost,
     honest' = honest,
   }
 
-  action honestStep(s: HS, read: bool): bool = hostStep(s.h, s.out, read, forgerClosed)
+  action honestStep(hs: HS, read: bool): bool = hostStep(hs.h, hs.out, read, forgerClosed)
 
   // ---------------------------------------------------------------------
   // Coordinator: the job's code
 
   /** Leases a VM, until the job is released. */
   action cLease = all {
-    c.nextId < N,
-    c.release == NotReleased,
-    coordinatorStep(leaseVm(c)),
+    job.nextLease < N,
+    job.release == NotReleased,
+    coordinatorStep(postAll(sys, ToJob(JLease(job.nextLease)))),
   }
 
   /** A pending lease's own signal aborts. */
   action cGiveUpOf(id: int): bool = all {
-    leaseOf(c, id).started,
-    leaseOf(c, id).outcome == Pending,
-    coordinatorStep(giveUp(c, id)),
+    id < job.nextLease,
+    leaseOf(job, id).outcome == Pending,
+    coordinatorReads(postAll(sys, ToJob(JGiveUp(id))), h2c, false, Set(id)),
   }
 
   /** The job disposes of a VM it was handed. */
   action cDisposeOf(id: int): bool = all {
-    leaseOf(c, id).outcome == HandedOut,
-    not(isExited(leaseOf(c, id))),
-    not(leaseOf(c, id).disposing),
-    coordinatorStep(disposeHandedOut(c, id)),
+    id < job.nextLease,
+    leaseOf(job, id).outcome == HandedOut,
+    leaseOf(job, id).exit == NoExit,
+    not(vmOf(session, id).disposing),
+    coordinatorStep(postAll(sys, ToJob(JDispose(id)))),
   }
 
   action cClose = all {
-    not(c.closeCalled),
-    coordinatorStep(closeLeases(c)),
+    not(job.closeCalled),
+    coordinatorStep(postAll(sys, ToJob(JClose))),
   }
 
+  /** The release (`JobHosts.release`) fulfils (`ok`), or rejects. */
   action cReleasedOf(ok: bool): bool = all {
-    c.release == Releasing,
-    coordinatorStep(finishRelease(c, ok)),
+    job.release == Releasing,
+    coordinatorStep(postAll(sys, ToJob(JReleased(ok)))),
   }
 
-  // --- Coordinator: the channel and timers
+  // --- Coordinator: the channel and the host's process
 
+  /**
+   * A message from the host arrives. One over the bound is refused from its
+   * header (`streamChannel`'s `onInvalid`): the host is killed, and the
+   * channel closes and ends at once.
+   */
   action cReceive = all {
-    not(c.peer.chanClosed),
+    not(chanClosed),
     h2c.length() > 0,
-    coordinatorReads(receiveMessage(c, h2c.head()), h2c.tail(), isBreach(c, h2c.head())),
+    val m = h2c.head()
+    val x =
+      if (m == Oversized) {
+        val killed = postAll(sys, ToSession(SKill))
+        postAll({ ...killed, chanClosed: true }, ToSession(SEnded))
+      } else postAll(sys, ToSession(SReceived(m)))
+    coordinatorReads(x, h2c.tail(), isBreach(session, m), Set()),
   }
 
-  /** The host closed its end, or its process `exited`. */
+  /** The host closed its end, and the channel this one; its process `exited` first, if it did. */
   action cEofOf(exited: bool): bool = all {
     hostClosed,
     h2c.length() == 0,
-    not(c.peer.chanClosed),
-    coordinatorStep(channelEof(c, exited)),
+    not(chanClosed),
+    val x = if (exited) postAll(sys, ToSession(SExited)) else sys
+    coordinatorStep({ ...x, chanClosed: true }),
   }
 
+  /** The channel's close handlers run. */
   action cEnd = all {
-    c.peer.chanClosed,
-    not(c.peer.ended),
-    coordinatorStep(channelEnded(c)),
+    chanClosed,
+    not(session.ended),
+    coordinatorStep(postAll(sys, ToSession(SEnded))),
   }
 
-  /** The pool closes, stopping the host on purpose. */
+  /** The pool closes, stopping the host on purpose (`HostProcess.dispose`). */
   action cStop = all {
-    not(c.peer.chanClosed),
-    coordinatorStep(stopHost(c)),
+    not(chanClosed),
+    coordinatorStep(postAll(sys, ToSession(SStop))),
   }
 
   /** A bound runs out. Only a compromised host lets one: an honest one is timely. */
   action cKill = all {
     not(honest),
-    not(c.peer.chanClosed),
-    coordinatorStep(killHost(c)),
+    not(chanClosed),
+    coordinatorStep(postAll(sys, ToSession(SKill))),
   }
 
   // --- Honest host
@@ -254,7 +330,7 @@ module leases {
   action hEof = all {
     honest,
     not(h.exited),
-    c.peer.chanClosed,
+    chanClosed,
     c2h.length() == 0,
     honestStep(hostEof(h), false),
   }

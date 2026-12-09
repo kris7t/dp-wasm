@@ -18,8 +18,8 @@ export interface Observed {
   scopeClosed: boolean;
   /** How a VM still there ends once the channel closes. */
   closedExit: Reason;
-  release: State["c"]["release"];
-  cleanup: State["c"]["cleanup"];
+  release: State["job"]["release"];
+  cleanup: State["job"]["cleanup"];
 }
 
 /**
@@ -35,20 +35,20 @@ export interface Driver extends Actions<void> {
 
 /** What the model's state says the code shows; `sent` is all the coordinator sent so far. */
 export function expected(state: State, sent: C2H[]): Observed {
-  const { c } = state;
+  const { job, session } = state;
   return {
-    nextId: c.nextId,
-    leases: [...c.leases.entries()]
-      .filter(([id]) => id < c.nextId)
+    nextId: job.nextLease,
+    leases: [...job.leases.entries()]
+      .filter(([id]) => id < job.nextLease)
       .sort(([a], [b]) => a - b)
       .map(([, l]) => ({ outcome: l.outcome, exit: l.exit })),
     sent,
-    chanClosed: c.peer.chanClosed,
-    peerClosed: c.peer.peerClosed,
-    ended: c.peer.ended,
-    scopeClosed: c.scopeClosed,
-    closedExit: c.ending === "Stopped" ? "Disposed" : "HostLost",
-    release: c.release,
-    cleanup: c.cleanup,
+    chanClosed: state.chanClosed,
+    peerClosed: session.peerClosed,
+    ended: session.ended,
+    scopeClosed: job.stopped,
+    closedExit: session.ending === "Stopped" ? "Disposed" : "HostLost",
+    release: job.release,
+    cleanup: job.cleanup,
   };
 }

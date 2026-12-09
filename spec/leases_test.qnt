@@ -5,7 +5,8 @@
 module leases_test {
   import vm.* from "./vm"
   import wire.* from "./wire"
-  import coordinator.* from "./coordinator"
+  import job_vms.* from "./job_vms"
+  import host_session.* from "./host_session"
   import host.* from "./host"
   import leases_props(N = 2, MAX_FORGED = 2, HOSTS = Set(true, false)).* from "./leases_props"
 
@@ -17,15 +18,15 @@ module leases_test {
       .then(hCreateOf(0))
       .then(hBootOkOf(0))
       .then(cReceive)
-      .expect(leaseOf(c, 0).outcome == HandedOut and allInvariants)
+      .expect(leaseOf(job, 0).outcome == HandedOut and allInvariants)
       .then(hVmEndsOf(0, Crashed))
       .then(cReceive)
-      .expect(leaseOf(c, 0).exit == Ended(Crashed) and allInvariants)
+      .expect(leaseOf(job, 0).exit == Ended(Crashed) and allInvariants)
       .then(cClose)
       .then(hEof)
       .then(cEnd)
       .then(cReleasedOf(true))
-      .expect(c.cleanup == Clean and allInvariants)
+      .expect(job.cleanup == Clean and allInvariants)
 
   /**
    * A lease given up while its VM boots: the host reports the VM's exit
@@ -37,7 +38,7 @@ module leases_test {
       .then(hReceive)
       .then(hCreateOf(0))
       .then(cGiveUpOf(0))
-      .expect(leaseOf(c, 0).outcome == GivenUp and c2h == [Dispose(0)])
+      .expect(leaseOf(job, 0).outcome == GivenUp and c2h == [Dispose(0)])
       .then(hReceive)
       .then(hVmStoppedOf(0))
       .then(hBootRejectOf(0))
@@ -45,7 +46,7 @@ module leases_test {
       .then(cReceive)
       .then(cReceive)
       .then(cReceive)
-      .expect(leaseOf(c, 0).exit == Ended(Disposed) and c.peer.pending == Set() and allInvariants)
+      .expect(leaseOf(job, 0).exit == Ended(Disposed) and session.pending == List() and allInvariants)
 
   /** The pool closes while a VM runs: the VM ends `disposed`, and the host disposes of it and exits. */
   run stoppedWhileRunningTest =
@@ -57,7 +58,7 @@ module leases_test {
       .then(cReceive)
       .then(cStop)
       .then(cEnd)
-      .expect(leaseOf(c, 0).exit == Ended(Disposed) and allInvariants)
+      .expect(leaseOf(job, 0).exit == Ended(Disposed) and allInvariants)
       .then(hEof)
       .expect(h.exited and recOf(h, 0).vm == HEnded(Disposed) and allInvariants)
 
@@ -68,22 +69,22 @@ module leases_test {
       .then(xSendOf(Exited({ id: 1, reason: Crashed })))
       .then(cReceive)
       // The job stops at once: the pending lease is given up.
-      .expect(c.ending == Lost and leaseOf(c, 0).outcome == GivenUp and allInvariants)
+      .expect(session.ending == Lost and leaseOf(job, 0).outcome == GivenUp and allInvariants)
       .then(cEnd)
-      .expect(leaseOf(c, 0).exit == Ended(HostLost) and allInvariants)
+      .expect(leaseOf(job, 0).exit == Ended(HostLost) and allInvariants)
       .then(cClose)
       .then(cReleasedOf(true))
-      .expect(c.cleanup == CleanupLost and allInvariants)
+      .expect(job.cleanup == CleanupLost and allInvariants)
 
   /** The same report while the job has no VM there: lost all the same. */
   run breachWithoutVmsIsLostTest =
     initWith(false)
       .then(xSendOf(Exited({ id: 1, reason: Crashed })))
       .then(cReceive)
-      .expect(c.ending == Lost and ghost.breach and c.scopeClosed)
+      .expect(session.ending == Lost and ghost.breach and job.stopped)
       .then(cClose)
       .then(cReleasedOf(true))
-      .expect(c.cleanup == CleanupLost and allInvariants)
+      .expect(job.cleanup == CleanupLost and allInvariants)
 
   /**
    * A bound runs out while the job has no VM, and the job is released
@@ -94,5 +95,19 @@ module leases_test {
       .then(cKill)
       .then(cClose)
       .then(cReleasedOf(true))
-      .expect(not(c.peer.ended) and c.cleanup == CleanupLost and allInvariants)
+      .expect(not(session.ended) and job.cleanup == CleanupLost and allInvariants)
+
+  /**
+   * A host closes its channel while the job has no VM, its process not known
+   * to have exited: lost all the same, once the channel's close handlers run.
+   */
+  run closedWithoutVmsIsLostTest =
+    initWith(false)
+      .then(xClose)
+      .then(cEofOf(false))
+      .then(cEnd)
+      .expect(session.ending == Lost and job.stopped and allInvariants)
+      .then(cClose)
+      .then(cReleasedOf(true))
+      .expect(job.cleanup == CleanupLost and allInvariants)
 }

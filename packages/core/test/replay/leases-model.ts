@@ -50,29 +50,40 @@ export const H2C = z.union([
 ]);
 export type H2C = z.infer<typeof H2C>;
 
-export const CLease = z.object({
-  started: z.boolean(),
-  givenUp: z.boolean(),
+export const JobLease = z.object({
   outcome: Outcome,
   exit: Exit,
-  disposing: z.boolean(),
+  requested: z.boolean(),
+  gone: z.boolean(),
 });
 
-export const Coord = z.object({
-  leases: z.map(z.number(), CLease),
-  nextId: z.number(),
-  peer: z.object({ chanClosed: z.boolean(), peerClosed: z.boolean(), ended: z.boolean() }),
-  ending: z.enum(["NoEnding", "Lost", "Stopped"]),
-  scopeClosed: z.boolean(),
+/** `JobVms`, in job_vms.qnt. */
+export const Job = z.object({
+  leases: z.map(z.number(), JobLease),
+  nextLease: z.number(),
+  stopped: z.boolean(),
+  lost: z.boolean(),
+  unconfirmed: z.number(),
   closeCalled: z.boolean(),
   release: z.enum(["NotReleased", "Releasing", "Released", "ReleaseFailed"]),
   cleanup: z.enum(["NoCleanup", "Clean", "CleanupLost", "CleanupFailed"]),
 });
-export type Coord = z.infer<typeof Coord>;
+export type Job = z.infer<typeof Job>;
+
+/** `HostSession`, in host_session.qnt, as far as the replay reads it. */
+export const Session = z.object({
+  nextId: z.number(),
+  ending: z.enum(["NoEnding", "Lost", "Stopped"]),
+  peerClosed: z.boolean(),
+  ended: z.boolean(),
+});
+export type Session = z.infer<typeof Session>;
 
 export const State = z.object({
   honest: z.boolean(),
-  c: Coord,
+  job: Job,
+  session: Session,
+  chanClosed: z.boolean(),
   c2h: z.array(C2H),
   h2c: z.array(H2C),
 });

@@ -1,7 +1,7 @@
 /**
- * An honest host process: `serveVmProvider`
- * (packages/core/src/remote/serve.ts) over a `LocalVmProvider`, and the
- * serving loop of packages/node/src/host-process.ts. Its VMs may still
+ * An honest host process: its `HostServer`
+ * (packages/core/src/remote/server.ts), whose shell `serveHost` boots VMs
+ * with runtime adapters, in packages/node/src/host-process.ts. Its VMs may still
  * crash, time out or exceed their output limit, as the code they run makes
  * them. It is timely: its VMs' threads stop within its own bound.
  *
@@ -156,7 +156,7 @@ module host {
 
   /**
    * The channel closed: every lease is given up, every VM disposed of, and
-   * the process exits (`LocalVmProvider.close` resolves at once), which ends
+   * the process exits (`serveHost`'s `onClosed`), which ends
    * them all; nothing more is sent.
    */
   pure def hostEof(h: Host): HS = {
