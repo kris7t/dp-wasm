@@ -12,10 +12,10 @@ import {
   MAX_TEXT,
   truncate,
 } from "@dp-wasm/core";
-import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";
+import { TestFields, toPlannedTest } from "./test-fields.ts";
 
 const Envelope = z.object({
   id: z.number(),
@@ -28,11 +28,7 @@ const Event = z.discriminatedUnion("type", [
     type: z.literal("beginTest"),
     id: z.number(),
     reply_to: z.unknown(),
-    name: z.string(),
-    max_score: z.number(),
-    required: z.union([z.literal(true), z.number()]).optional(),
-    timeout_ms: Timeout.optional(),
-    grader_timeout_ms: Timeout.optional(),
+    ...TestFields.shape,
   }),
   z.strictObject({
     type: z.literal("call"),
@@ -107,16 +103,7 @@ function toRequest(
 ): GraderRequest | "too_large" | "invalid" {
   switch (event.type) {
     case "beginTest":
-      return {
-        type: "beginTest",
-        name: event.name,
-        maxScore: event.max_score,
-        ...(event.required === undefined ? {} : { required: event.required }),
-        ...(event.timeout_ms === undefined ? {} : { timeoutMs: event.timeout_ms }),
-        ...(event.grader_timeout_ms === undefined
-          ? {}
-          : { graderTimeoutMs: event.grader_timeout_ms }),
-      };
+      return { type: "beginTest", ...toPlannedTest(event) };
     case "call": {
       const payload = decodeBase64(event.payload, payloadBytes);
       if (payload.kind !== "decoded") return payload.kind;

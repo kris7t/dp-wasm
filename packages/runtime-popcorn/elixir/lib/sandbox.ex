@@ -378,8 +378,8 @@ defmodule Sandbox do
     request =
       %{type: "beginTest", name: name, max_score: max_score}
       |> put_present(:required, Keyword.get(opts, :required))
-      |> put_present(:timeout_ms, Keyword.get(opts, :timeout))
-      |> put_present(:grader_timeout_ms, Keyword.get(opts, :grader_timeout))
+      |> put_present(:timeout, Keyword.get(opts, :timeout))
+      |> put_present(:grader_timeout, Keyword.get(opts, :grader_timeout))
 
     case host_request(request) do
       %{"ok" => true, "test_id" => id} -> %Test{id: id, name: name, max_score: max_score}
