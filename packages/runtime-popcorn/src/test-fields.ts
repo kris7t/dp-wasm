@@ -1,4 +1,4 @@
-import type { PlannedTest } from "@dp-wasm/core";
+import type { ReportedTest } from "@dp-wasm/core";
 import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -16,8 +16,12 @@ export const TestFields = z.object({
 });
 export type TestFields = z.infer<typeof TestFields>;
 
-/** {@link TestFields} as the core takes them, still to be checked against its limits. */
-export function toPlannedTest(test: TestFields): PlannedTest {
+/**
+ * {@link TestFields} in the core's terms, with durations parsed as the
+ * manifest's are. Unchecked: the core checks a plan's tests (`checkPlan`),
+ * and the grader bridge checks a `beginTest` before it reaches the host.
+ */
+export function toReportedTest(test: TestFields): ReportedTest {
   return {
     name: test.name,
     maxScore: test.max_score,

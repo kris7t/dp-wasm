@@ -1,4 +1,4 @@
-import type { GraderHost, PlannedTest } from "./grader.ts";
+import type { GraderHost, ReportedTest } from "./grader.ts";
 
 export type VmRole = "student" | "grader";
 
@@ -103,7 +103,7 @@ export interface GraderCode extends SourceFile {
  * loaded into any grader VM.
  */
 export type GraderBuild =
-  { ok: true; artifact: Uint8Array; tests: PlannedTest[] } | { ok: false; error: string };
+  { ok: true; artifact: Uint8Array; tests: ReportedTest[] } | { ok: false; error: string };
 
 /**
  * A test a grader defines, known once the grader is compiled: a job runs

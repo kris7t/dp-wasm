@@ -8,14 +8,14 @@ import {
   type CallReply,
   type EndTestReply,
   type GraderHost,
-  type GraderRequest,
+  GraderRequest,
   MAX_TEXT,
   truncate,
 } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";
-import { TestFields, toPlannedTest } from "./test-fields.ts";
+import { TestFields, toReportedTest } from "./test-fields.ts";
 
 const Envelope = z.object({
   id: z.number(),
@@ -89,9 +89,17 @@ export async function handleGraderEvent(
   if (request === "invalid") {
     return { target, reply: { id, outcome: "invalid", error: "invalid payload" } };
   }
+  // What the host takes, e.g. a test's score within the limits.
+  const checked = GraderRequest.safeParse(request);
+  if (!checked.success) {
+    return {
+      target,
+      reply: { id, ok: false, error: `invalid request: ${z.prettifyError(checked.error)}` },
+    };
+  }
 
   try {
-    return { target, reply: { id, ...(await dispatch(host, request)) } };
+    return { target, reply: { id, ...(await dispatch(host, checked.data)) } };
   } catch (error) {
     return { target, reply: { id, ok: false, error: `internal error: ${String(error)}` } };
   }
@@ -100,10 +108,10 @@ export async function handleGraderEvent(
 function toRequest(
   event: z.infer<typeof Event>,
   payloadBytes: number,
-): GraderRequest | "too_large" | "invalid" {
+): z.input<typeof GraderRequest> | "too_large" | "invalid" {
   switch (event.type) {
     case "beginTest":
-      return { type: "beginTest", ...toPlannedTest(event) };
+      return { type: "beginTest", ...toReportedTest(event) };
     case "call": {
       const payload = decodeBase64(event.payload, payloadBytes);
       if (payload.kind !== "decoded") return payload.kind;

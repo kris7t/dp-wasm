@@ -16,6 +16,7 @@ export {
   PlannedTest,
   RejectReplyReply,
   RejectReplyRequest,
+  ReportedTest,
   TestOutcome,
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";

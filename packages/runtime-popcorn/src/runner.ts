@@ -9,7 +9,7 @@ import type { GraderCode, GraderRun } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { toBase64 } from "./base64.ts";
-import { TestFields, toPlannedTest } from "./test-fields.ts";
+import { TestFields, toReportedTest } from "./test-fields.ts";
 
 /** A request, and the schema its reply must match. */
 export interface RunnerRequest<T> {
@@ -28,7 +28,7 @@ const LoadReply = z.union([
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 const CallReply = z.object({ payload: z.string() });
-const PlannedTestReply = TestFields.transform(toPlannedTest);
+const PlannedTestReply = TestFields.transform(toReportedTest);
 const CompileGraderReply = z.union([
   z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
   z.object({ ok: z.literal(false), error: z.string() }),

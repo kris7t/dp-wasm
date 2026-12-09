@@ -50,6 +50,19 @@ export const PlannedTest = z
   .refine(requiredScoreWithinMax, requiredScoreAboveMax);
 export type PlannedTest = Readonly<z.infer<typeof PlannedTest>>;
 
+/**
+ * A test as a runtime reports it from compiling a grader: shaped like a
+ * {@link PlannedTest}, but unchecked until `checkPlan` parses it as one.
+ */
+export const ReportedTest = z.strictObject({
+  name: z.string(),
+  maxScore: z.number(),
+  required: z.union([z.literal(true), z.number()]).optional(),
+  timeoutMs: z.number().optional(),
+  graderTimeoutMs: z.number().optional(),
+});
+export type ReportedTest = z.infer<typeof ReportedTest>;
+
 export const CallRequest = z.strictObject({
   type: z.literal("call"),
   testId: z.string(),

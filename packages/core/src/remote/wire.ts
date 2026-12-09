@@ -3,11 +3,10 @@
  * The client validates everything it receives with these: the serving side
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
-import { Required } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { MAX_TEXT } from "../bounds.ts";
-import { Bytes } from "../grader.ts";
+import { Bytes, ReportedTest } from "../grader.ts";
 
 export const VmOptionsSchema = z.strictObject({
   role: z.enum(["student", "grader"]),
@@ -120,15 +119,7 @@ export const GraderBuildOutcome = outcome(
     z.strictObject({
       ok: z.literal(true),
       artifact: Bytes,
-      tests: z.array(
-        z.strictObject({
-          name: z.string(),
-          maxScore: z.number(),
-          required: Required.optional(),
-          timeoutMs: z.number().optional(),
-          graderTimeoutMs: z.number().optional(),
-        }),
-      ),
+      tests: z.array(ReportedTest),
     }),
     z.strictObject({ ok: z.literal(false), error: z.string() }),
   ]),
