@@ -116,7 +116,8 @@ Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir
 npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
 npm run grade -- examples/fib examples/fib/submissions
-npm run check              # format:check + lint + build + unit tests
+npm run check              # format:check + lint + build + unit tests + check:spec
+npm run check:spec         # simulates the Quint models in spec/ against their invariants
 npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)

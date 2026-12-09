@@ -21,11 +21,13 @@
     "format:check": "prettier --check .",
     "test": "node --conditions=source --test \"packages/*/test/*.test.ts\"",
     "test:integration": "node --conditions=source --test --test-timeout=300000 \"packages/*/test/integration/*.test.ts\"",
-    "check": "npm run format:check && npm run lint && npm run build && npm test",
+    "check": "npm run format:check && npm run lint && npm run build && npm test && npm run check:spec",
+    "check:spec": "node spec/check.mjs",
     "test:image": "node --conditions=source --test --test-timeout=600000 \"packages/*/test/image/*.test.ts\""
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@informalsystems/quint": "0.35.0",
     "@types/node": "^26.6.6",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",

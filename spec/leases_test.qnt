@@ -1,0 +1,94 @@
+/**
+ * Scenarios of `leases`, run by `quint test`: each a run of the state
+ * machine, with the invariants checked at every step.
+ */
+module leases_test {
+  import vm.* from "./vm"
+  import wire.* from "./wire"
+  import coordinator.* from "./coordinator"
+  import host.* from "./host"
+  import leases_props(N = 2, MAX_FORGED = 2, HOSTS = Set(true, false)).* from "./leases_props"
+
+  /** An honest host leases a VM, which crashes; the job is clean. */
+  run honestCrashIsCleanTest =
+    initWith(true)
+      .then(cLease)
+      .then(hReceive)
+      .then(hCreate(0))
+      .then(hBootOk(0))
+      .then(cReceive)
+      .expect(leaseOf(c, 0).outcome == HandedOut and allInvariants)
+      .then(hVmEnds(0, Crashed))
+      .then(cReceive)
+      .expect(leaseOf(c, 0).exit == Ended(Crashed) and allInvariants)
+      .then(cClose)
+      .then(cRelease)
+      .then(hEof)
+      .then(cEnd)
+      .then(cReleased(true))
+      .expect(c.cleanup == Clean and allInvariants)
+
+  /**
+   * A lease given up while its VM boots: the host reports the VM's exit
+   * before it confirms the disposal and the lease's failure.
+   */
+  run giveUpWhileBootingTest =
+    initWith(true)
+      .then(cLease)
+      .then(hReceive)
+      .then(hCreate(0))
+      .then(cGiveUp(0))
+      .expect(leaseOf(c, 0).outcome == GivenUp and c2h == [Dispose(0)])
+      .then(hReceive)
+      .then(hVmStopped(0))
+      .then(hBootReject(0))
+      .expect(h2c == [Exited({ id: 0, reason: Disposed }), DisposeOk(0), LeaseErr(0)] and allInvariants)
+      .then(cReceive)
+      .then(cReceive)
+      .then(cReceive)
+      .expect(leaseOf(c, 0).exit == Ended(Disposed) and c.peer.pending == Set() and allInvariants)
+
+  /** The pool closes while a VM runs: the VM ends `disposed`, and the host disposes of it and exits. */
+  run stoppedWhileRunningTest =
+    initWith(true)
+      .then(cLease)
+      .then(hReceive)
+      .then(hCreate(0))
+      .then(hBootOk(0))
+      .then(cReceive)
+      .then(cStop)
+      .then(cEnd)
+      .expect(leaseOf(c, 0).exit == Ended(Disposed) and allInvariants)
+      .then(hEof)
+      .expect(h.exited and recOf(h, 0).vm == HEnded(Disposed) and allInvariants)
+
+  /** A compromised host reports a VM it wasn't asked for: lost, and its VMs with it. */
+  run unknownVmMakesLostTest =
+    initWith(false)
+      .then(cLease)
+      .then(xSend(Exited({ id: 1, reason: Crashed })))
+      .then(cReceive)
+      .expect(c.ending == Lost and allInvariants)
+      .then(cEnd)
+      .expect(leaseOf(c, 0).exit == Ended(HostLost) and leaseOf(c, 0).outcome == FailedLost and allInvariants)
+      .then(cClose)
+      .then(cRelease)
+      .then(cReleased(true))
+      .expect(c.cleanup == CleanupLost and allInvariants)
+
+  /**
+   * The gap `breachNotClean` states: the same report while the job has no
+   * VM there reaches `RemoteVmProvider` but not `Leases`, and the job is
+   * `clean`.
+   */
+  run breachWithoutVmsIsCleanTest =
+    initWith(false)
+      .then(xSend(Exited({ id: 1, reason: Crashed })))
+      .then(cReceive)
+      .expect(c.ending == Lost and ghost.breach)
+      .then(cEnd)
+      .then(cClose)
+      .then(cRelease)
+      .then(cReleased(true))
+      .expect(c.cleanup == Clean and allInvariants and not(breachNotClean))
+}

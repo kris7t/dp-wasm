@@ -7,3 +7,6 @@ packages/runtime-popcorn/bundle/
 
 # Entrypoint helper build output
 docker/init/target/
+
+# Model checker output (quint verify)
+_apalache-out/
