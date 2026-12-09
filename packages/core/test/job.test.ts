@@ -40,6 +40,7 @@ import {
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
+import type * as z from "zod";
 
 import { bytes, FakeRuntime, type FakeTest, type GraderScript, str } from "./fake-runtime.ts";
 
@@ -2028,7 +2029,7 @@ void describe("verdicts", () => {
   function withMinScore(
     source: string,
     names: string[],
-    minScore: MinScore,
+    minScore: UncheckedMinScore,
   ): JobSpec<GraderSource> {
     const job = spec(source, names);
     return {
@@ -2037,8 +2038,10 @@ void describe("verdicts", () => {
     };
   }
 
-  const points = (n: number): MinScore => ({ kind: "points", points: n });
-  const percent = (n: number): MinScore => ({ kind: "percent", percent: n });
+  /** Minimum scores as a caller may build them: unchecked, until compiling the grader checks them. */
+  type UncheckedMinScore = z.input<typeof MinScore>;
+  const points = (n: number): UncheckedMinScore => ({ kind: "points", points: n });
+  const percent = (n: number): UncheckedMinScore => ({ kind: "percent", percent: n });
 
   void it("requires a grader's minimum score, in points or as a percentage", async () => {
     const { provider } = setup({

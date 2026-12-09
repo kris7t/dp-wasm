@@ -2,6 +2,7 @@
  * What a job grades: the submission, its limits and the graders to run.
  */
 import type { Isolation, Limits, MinScore } from "@dp-wasm/model";
+import type * as z from "zod";
 
 import type { GraderCode } from "../vm.ts";
 import type { Plan } from "./plan.ts";
@@ -10,8 +11,11 @@ import type { Plan } from "./plan.ts";
 export interface GraderSource extends GraderCode {
   kind: "source";
   name: string;
-  /** What its tests must score together for it to pass (see `summarize`). */
-  minScore?: MinScore | undefined;
+  /**
+   * What its tests must score together for it to pass (see `summarize`).
+   * Unchecked: checked with the grader's plan (see `checkPlan`).
+   */
+  minScore?: z.input<typeof MinScore> | undefined;
 }
 
 /**

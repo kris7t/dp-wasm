@@ -1,7 +1,7 @@
 /**
  * Checking a compiled grader's plan, whatever runtime compiled it.
  */
-import { isExactScore, micropoints, type MinScore, pointsOf } from "@dp-wasm/model";
+import { micropoints, MinScore, pointsOf } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { PlannedTest } from "../grader.ts";
@@ -33,11 +33,14 @@ export class Plan {
   }
 
   /** See {@link checkPlan}. */
-  static check(tests: readonly unknown[], minScore: MinScore | undefined): Checked {
-    // Copied before it is checked, so that what is checked is what is kept.
-    const minimum = minScore === undefined ? undefined : copyMinScore(minScore);
-    const invalid = minimum === undefined ? null : minScoreProblem(minimum);
-    if (invalid !== null) return { ok: false, problem: invalid };
+  static check(tests: readonly unknown[], minScore: z.input<typeof MinScore> | undefined): Checked {
+    // Parsing copies it, so that what is checked is what is kept.
+    let minimum: MinScore | undefined;
+    if (minScore !== undefined) {
+      const parsed = MinScore.safeParse(minScore);
+      if (!parsed.success) return { ok: false, problem: firstProblem(parsed.error) };
+      minimum = parsed.data;
+    }
     // Parsing copies the tests.
     const planned: PlannedTest[] = [];
     let maxScore = 0n;
@@ -74,7 +77,7 @@ export type Checked = { ok: true; plan: Plan } | { ok: false; problem: string };
  */
 export function checkBuild(
   build: { artifact: Artifact; tests: readonly unknown[] },
-  minScore: MinScore | undefined,
+  minScore: z.input<typeof MinScore> | undefined,
   artifactBytes: number,
 ): Checked {
   if (build.artifact.byteLength > artifactBytes) {
@@ -91,35 +94,14 @@ export function checkBuild(
  * grader's minimum score must be as exact as scores, one its tests can
  * reach, and mean something.
  */
-export function checkPlan(tests: readonly unknown[], minScore: MinScore | undefined): Checked {
+export function checkPlan(
+  tests: readonly unknown[],
+  minScore: z.input<typeof MinScore> | undefined,
+): Checked {
   return Plan.check(tests, minScore);
 }
 
-/** A copy of a minimum score with only its own fields. */
-function copyMinScore(minScore: MinScore): MinScore {
-  switch (minScore.kind) {
-    case "points":
-      return { kind: "points", points: minScore.points };
-    case "percent":
-      return { kind: "percent", percent: minScore.percent };
-  }
-}
-
-/**
- * Why a minimum score is invalid, or `null`, as the manifest checks it:
- * rounded to a micropoint, a finer one could be met with no points.
- */
-function minScoreProblem(minScore: MinScore): string | null {
-  switch (minScore.kind) {
-    case "points": {
-      const { points } = minScore;
-      if (points > 0 && points <= 1e6 && isExactScore(points)) return null;
-      return `invalid minimum score: ${String(points)} (above 0 and at most 1000000, with at most 6 decimal places)`;
-    }
-    case "percent": {
-      const { percent } = minScore;
-      if (percent > 0 && percent <= 100 && isExactScore(percent)) return null;
-      return `invalid minimum score: ${String(percent)}% (above 0% and at most 100%, with at most 6 decimal places)`;
-    }
-  }
+/** The message of an error's first issue, e.g. a minimum score's (see `MinScore`). */
+function firstProblem(error: z.ZodError): string {
+  return error.issues[0]?.message ?? z.prettifyError(error);
 }

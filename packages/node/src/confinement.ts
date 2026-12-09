@@ -62,7 +62,8 @@ const BASE_MEMORY = 128 * MiB;
 
 export interface ConfinerOptions {
   confine: ConfineMode;
-  user: SandboxUser;
+  /** Unchecked: see {@link resolveUsers}. */
+  user: z.input<typeof SandboxUser>;
   /** Maximum Wasm memory of one VM, per role. */
   vmMemoryBytes: Readonly<Record<VmRole, number>>;
   /** Memory a VM needs besides its Wasm memory. */

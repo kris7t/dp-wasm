@@ -18,6 +18,7 @@ import {
   type VmRole,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
+import type * as z from "zod";
 
 import {
   type ConfineMode,
@@ -75,7 +76,7 @@ export interface ProcessPoolOptions {
    * uid from it; fixed users give one per role. Defaults to the
    * `DP_WASM_SANDBOX_USER` environment variable, then `auto`.
    */
-  user?: SandboxUser;
+  user?: z.input<typeof SandboxUser>;
   /**
    * Largest message accepted from a host process, per role; a host process
    * sending a larger one is killed before the message is read. Defaults to

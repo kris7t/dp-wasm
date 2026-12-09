@@ -31,7 +31,8 @@ export type UidRange = z.infer<typeof UidRange>;
 
 /**
  * The `user` setting of a pool, checked wherever it comes from: a flag, the
- * environment, or an embedding service's options.
+ * environment, or an embedding service's options (so those take its input,
+ * see {@link resolveUsers}).
  */
 export const SandboxUser = z.union([z.enum(["auto", "required", "none"]), UidRange, SandboxUsers]);
 export type SandboxUser = z.infer<typeof SandboxUser>;
@@ -84,7 +85,7 @@ const CAP_SETUID = 7n;
  * is 0.
  */
 export function resolveUsers(
-  setting: SandboxUser,
+  setting: z.input<typeof SandboxUser>,
   asRoot: boolean = process.getuid?.() === 0 || process.geteuid?.() === 0,
 ): UserAssignment | null {
   const parsed = SandboxUser.safeParse(setting);

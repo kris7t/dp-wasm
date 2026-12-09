@@ -70,8 +70,16 @@ void describe("parseAssignmentManifest", () => {
       ".5%",
       "1e2%",
       "12.3456789%",
+      true,
     ]) {
-      assert.throws(() => minScore(invalid), ManifestError, String(invalid));
+      // Saying what a minimum score must be, whichever form it fails in.
+      assert.throws(
+        () => minScore(invalid),
+        (error) =>
+          error instanceof ManifestError &&
+          error.message.includes(`invalid minimum score: ${String(invalid)} (`),
+        String(invalid),
+      );
     }
   });
 

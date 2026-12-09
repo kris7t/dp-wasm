@@ -2,7 +2,7 @@ import bytes from "bytes-iec";
 import * as z from "zod";
 
 import { Timeout } from "./duration.ts";
-import { ExactScore, SCORE_DECIMALS } from "./score.ts";
+import { isExactScore, SCORE_DECIMALS } from "./score.ts";
 
 const MiB = 1024 * 1024;
 
@@ -131,36 +131,83 @@ export const Isolation = z.strictObject({
 export const Visibility = z.enum(["public", "hidden"]);
 export type Visibility = z.infer<typeof Visibility>;
 
+const MAX_MIN_POINTS = 1e6;
+const DECIMALS = `with at most ${String(SCORE_DECIMALS)} decimal places`;
+const POINTS_RULE = `above 0 and at most ${String(MAX_MIN_POINTS)}, ${DECIMALS}`;
+const PERCENT_RULE = `above 0% and at most 100%, ${DECIMALS}`;
+
+function invalidMinScore(value: string, rule: string): string {
+  return `invalid minimum score: ${value} (${rule})`;
+}
+
+/** Above 0, at most `max`, and exact (see `ExactScore`). */
+function validMinimum(value: number, max: number): boolean {
+  return value > 0 && value <= max && isExactScore(value);
+}
+
 /**
  * The least a grader's tests must score together for it to pass (see
- * `Verdict`): points, or a percentage of the grader's maximum, e.g. `"40%"`.
- * Points must be at most the maximum, and a percentage needs tests that
- * score: both are checked against the grader's plan once it is compiled.
- * Both are exact (see `ExactScore`), with at most 6 decimal places.
+ * `Verdict`): points, or a percentage of the grader's maximum, both exact
+ * (see `ExactScore`). Points must be at most the maximum, and a percentage
+ * needs tests that score: both are checked against the grader's plan once
+ * it is compiled (`checkPlan`), which also checks this schema, since a
+ * caller may build a minimum score rather than read it from a manifest.
  */
-/** A percentage, e.g. `"40%"` or `"62.5 %"`, as exact as scores. */
+export const MinScore = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("points"),
+      points: z.number({ error: (issue) => invalidMinScore(String(issue.input), POINTS_RULE) }),
+    })
+    .check((ctx) => {
+      const { points } = ctx.value;
+      if (validMinimum(points, MAX_MIN_POINTS)) return;
+      ctx.issues.push({
+        code: "custom",
+        input: ctx.value,
+        message: invalidMinScore(String(points), POINTS_RULE),
+      });
+    }),
+  z
+    .object({
+      kind: z.literal("percent"),
+      percent: z.number({
+        error: (issue) => invalidMinScore(`${String(issue.input)}%`, PERCENT_RULE),
+      }),
+    })
+    .check((ctx) => {
+      const { percent } = ctx.value;
+      if (validMinimum(percent, 100)) return;
+      ctx.issues.push({
+        code: "custom",
+        input: ctx.value,
+        message: invalidMinScore(`${String(percent)}%`, PERCENT_RULE),
+      });
+    }),
+]);
+export type MinScore = Readonly<z.output<typeof MinScore>>;
+
+/** A percentage, e.g. `"40%"` or `"62.5 %"`, with at most as many decimal places as scores. */
 const PERCENT = new RegExp(`^\\s*(\\d+(?:\\.\\d{1,${String(SCORE_DECIMALS)}})?)\\s*%\\s*$`);
 
-export const MinScore = z.union([
-  ExactScore.positive()
-    .max(1e6)
-    .transform((points) => ({ kind: "points" as const, points })),
-  z.string().transform((value, ctx) => {
+/** A {@link MinScore} as a manifest gives it: points, or a percentage such as `"40%"`. */
+export const MinScoreSetting = z
+  .union([z.number(), z.string()], {
+    error: (issue) => invalidMinScore(String(issue.input), 'points, or a percentage such as "40%"'),
+  })
+  .transform((value, ctx) => {
+    if (typeof value === "number") return { kind: "points" as const, points: value };
     const match = PERCENT.exec(value);
-    const percent = match === null ? NaN : Number(match[1]);
-    if (!(percent > 0 && percent <= 100)) {
+    if (match === null) {
       ctx.addIssue({
         code: "custom",
-        message:
-          `invalid minimum score: ${value} (a percentage above 0% and at most 100%, ` +
-          `with at most ${String(SCORE_DECIMALS)} decimal places)`,
+        message: invalidMinScore(value, `a percentage ${PERCENT_RULE}`),
       });
       return z.NEVER;
     }
-    return { kind: "percent" as const, percent };
-  }),
-]);
-export type MinScore = Readonly<z.output<typeof MinScore>>;
+    return { kind: "percent" as const, percent: Number(match[1]) };
+  })
+  .pipe(MinScore);
 
 /** Paths relative to the assignment directory. */
 const Files = z.array(z.string().min(1)).default([]);
@@ -174,7 +221,7 @@ const Files = z.array(z.string().min(1)).default([]);
 export const AllGraders = z.strictObject({
   include: Files,
   compileOnly: Files,
-  minScore: MinScore.optional(),
+  minScore: MinScoreSetting.optional(),
 });
 
 const GraderEntry = z.strictObject({
@@ -204,7 +251,7 @@ const GraderEntry = z.strictObject({
    * Without it, and without required tests, the grader's verdict is `none`.
    * Overrides the one for all graders; `null` for none despite it.
    */
-  minScore: MinScore.nullable().optional(),
+  minScore: MinScoreSetting.nullable().optional(),
 });
 
 export const AssignmentManifest = z

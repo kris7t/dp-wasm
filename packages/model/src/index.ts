@@ -8,6 +8,7 @@ export {
   Limits,
   ManifestError,
   MinScore,
+  MinScoreSetting,
   parseAssignmentManifest,
   parseByteSize,
   Visibility,
