@@ -173,10 +173,10 @@ Each step is a commit of its own, and passes the unit tests, `check:spec`, the r
 3. `HostSession`, behind the current `RemoteVmProvider` and `HostProcess` APIs at first. Its callers are still promise code, whose reactions (`VmScope` giving up each lease as its scope closes) run outside the mailbox: until step 4, the requests that fail as the channel closes settle in a microtask, as they did before.
 4. `JobVms`, with the new job API: `run`, `grade`, `compile` and `compile-graders` move to it; `VmScope`, `Leases`, `VmPool`, `PoolJob` and `VmProvider` go. Done as: `JobVms` decides the leases, the job's turn and hosts (shared, or one per VM, one at a time) and the cleanup; `Leases` stays as its shell, with the API the job's code had; jobs get hosts from `Hosts` (`ProcessPool`, or `LocalHosts` in this realm: one path for local VMs already, through `serveVmProvider` until step 5); `VmProvider` stays on the hosts' side until then. `VmPool` (the slot, and keeping a VM for the next test) stays edge code for now: the model has no `Slot` yet, and it moves into `JobVms` with it. The model starts with its host there, which the replay gets by preparing the job's host ahead (`Leases.prepare`). A session reports the requests that fail together as one batch, so that the job learns of all of them before it acts on any, as the model's `settle` does.
 5. `HostServer`, with local VMs through it. Done: `HostServer` decides what becomes of each VM a host serves (`host.qnt`'s steps), and its shell `serveHost` boots them with runtime adapters and runs their operations; `serveVmProvider`, `LocalVmProvider`, `VmProvider` and `RpcPeer` (whose two sides the two cores now keep) are gone. The replay still scripts the host; the job tests run every VM through it.
-6. `Pool`.
+6. `Pool`. Done: `Pool` ([pool.ts](../packages/node/src/pool.ts)) decides the jobs' turns, whether a host process may start, and when the pool has failed; `ProcessPool` is its shell. No model covers it yet (see [Next](#next)): unit tests check it.
 7. Phase B: the models, and the core replay.
 
-Steps 1 to 5 are done. Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
+Steps 1 to 6 are done. Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
 
 ## Status
 

@@ -8,9 +8,9 @@ import {
   type Hosts,
   hostName,
   type JobHosts,
+  Mailbox,
   maxMessageBytes,
   type ProcessScope,
-  TeardownError,
   type VmRole,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
@@ -27,6 +27,7 @@ import {
 import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
 import { checkHostLandlock, defaultHostReadPaths, HostProcess } from "./host.ts";
 import type { Landlock } from "./landlock.ts";
+import { Pool, type PoolMessage } from "./pool.ts";
 import { PoolJob } from "./pool-job.ts";
 
 export interface ProcessPoolOptions {
@@ -123,15 +124,19 @@ export class ProcessPool implements Hosts {
   readonly #options: PoolSettings;
   readonly #confiner: Confiner;
   #landlock?: Promise<Landlock>;
-  /** Host processes not released yet. */
-  readonly #hosts = new Set<HostProcess>();
-  /** Jobs that have (or are getting) host processes. */
-  #jobs = 0;
-  /** Jobs waiting for their turn. */
-  readonly #waiting: (() => void)[] = [];
-  /** Releases of jobs' cgroups in progress. */
-  readonly #releasing = new Set<Promise<void>>();
-  #closed = false;
+  /** Decides the turns, and whether the pool failed; read it to see how things stand. */
+  readonly #pool: Pool;
+  readonly #post: (message: PoolMessage) => void;
+  /** Host processes not torn down yet. */
+  readonly #hosts = new Map<number, HostProcess>();
+  #nextHost = 0;
+  /** Turns waiting to be given, and turns ending. */
+  readonly #turns = new Map<number, PromiseWithResolvers<undefined>>();
+  readonly #ending = new Map<number, PromiseWithResolvers<undefined>>();
+  /** The turn of each job's sandbox. */
+  readonly #turnOf = new WeakMap<JobSandbox, number>();
+  #nextTurn = 0;
+  readonly #closed = Promise.withResolvers<undefined>();
   readonly #failure = new AbortController();
 
   constructor(options: ProcessPoolOptions = {}) {
@@ -156,6 +161,42 @@ export class ProcessPool implements Hosts {
       ...this.#options,
       user: options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
     });
+    const mailbox = new Mailbox();
+    this.#pool = new Pool(
+      {
+        granted: (turn) => {
+          this.#turns.get(turn)?.resolve(undefined);
+          this.#turns.delete(turn);
+        },
+        refused: (turn, error) => {
+          this.#turns.get(turn)?.reject(error);
+          this.#turns.delete(turn);
+        },
+        ended: (turn, failure) => {
+          const ending = this.#ending.get(turn);
+          this.#ending.delete(turn);
+          // Whether something the job ran may still run is known as far as
+          // the pool knows it, which then fails as a whole.
+          if (failure === undefined) ending?.resolve(undefined);
+          else ending?.reject(failure);
+        },
+        killHost: (host, reason) => {
+          this.#hosts.get(host)?.kill(reason);
+        },
+        stopHost: (host) => {
+          void this.#hosts.get(host)?.dispose();
+        },
+        failed: (failure) => {
+          this.#failure.abort(failure);
+        },
+        closed: () => {
+          this.#closed.resolve(undefined);
+        },
+        log: this.#options.log,
+      },
+      this.#options.jobs,
+    );
+    this.#post = mailbox.addressOf(this.#pool);
   }
 
   /**
@@ -196,8 +237,10 @@ export class ProcessPool implements Hosts {
   forJob(): JobHosts {
     return new PoolJob({
       turn: async (signal) => {
-        await this.#turn(signal);
-        return this.#confiner.forJob();
+        const turn = await this.#turn(signal);
+        const sandbox = this.#confiner.forJob();
+        this.#turnOf.set(sandbox, turn);
+        return sandbox;
       },
       release: (sandbox, hosts) => this.#releaseJob(sandbox, hosts),
       spawn: (role, scope, sandbox) => this.#spawn(role, scope, sandbox),
@@ -210,31 +253,9 @@ export class ProcessPool implements Hosts {
    * Stops all host processes; resolves once all they held is released, or
    * its release has failed (see {@link failed}).
    */
-  async close(): Promise<void> {
-    this.#closed = true;
-    for (const wake of this.#waiting.splice(0)) wake();
-    await Promise.all([...this.#hosts].map((host) => host.dispose()));
-    // Jobs' cgroups go once their hosts' have.
-    while (this.#releasing.size > 0) await Promise.all(this.#releasing);
-  }
-
-  /**
-   * Fails the pool: what a job ran may still run (`remains`). Every host
-   * process is killed, so that nothing runs next to it, and none starts again.
-   */
-  #fail(remains: string): void {
-    if (this.#failure.signal.aborted) return;
-    const error = new TeardownError(remains);
-    this.#options.log(`stopping all sandbox processes: ${remains}`);
-    this.#failure.abort(error);
-    for (const wake of this.#waiting.splice(0)) wake();
-    for (const host of this.#hosts) host.kill(`killed: ${remains}`);
-  }
-
-  /** Throws if no host process may start. */
-  #checkOpen(): void {
-    if (this.#closed) throw new Error("process pool is closed");
-    this.#failure.signal.throwIfAborted();
+  close(): Promise<void> {
+    this.#post({ type: "close" });
+    return this.#closed.promise;
   }
 
   /**
@@ -242,15 +263,22 @@ export class ProcessPool implements Hosts {
    * processes. Waiting is bounded by `signal` only: a busy pool is not a lost
    * host.
    */
-  async #turn(signal: AbortSignal | undefined): Promise<void> {
-    for (;;) {
-      this.#checkOpen();
-      if (this.#jobs < this.#options.jobs) {
-        this.#jobs++;
-        return;
-      }
-      await this.#wait(signal);
+  async #turn(signal: AbortSignal): Promise<number> {
+    const turn = this.#nextTurn++;
+    const waiting = Promise.withResolvers<undefined>();
+    this.#turns.set(turn, waiting);
+    const cancel = () => {
+      this.#post({ type: "cancelTurn", turn, reason: signal.reason });
+    };
+    this.#post({ type: "askTurn", turn });
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await waiting.promise;
+    } finally {
+      signal.removeEventListener("abort", cancel);
     }
+    return turn;
   }
 
   /**
@@ -258,62 +286,39 @@ export class ProcessPool implements Hosts {
    * removed; rejects if the pool has failed by then.
    */
   async #releaseJob(sandbox: JobSandbox, hosts: readonly HostProcess[]): Promise<void> {
-    const released = (async () => {
-      await Promise.all(hosts.map((host) => host.torndown));
-      const removed = await sandbox.close().catch(() => false);
-      if (!removed) this.#fail("a job's cgroup couldn't be removed");
-      this.#endTurn();
-    })();
-    this.#releasing.add(released);
-    await released;
-    this.#releasing.delete(released);
-    // Whether something the job ran may still run is known as far as the
-    // pool knows it, which then fails as a whole.
-    this.#failure.signal.throwIfAborted();
-  }
-
-  #endTurn(): void {
-    this.#jobs--;
-    this.#waiting.shift()?.();
-  }
-
-  /** Waits until a job's turn ends. */
-  #wait(signal?: AbortSignal): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const waiters = this.#waiting;
-      const onAbort = () => {
-        const index = waiters.indexOf(wake);
-        if (index >= 0) waiters.splice(index, 1);
-        reject(signal?.reason as Error);
-      };
-      const wake = () => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      };
-      if (signal?.aborted) {
-        onAbort();
-        return;
-      }
-      signal?.addEventListener("abort", onAbort, { once: true });
-      waiters.push(wake);
-    });
+    const turn = this.#turnOf.get(sandbox);
+    if (turn === undefined) throw new Error("a job's sandbox without a turn");
+    const ending = Promise.withResolvers<undefined>();
+    this.#ending.set(turn, ending);
+    this.#post({ type: "releasing", turn });
+    await Promise.all(hosts.map((host) => host.torndown));
+    const removed = await sandbox.close().catch(() => false);
+    this.#post({ type: "jobReleased", turn, removed });
+    await ending.promise;
   }
 
   #spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess {
     // Checked right before: a job that has its turn may get here after the
     // pool closed or failed, e.g. between two tests, and both stop only the
     // processes they find.
-    this.#checkOpen();
+    const refusal = this.#pool.refusal;
+    if (refusal !== undefined) throw refusal;
     const host = new HostProcess(role, scope);
-    this.#hosts.add(host);
+    const id = this.#nextHost++;
+    this.#hosts.set(id, host);
+    this.#post({ type: "hostStarted", host: id });
     const { readPaths, inheritStderr, log } = this.#options;
     // A host that ends, however, is forgotten once it is torn down. This is
     // the first to learn how: a job waiting for it finds the pool failed.
     void host.torndown.then((teardown) => {
-      this.#hosts.delete(host);
-      if (!teardown.complete) {
-        this.#fail(`the ${hostName(role)} host process may still run: ${teardown.reason}`);
-      }
+      this.#hosts.delete(id);
+      this.#post({
+        type: "hostTorndown",
+        host: id,
+        remains: teardown.complete
+          ? undefined
+          : `the ${hostName(role)} host process may still run: ${teardown.reason}`,
+      });
     });
     const maxMessageBytes = this.#options.maxMessageBytes[role];
     host.ready = host.start(
