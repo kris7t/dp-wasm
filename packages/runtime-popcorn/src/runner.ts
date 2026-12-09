@@ -1,0 +1,95 @@
+/**
+ * Requests to a VM's `dp_runner` server (`DpPopcorn.Server` in `elixir/`)
+ * and the replies it sends, sent with Popcorn's `call`. Binary data travels
+ * as base64, since Popcorn's bridge has no byte type. Student code can
+ * redefine the server, so no reply is trusted: each is checked against its
+ * schema.
+ */
+import type { GraderCode, GraderRun, PlannedTest } from "@dp-wasm/core";
+import { Timeout } from "@dp-wasm/model";
+import * as z from "zod";
+
+import { toBase64 } from "./base64.ts";
+
+/** A request, and the schema its reply must match. */
+export interface RunnerRequest<T> {
+  /** `[operation, ...arguments]`. */
+  readonly message: readonly [string, ...unknown[]];
+  readonly reply: z.ZodType<T>;
+}
+
+const Diagnostics = z.array(z.string());
+const CompileReply = z.union([
+  z.object({ ok: z.literal(true), artifact: z.string(), diagnostics: Diagnostics }),
+  z.object({ ok: z.literal(false), diagnostics: Diagnostics }),
+]);
+const LoadReply = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+const CallReply = z.object({ payload: z.string() });
+const PlannedTestReply = z
+  .object({
+    name: z.string(),
+    max_score: z.number(),
+    required: z.union([z.literal(true), z.number()]).optional(),
+    timeout: Timeout.optional(),
+    grader_timeout: Timeout.optional(),
+  })
+  .transform((test): PlannedTest => ({
+    name: test.name,
+    maxScore: test.max_score,
+    ...(test.required === undefined ? {} : { required: test.required }),
+    ...(test.timeout === undefined ? {} : { timeoutMs: test.timeout }),
+    ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
+  }));
+const CompileGraderReply = z.union([
+  z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+const GradeReply: z.ZodType<GraderRun> = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+const ResetReply = z.object({ ok: z.boolean() });
+
+/** Compiles a submission (student VM); the artifact is base64. */
+export function compile(source: string, fileName: string) {
+  return request(CompileReply, "compile", source, fileName);
+}
+
+/** Loads a compiled submission and starts a test's session (student VM). */
+export function load(artifact: Uint8Array) {
+  return request(LoadReply, "load", toBase64(artifact));
+}
+
+/** A call to the loaded submission (student VM); the reply's payload is base64. */
+export function call(payload: Uint8Array) {
+  return request(CallReply, "call", toBase64(payload));
+}
+
+/** Compiles a grader and returns its plan (grader VM); the artifact is base64. */
+export function compileGrader(code: GraderCode) {
+  return request(
+    CompileGraderReply,
+    "compileGrader",
+    code.source,
+    code.fileName,
+    code.include.map((file) => [file.fileName, file.source]),
+    (code.compileOnly ?? []).map((file) => [file.fileName, file.source]),
+  );
+}
+
+/** Runs test number `test` of a compiled grader (grader VM). */
+export function grade(artifact: Uint8Array, test: number) {
+  return request(GradeReply, "grade", toBase64(artifact), test);
+}
+
+/** Undoes what the tests since the last reset left behind (see `DpPopcorn.Reset`). */
+export function reset() {
+  return request(ResetReply, "reset");
+}
+
+function request<T>(reply: z.ZodType<T>, operation: string, ...args: unknown[]): RunnerRequest<T> {
+  return { message: [operation, ...args], reply };
+}
