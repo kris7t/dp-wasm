@@ -22,7 +22,6 @@ module leases_test {
       .then(cReceive)
       .expect(leaseOf(c, 0).exit == Ended(Crashed) and allInvariants)
       .then(cClose)
-      .then(cRelease)
       .then(hEof)
       .then(cEnd)
       .then(cReleased(true))
@@ -72,7 +71,6 @@ module leases_test {
       .then(cEnd)
       .expect(leaseOf(c, 0).exit == Ended(HostLost) and leaseOf(c, 0).outcome == FailedLost and allInvariants)
       .then(cClose)
-      .then(cRelease)
       .then(cReleased(true))
       .expect(c.cleanup == CleanupLost and allInvariants)
 
@@ -88,7 +86,6 @@ module leases_test {
       .expect(c.ending == Lost and ghost.breach)
       .then(cEnd)
       .then(cClose)
-      .then(cRelease)
       .then(cReleased(true))
       .expect(c.cleanup == Clean and allInvariants and not(breachNotClean))
 }

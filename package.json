@@ -20,8 +20,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --conditions=source --test \"packages/*/test/*.test.ts\"",
+    "test:replay": "node --conditions=source --test \"packages/*/test/replay/*.test.ts\"",
     "test:integration": "node --conditions=source --test --test-timeout=300000 \"packages/*/test/integration/*.test.ts\"",
-    "check": "npm run format:check && npm run lint && npm run build && npm test && npm run check:spec",
+    "check": "npm run format:check && npm run lint && npm run build && npm test",
     "check:spec": "node spec/check.mjs",
     "test:image": "node --conditions=source --test --test-timeout=600000 \"packages/*/test/image/*.test.ts\""
   },

@@ -205,8 +205,18 @@ module coordinator {
     val s1 = runRejections(s)
     val s2 = if (stopsJob(s1.c)) closeScope(s1) else s1
     val s3 = runRejections(s2)
-    if (stopsJob(s3.c)) closeScope(s3) else s3
+    releaseIfDrained(if (stopsJob(s3.c)) closeScope(s3) else s3)
   }
+
+  /**
+   * Once `close()` was called and the scope drained, it releases at once:
+   * `PoolJob` stops the host process on purpose (`HostProcess.kill()`:
+   * `stop`, then the channel closes). Nothing it does queues a handler.
+   */
+  pure def releaseIfDrained(s: CS): CS =
+    if (s.c.closeCalled and s.c.release == NotReleased and drained(s.c))
+      { ...s, c: shut({ ...record(s.c, Stopped), release: Releasing }) }
+    else s
 
   /** The host is in breach of the protocol: lost, and the peer closed. */
   pure def breachOf(c: Coord): Coord =
@@ -246,7 +256,7 @@ module coordinator {
         { ...s, c: breachOf(c1) }
       | Garbage => s
       | Request => { ...s, c: breachOf(c) }
-      | Oversized => { ...s, c: shut(record(c, Lost)) }
+      | Oversized => s // see `receiveMessage`
     }
   }
 
@@ -304,15 +314,8 @@ module coordinator {
   /** The job disposes of a VM it was handed. */
   pure def disposeHandedOut(c: Coord, id: int): CS = settle(disposeVm({ c: c, out: List() }, id))
 
-  /** `Leases.close()`: the scope closes; it then waits until drained. */
+  /** `Leases.close()`: the scope closes; it releases once drained (see `settle`). */
   pure def closeLeases(c: Coord): CS = settle(closeScope({ c: { ...c, closeCalled: true }, out: List() }))
-
-  /**
-   * Drained: the release starts, `PoolJob` stopping the host process on
-   * purpose (`HostProcess.kill()`: `stop`, then the channel closes).
-   */
-  pure def startRelease(c: Coord): CS =
-    settle({ c: shut({ ...record(c, Stopped), release: Releasing }), out: List() })
 
   /**
    * The release fulfils (`ok`) or rejects (its teardown couldn't be
@@ -326,8 +329,12 @@ module coordinator {
     settle({ c: { ...c, release: if (ok) Released else ReleaseFailed, cleanup: cleanup }, out: List() })
   }
 
-  /** A message from the host arrives. */
-  pure def receiveMessage(c: Coord, m: H2C): CS = settle(receive(c, m))
+  /**
+   * A message from the host arrives. One over the bound ends the channel at
+   * once (`streamChannel`'s `invalid`), running its close handlers.
+   */
+  pure def receiveMessage(c: Coord, m: H2C): CS =
+    if (m == Oversized) channelEnded(record(c, Lost)) else settle(receive(c, m))
 
   /** The host closed its end, and all it sent was read: this end closes. */
   pure def channelEof(c: Coord): CS = settle({ c: shut(c), out: List() })

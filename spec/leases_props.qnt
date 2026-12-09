@@ -164,7 +164,7 @@ module leases_props {
   // ---------------------------------------------------------------------
   // Witnesses: each must be violated, showing that the checks reach it.
 
-  val noCleanHonestJob: bool = not(honest and c.nextId == N and c.cleanup == Clean and
+  val noCleanHonestJob: bool = not(honest and c.cleanup == Clean and
     IDS.exists(id => leaseOf(c, id).outcome == HandedOut))
   val noCrashReported: bool = not(honest and IDS.exists(id => leaseOf(c, id).exit == Ended(Crashed)))
   val noGiveUpWhileBooting: bool = not(honest and c.cleanup == Clean and

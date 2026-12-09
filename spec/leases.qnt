@@ -161,13 +161,6 @@ module leases {
     coordinatorStep(closeLeases(c)),
   }
 
-  action cRelease = all {
-    c.closeCalled,
-    drained(c),
-    c.release == NotReleased,
-    coordinatorStep(startRelease(c)),
-  }
-
   action cReleased(ok: bool): bool = all {
     c.release == Releasing,
     coordinatorStep(finishRelease(c, ok)),
@@ -298,7 +291,6 @@ module leases {
     { nondet id = IDS.oneOf() cGiveUp(id) },
     { nondet id = IDS.oneOf() cDispose(id) },
     cClose,
-    cRelease,
     { nondet ok = Set(true, false).oneOf() cReleased(ok) },
     cReceive,
     cEof,

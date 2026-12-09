@@ -70,8 +70,8 @@ Not goals: verifying the TypeScript code itself (no usable prover exists for it)
 ### Phase 0: tooling
 
 - Add `@informalsystems/quint` as a pinned dev dependency, and the models under `spec/` at the workspace root.
-- Add `npm run check:spec`: Quint's type checker, `quint test`, and `quint run` against each model's invariants with fixed seeds. Run it from `npm run check`.
-- Add a CI job for the checks that need Java (TLC on the small instances, Apalache) and Lean (Veil), with pinned versions, installing Veil ahead with `quint veil install`.
+- Add `npm run check:spec`: Quint's type checker, `quint test`, and `quint run` against each model's invariants with fixed seeds. Run it in CI, not from `npm run check`: the formal checks run when a model or the code it models changes, not after every local change.
+- Add a CI job of its own for the formal checks, which need Node and Quint but not the TypeScript build, so it runs alongside the others: `npm run check:spec`, the replay tests (`npm run test:replay`, which run the code from source), and the checks that need Java (TLC on the small instances, Apalache) and Lean (Veil), with pinned versions, installing Veil ahead with `quint veil install`.
 - Document running the checks in the README and the models in a section of [docs/architecture.md](architecture.md).
 
 ### Phase 1: lease, ownership and channel models
@@ -120,7 +120,7 @@ Checks:
 
 ### Phase 2: types and replay
 
-- **Type generator:** a script that reads `quint compile --target json` (the spec with its inferred types) and writes Zod schemas and TypeScript types for each model's state and each action's nondeterministic picks into a git-ignored directory, run before `tsc` in `npm run check`.
+- **Type generator:** a script that reads `quint compile --target json` (the spec with its inferred types) and writes Zod schemas and TypeScript types for each model's state and each action's nondeterministic picks. They are committed, so that `npm run check` needs no Quint, and CI regenerates them and fails if they changed.
 - **Replay harness** (`node:test`, under `packages/core/test/` and `packages/node/test/`):
   - runs `quint run --mbt` with fixed seeds and reads the ITF traces;
   - dispatches each step to a driver typed as one handler per action of the model, so a new, renamed or changed action fails `tsc`;
@@ -137,6 +137,8 @@ Checks:
   | scripted sender/receiver | —                                              | real (`frames.ts`, `ipc-channel.ts`, `rpc.ts`) | channel model          | the transport, with chunk boundaries chosen by the trace     |
 
 - The mapping from implementation state to model state is the code that has to change with both; how small it can be is one of the results of this phase.
+
+**Status.** The first configuration runs: [packages/core/test/replay/](../packages/core/test/replay/) replays 2000 traces of the `leases` model, honest and compromised, against the real `Leases`, `VmScope`, `RemoteVmProvider` and `RpcPeer` over a scripted channel (`npm run test:replay`, in about 6 seconds). The model's types are written by hand for now. Writing the driver showed two places where the model took a step that the code doesn't, both since fixed in the model: `Leases.close()` releases in the same macrotask that drains the scope, and a message over the bound ends the channel at once. Replay also showed that the model's outcome of a lease is the provider's: the caller may see the scope's `HostLostError` first. Of four bugs seeded into the code (a report of an unknown VM ignored, a closed channel always ending VMs as lost, a failed lease's VM not disposed of, an `unconfirmed` end not stopping the job), the replay catches each; the last only once it replays about 1000 traces.
 
 Model types and implementation types are deliberately not the same: the model is abstract. What the generated types keep in sync is the driver and the mapping; differences in meaning show up as replay failures.
 
@@ -165,7 +167,7 @@ With the lease model checked and replayed, decide:
 
 ## Risks
 
-- **The models drift from the code.** Replay runs in `npm run check`, so a change that disagrees with a model fails a test; the generated types catch changes of shape.
+- **The models drift from the code.** Replay runs in CI (`npm run test:replay`), so a change that disagrees with a model fails there; the generated types catch changes of shape.
 - **Quint depends on one company,** which is building a commercial product (Quint Studio) next to the open-source tools. The models export to TLA+ if needed, ITF is an open format, and our harness doesn't depend on Quint's libraries.
 - **Tool bugs:** pinned versions, and results confirmed by a second backend (see [Tools](#tools)).
 - **Replay covers only the traces replayed:** races in the promise code that no trace exercises stay possible. Trace checking of real runs narrows this.
