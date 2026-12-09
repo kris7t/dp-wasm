@@ -126,6 +126,26 @@ void describe(
       }
     });
 
+    void it("says what failed in a submission's compile-time code, and where", async () => {
+      for (const [name, source, diagnostics] of [
+        [
+          "raises",
+          'defmodule Helper do\n  def boom(x), do: raise(ArgumentError, "boom #{x}")\nend\n' +
+            "defmodule Solution do\n  Helper.boom(1)\nend\n",
+          "** (ArgumentError) boom 1\n    solution.exs:2: Helper.boom/1\n    solution.exs:5: (module)",
+        ],
+        [
+          "throws",
+          "Enum.each([1], fn x -> throw({:bad, x}) end)\n",
+          "** (throw) {:bad, 1}\n    solution.exs:1: anonymous fn in (file)\n    solution.exs:1: (file)",
+        ],
+      ]) {
+        const result = await runJob(pool, jobSpec(assignment, name ?? "", source ?? ""));
+        assert.equal(result.status, "compile_error");
+        assert.deepEqual(result.compile.diagnostics, [diagnostics]);
+      }
+    });
+
     void it("records separate streams for compilation and for each test", async () => {
       const spec = jobSpec(
         assignment,
@@ -720,6 +740,59 @@ void describe(
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
         { message: /The grader script calls Ref\.answer\/0 at run time, but Ref is compile-only/ },
+      );
+    });
+
+    void it("says what failed in a grader's compile-time code, and where", async () => {
+      const failing = (name: string, source: string) => ({
+        kind: "source" as const,
+        name,
+        fileName: `${name}.exs`,
+        include: [
+          {
+            fileName: "lib/helpers.ex",
+            source: "defmodule Helpers do\n  def twice(n) when n > 0, do: 2 * n\nend\n",
+          },
+        ],
+        compileOnly: [
+          {
+            fileName: "lib/reference.ex",
+            source:
+              'defmodule Ref do\n  def answer(n) when n < 0, do: raise(ArgumentError, "negative")\nend\n',
+          },
+        ],
+        source,
+      });
+      const compile = (grader: ReturnType<typeof failing>) =>
+        compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits);
+      // Raised by a compile-only module the script's top level calls.
+      await assert.rejects(
+        compile(failing("raises", "require Sandbox\n\nexpected = Ref.answer(-1)\n")),
+        {
+          message:
+            "grader raises does not compile: ** (ArgumentError) negative\n" +
+            "    lib/reference.ex:2: Ref.answer/1\n" +
+            "    raises.exs:3: (module)",
+        },
+      );
+      // Raised by an included module the script's top level calls: located by
+      // the module's file where the VM reports no line, as for a clause that didn't match.
+      await assert.rejects(
+        compile(failing("calls", "require Sandbox\n\ntwice = Helpers.twice(0)\n")),
+        {
+          message:
+            /^grader calls does not compile: \*\* \(FunctionClauseError\) no function clause matching in Helpers\.twice\/1[^]*\n {4}lib\/helpers\.ex(?::2)?: Helpers\.twice\/1\n {4}calls\.exs:3: \(module\)$/,
+        },
+      );
+      // Thrown from a function the top level defines: not a timeout for want of a reply.
+      await assert.rejects(
+        compile(failing("throws", "Enum.each([1], fn x -> throw({:bad, x}) end)\n")),
+        {
+          message:
+            "grader throws does not compile: ** (throw) {:bad, 1}\n" +
+            "    throws.exs:1: anonymous fn in (module)\n" +
+            "    throws.exs:1: (module)",
+        },
       );
     });
 

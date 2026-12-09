@@ -96,8 +96,12 @@ defmodule DpPopcorn.Server do
             [] -> {:ok, modules}
             errors -> {:error, Enum.join(errors, "\n")}
           end
-        rescue
-          error -> {:error, Exception.message(error)}
+        catch
+          # E.g. raised by the script's top level, or a reference solution it
+          # calls: where in the grader's files, since there is no diagnostic.
+          kind, reason ->
+            files = [file | for([name, _] <- include ++ compile_only, do: name)]
+            {:error, DpPopcorn.Diagnostics.format_failure(kind, reason, __STACKTRACE__, files)}
         end
       end)
 

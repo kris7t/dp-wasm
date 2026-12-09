@@ -29,8 +29,11 @@ defmodule DpPopcorn.Student do
         Code.with_diagnostics(fn ->
           try do
             {:ok, Code.compile_string(source, file)}
-          rescue
-            error -> {:error, Exception.message(error)}
+          catch
+            # E.g. raised by code that runs while compiling: where in the
+            # submission, since there is no diagnostic.
+            kind, reason ->
+              {:error, Diagnostics.format_failure(kind, reason, __STACKTRACE__, [file])}
           end
         end)
       end)
