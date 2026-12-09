@@ -114,8 +114,68 @@ These come from building the `leases` model, and are what a new model should fol
 
 ### Structuring the code under verification
 
-- **Refactor where it makes the model match more obviously, or lets replay observe more.** The target is a pure core (`step(state, event) → [state, effects]`, one case per model action) with a thin shell that turns promises, signals and channel messages into events and carries out the effects. The core then maps to the model nearly one to one, callback order is decided in the core rather than in the event loop, and replay can compare all of its state.
-- **Keep both replays.** A core replay drives the pure state machine with the model's actions and compares its whole state; the end-to-end replay drives the real classes, shell included, through their public API. The shell follows one pattern everywhere, and logs the events it feeds its core, so that the end-to-end replay can check them against the model's actions, not only the outcomes it can observe.
+- **Extract state machines per actor, as the model draws them, not per class.** Lifecycle code (concurrent, with cancellation, timeouts and an adversary) belongs in a pure core (`step(state, event) → [state, effects]`, one case per model action) with a thin shell for promises, signals, channels and processes. A core must cover the whole of a model component: a pilot that moved only `RemoteVmProvider`'s bookkeeping into a core, leaving the lease lifecycle in promise code around it, added indirection without giving the model or the replay anything they lacked, and was reverted. Straight-line flows (compile, load, call) stay `async`/`await`; parsing stays in the shell.
+- **Keep both replays.** A core replay drives the cores with a trace's events and compares their whole state; the end-to-end replay drives the real shells through their public API, and checks the events they feed the cores against the model's actions, not only the outcomes it can observe.
+- **Change the code or the model, never both at once.** Two of the three (model, code, the tests that don't depend on the change) stay fixed and check the third; see [Refactoring the lifecycle](#refactoring-the-lifecycle).
+
+## Refactoring the lifecycle
+
+The lifecycle code doesn't match the models' structure: the coordinator's view of a job and its host, one component of the model (`Coord`), is spread over eight classes in two packages, joined by promises (`VmProvider.lease`, `VmOwner.adopt`, abort signals):
+
+| Layer                        | What it decides                                    |
+| ---------------------------- | -------------------------------------------------- |
+| `runJob`, `grade`, `compile` | the job's flow                                     |
+| `VmPool`                     | slot order, reusing VMs, isolation                 |
+| `Leases`                     | why the job stops; `Cleanup`                       |
+| `VmScope`                    | ownership; handing out or giving up                |
+| `PoolJob`                    | the job's turn; which host process; one per VM     |
+| `ProcessPool`                | turns across jobs; failure                         |
+| `HostProcess`                | spawn, heartbeat, kill, teardown                   |
+| `HostedVm`                   | the dispose bound; a VM that owns its host process |
+| `RemoteVmProvider`           | the channel's ending; the VM table; RPC            |
+
+Their joints are where the order of promise callbacks decided outcomes, and what the replay can't observe. Nothing outside the repository depends on these APIs, so the layering is redone around the models' actors.
+
+### Target architecture
+
+- **One core per actor,** matching a model component:
+
+  | Core                                 | Replaces                                                                                                  | Model                            |
+  | ------------------------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------- |
+  | `JobVms` (one per job attempt)       | `Leases`, `VmScope`, `VmPool`, `PoolJob`'s choice of host                                                 | the coordinator's job            |
+  | `HostSession` (one per host process) | `RemoteVmProvider`, `HostedVm`, `HostProcess`'s decisions (ending, heartbeat and dispose bounds, killing) | the coordinator's channel, host  |
+  | `HostServer` (in the host process)   | `serveVmProvider`, the serving loop of `host-process.ts`                                                  | `host.qnt`                       |
+  | `Pool` (one per process pool)        | `ProcessPool`'s turns and failure                                                                         | the pool model (to come)         |
+  | `TestSession` (later)                | `test-session.ts`                                                                                         | the test session model (to come) |
+
+- **Explicit messages, run to completion.** Cores talk only by messages, through one FIFO queue per process. An outside event (a channel message, a timer, a process exit, a call of the job's code) is processed with every message it causes before the next one: the model's atomic action. Order is the queue's, not the event loop's, so the model can follow it exactly.
+- **Promises only at the edges.** The job's flow stays `async`/`await`, on a new API without `VmProvider` or `VmOwner` (`await vms.lease(role, signal)`, `vms.release(vm, clean)`, `vms.close()`), whose promises the shell settles from the cores' effects. Processes, cgroups, users, workers and the runtime adapters stay I/O shells, whose results come back as events. VM operations (compile, call, ...) become events too, a request with an opaque payload and its reply, so that the cores know what is in flight; parsing their payloads stays in the shell.
+- **One path for local VMs.** Without host processes (browsers, tests), the coordinator talks to an in-process `HostServer` over an in-memory channel, which replaces `LocalVmProvider`.
+
+### Keeping it correct
+
+The model and the code are never changed together: at every step, two of the three (model, code, the tests that don't depend on the change) stay fixed and check the third.
+
+- **Phase A: the model is frozen, the code changes.** The current model, its properties and its TLC results are the specification. Each step must replay against it without a difference.
+  - The replay harness has to follow the code's new APIs, which is where a regression could slip through. So it first gets an observation layer, its only part that changes with the code: what it reads of the leases' outcomes, the VMs' ends, the requests sent, the ending and the cleanup. The comparison and the model stay as they are.
+  - After each step, the seeded code bugs are ported to the new code, and each must still fail the replay: the adapted harness still has teeth.
+  - The tests that don't depend on internals stay unchanged as further checks: the job-level tests (`runJob`, `compileGraders`) and the integration tests, which run real host processes. Unit tests of internals that go away (`VmScope` and `Leases` in `handoff.test.ts`) have their scenarios ported to the new API; until then, the fixed checks carry the weight.
+  - Where the run-to-completion queue changes an order the model fixes, the replay shows it, and either the code keeps the old order, or the model changes in a commit of its own, with the code frozen at that point: checked by the model's properties and TLC, and by the replay against the frozen code.
+- **Phase B: the code is frozen, the model changes.** The model is rewritten one-to-one with the cores (`coordinator.qnt` split into `job_vms.qnt` and `host_session.qnt`, each function named after a core's event; the system routing messages as the queue does). It must replay against the frozen code (which agreed with the old model on the same traces, so the two models agree), carry the same properties on the same observables, and pass `check:spec` and TLC. The old model is retired only then; the core replay is added.
+
+### Steps
+
+Each step is a commit of its own, and passes the unit tests, `check:spec`, the replay with its seeded bugs, and the integration tests.
+
+1. The replay's observation layer (no change to the code).
+2. The runtime primitive: the queue, `step`, effects, with tests.
+3. `HostSession`, behind the current `RemoteVmProvider` and `HostProcess` APIs at first.
+4. `JobVms`, with the new job API: `run`, `grade`, `compile` and `compile-graders` move to it; `VmScope`, `Leases`, `VmPool`, `PoolJob` and `VmProvider` go.
+5. `HostServer`, with local VMs through it.
+6. `Pool`.
+7. Phase B: the models, and the core replay.
+
+Steps 3 and 4 are the large ones. Mid-way, the code is half old structure and half cores: the price of keeping an anchor at every step.
 
 ## Status
 
@@ -131,7 +191,7 @@ The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) co
 
 In order:
 
-1. **Refactor the lease core into state machines:** `VmScope`'s lease state, `RemoteVmProvider`'s ending and VM table, and `Leases`' outcomes, behind a thin shell. Add the core replay, and have the end-to-end replay check the shell's event log.
+1. **Refactor the lifecycle into actor cores** (see [Refactoring the lifecycle](#refactoring-the-lifecycle)), then restructure the models to match, and add the core replay.
 2. **Generate the model's types** for the replay from `quint compile --target json` (Zod schemas and an interface with one handler per action), committed and regenerated in CI, to replace the hand-written [leases-model.ts](../packages/core/test/replay/leases-model.ts).
 3. **TLC in CI,** on the small instances, with Java; then **liveness** under fairness: `Leases.close()` settles against any host; every request to an honest host gets its reply.
 4. **More replay configurations:**
