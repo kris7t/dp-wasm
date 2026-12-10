@@ -13,7 +13,8 @@
 //
 // Option --estimate: also samples ten times as much, half uniform, and
 // reports which features (see `mbt.mjs`) the plan misses of what that
-// reaches: whether the weights need tuning.
+// reaches: whether the weights need tuning. Option --bail: stops at the first
+// check that fails (for `mutants.mjs`).
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +33,7 @@ import {
 
 const quint = join(spec, "..", "node_modules", ".bin", "quint");
 const estimate = process.argv.includes("--estimate");
+const bail = process.argv.includes("--bail");
 const SEED = 1;
 
 let failed = false;
@@ -41,6 +43,7 @@ function report(ok, what, output = "") {
   if (!ok) {
     failed = true;
     if (output !== "") console.log(output);
+    if (bail) process.exit(1);
   }
 }
 

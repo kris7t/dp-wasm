@@ -42,6 +42,7 @@ jobs:
       # Needs Quint (a dev dependency), not the TypeScript build: tests run from source.
       - run: npm ci
       - run: npm run check:spec
+      - run: npm run check:spec-mutants
       - run: npm run test:replay
       - run: npm run test:mutants
 

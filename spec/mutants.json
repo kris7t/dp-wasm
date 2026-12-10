@@ -1,0 +1,50 @@
+[
+  {
+    "name": "given-up-vm-kept",
+    "file": "spec/job_vms.qnt",
+    "old": "      leaseDone(dispose(st2, id), id)",
+    "new": "      leaseDone(st2, id)"
+  },
+  {
+    "name": "stop-keeps-pending-leases",
+    "file": "spec/job_vms.qnt",
+    "old": "      val st2 = ids(st1.j).foldl(st1, (x, id) => giveUp(x, id))",
+    "new": "      val st2 = st1"
+  },
+  {
+    "name": "lost-job-clean",
+    "file": "spec/job_vms.qnt",
+    "old": "        else if (st.j.lost) CleanupLost\n",
+    "new": ""
+  },
+  {
+    "name": "gone-before-exit",
+    "file": "spec/job_vms.qnt",
+    "old": "    if (l.gone or l.outcome == Pending or (l.requested and l.exit == NoExit)) st",
+    "new": "    if (l.gone or l.outcome == Pending) st"
+  },
+  {
+    "name": "closed-exit-always-lost",
+    "file": "spec/host_session.qnt",
+    "old": "if (s.ending == Stopped) Disposed else HostLost",
+    "new": "HostLost"
+  },
+  {
+    "name": "unknown-vm-ignored",
+    "file": "spec/host_session.qnt",
+    "old": "if (e.id < st.s.nextId) markExited(st, e.id, e.reason, true) else breach(st)",
+    "new": "if (e.id < st.s.nextId) markExited(st, e.id, e.reason, true) else st"
+  },
+  {
+    "name": "loss-not-reported",
+    "file": "spec/host_session.qnt",
+    "old": "      stopPeer(reportLost(st2))",
+    "new": "      stopPeer(st2)"
+  },
+  {
+    "name": "unconfirmed-does-not-stop",
+    "file": "spec/job_vms.qnt",
+    "old": "    | StopUnconfirmed => stop(st)",
+    "new": "    | StopUnconfirmed => st"
+  }
+]

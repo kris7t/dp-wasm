@@ -41,12 +41,13 @@ Not in scope: verifying the TypeScript itself (no usable prover exists for it), 
 npm run check:spec                  # type checks, scenario tests, invariants, coverage, witnesses (about 30 s)
 npm run check:spec -- --estimate    # also: what the sampling plan misses of a ten times larger sample
 npm run test:replay                 # replays the sampling plans' traces against the code, end to end and core by core (about 30 s)
-npm run test:mutants                # seeds each bug of mutants.json into the code; the replay must fail (about 2 min)
+npm run test:mutants                # seeds each bug of mutants.json into the code; the replays must fail (about 4 min)
+npm run check:spec-mutants          # seeds each bug of spec/mutants.json into the models; check:spec must fail (about 2 min)
 npx quint verify spec/leases_instances.qnt --main=leases_honest --backend=tlc --invariant=allInvariants
 npx quint verify spec/leases_instances.qnt --main=leases_compromised --backend=tlc --invariant=allInvariants
 ```
 
-`npm run check` runs none of these: they need Quint, take longer, and matter when a model or the code it models changes. CI runs `check:spec`, `test:replay` and `test:mutants` in a job of their own ("Formal models"), which needs no TypeScript build: tests run the code from source.
+`npm run check` runs none of these: they need Quint, take longer, and matter when a model or the code it models changes. CI runs `check:spec`, `check:spec-mutants`, `test:replay` and `test:mutants` in a job of their own ("Formal models"), which needs no TypeScript build: tests run the code from source.
 
 ## Layout
 
@@ -94,7 +95,7 @@ These come from building the `leases` model, and are what a new model should fol
 
 - **Derive ghost state from what happened, not from the code under check.** A "breach" flag that the model's receive function sets itself can't catch that function forgetting a breach; one derived from the message received can.
 - **Give each invariant witnesses:** states it rules out that the checks must reach, so that it doesn't hold for want of reaching anything. Spell out the cases a reviewer wants to see, and known gaps, as scenario tests.
-- **Seed bugs to show the checks are strong enough.** Plausible bugs seeded into a copy of the model must each make a check fail; bugs seeded into the code ([mutants.json](../packages/core/test/replay/mutants.json), run by `test:mutants`) must each make replay fail. A seeded bug that passes points at a missing property, a gap in coverage, or a part of the model that doesn't do what it should (one did: the coordinator never closed the channel while VMs ran, so no check exercised the host disposing of them). A code mutant that survives may also be code no trace reaches: a loss recorded after the host was stopped on purpose, or the scope's own check of a given-up lease (behind the provider's); seed one where the model does go.
+- **Seed bugs to show the checks are strong enough.** Plausible bugs seeded into the model ([spec/mutants.json](../spec/mutants.json), run by `check:spec-mutants`) must each make a check fail; bugs seeded into the code ([mutants.json](../packages/core/test/replay/mutants.json), run by `test:mutants`) must each make replay fail. A seeded bug that passes points at a missing property, a gap in coverage, or a part of the model that doesn't do what it should (one did: the coordinator never closed the channel while VMs ran, so no check exercised the host disposing of them). A code mutant that survives may also be code no trace reaches: a loss recorded after the host was stopped on purpose, or the scope's own check of a given-up lease (behind the provider's); seed one where the model does go. A model mutant that survives may be a redundant guard (`JobVms` ignoring a lease handed out after it gave it up, which the session never reports) or change nothing the properties see (a failed `dispose` ending its VM only when the channel's close handlers run, with the same reason); keep only mutants that must be caught, and note such survivors here.
 
 ### Checking
 
@@ -192,10 +193,15 @@ The `leases` model ([leases.qnt](../spec/leases.qnt) and the modules it uses) co
 
 In order:
 
-1. **The core replay,** and replaying the host's model against `HostServer` (see [Refactoring the lifecycle](#refactoring-the-lifecycle)); then moving `VmPool` into `JobVms` with a model of `Slot`.
-2. **Generate the model's types** for the replay from `quint compile --target json` (Zod schemas and an interface with one handler per action), committed and regenerated in CI, to replace the hand-written [leases-model.ts](../packages/core/test/replay/leases-model.ts).
-3. **TLC in CI,** on the small instances, with Java; then **liveness** under fairness: `Leases.close()` settles against any host; every request to an honest host gets its reply.
-4. **More replay configurations:**
+1. **Getting hosts, in the model.** The model starts with the job's host started (the replay prepares it ahead), so what the old `PoolJob` decided is checked only by unit tests: the job's turn, and its failing; a host starting, or failing to; leases waiting for a host that starts; giving up, or closing the job, meanwhile; a host per VM, one at a time; the lease timeout. In steps, each with seeded bugs in the model and the code:
+   1. The turn and the start of the job's shared host, in `job_vms.qnt`, as environment actions; a session exists once its host started. The replay grants the turn and starts the host as the trace says, instead of preparing it. Properties: no lease waiting for a host gets a VM once the job stopped; a host that doesn't start fails the leases waiting for it; nothing is left starting once the job is released.
+   2. Hosts of their own per VM (process isolation): several sessions, in an instance of its own small enough for TLC. Properties: a role's next host starts only once the last one is torn down; a VM ends only once its host is torn down.
+   3. The lease timeout, as a timer action: a slow host counts as lost.
+   4. The host's model replayed against `HostServer`: the honest host's actions drive the core, whose state is compared with the model's.
+2. **`VmPool` into `JobVms`,** with a model of `Slot`; then a model of `Pool`.
+3. **Generate the model's types** for the replay from `quint compile --target json` (Zod schemas and an interface with one handler per action), committed and regenerated in CI, to replace the hand-written [leases-model.ts](../packages/core/test/replay/leases-model.ts).
+4. **TLC in CI,** on the small instances, with Java; then **liveness** under fairness: `Leases.close()` settles against any host; every request to an honest host gets its reply.
+5. **More replay configurations:**
 
    | Coordinator side         | Host side                                | Channel                                        | Traces        | Checks                                                       |
    | ------------------------ | ---------------------------------------- | ---------------------------------------------- | ------------- | ------------------------------------------------------------ |
@@ -204,13 +210,13 @@ In order:
    | real                     | real, in a host process                  | real (pipes, frames)                           | honest        | the same across a process boundary, in the integration tests |
    | scripted sender/receiver | —                                        | real (`frames.ts`, `ipc-channel.ts`, `rpc.ts`) | channel model | the transport, with chunk boundaries chosen by the trace     |
 
-5. **The channel model:** a sender's messages, cut into frames, arrive as byte chunks of any size; the receiver gets each whole, once, in order, up to a close; it refuses a message over the bound from its header, and closes; an incomplete frame at close is never delivered; each side queues within its bounds (16 requests at once for a grader host, none for a sandbox host).
-6. **Extend the `leases` model:** VM operations (compile, load, call, recycle) with their outcomes and output limits, grader requests, and `Slot` (a job's VMs of a role hold its slot one at a time; every slot taken is freed).
-7. **Inductive invariants,** with Apalache for fixed constants and Veil for all of them, each confirmed by the other where both apply.
-8. **The process pool and teardown** ([process-pool.ts](../packages/node/src/process-pool.ts), [pool-job.ts](../packages/node/src/pool-job.ts), [uid-allocator.ts](../packages/node/src/uid-allocator.ts), [cgroup.ts](../packages/node/src/cgroup.ts)), over the environment's ghost state: a uid is handed out only if no live process has it; with `process` isolation, a role's next VM is leased only once the previous one's cgroup is removed; after the pool failed, no host process starts; an unconfirmed teardown never lets a job be graded again.
-9. **Test sessions and the grader protocol** ([test-session.ts](../packages/core/src/job/test-session.ts), [grade.ts](../packages/core/src/job/grade.ts), [run.ts](../packages/core/src/job/run.ts)): each planned test is recorded exactly once; an outcome the host decided overrides the grader's verdict; a VM is reused only after an ending that allows it; the maximum score doesn't depend on how far grading got.
-10. **Information flow between grader, coordinator and student:** with student-controlled state labelled, nothing labelled reaches a verdict except through call replies; with `process` isolation, nothing a test's student VM did reaches a later test's VM.
-11. **Trace checking of real runs:** the code logs its lifecycle events in the integration tests, and the logs are checked against the models, covering interleavings only real processes produce.
+6. **The channel model:** a sender's messages, cut into frames, arrive as byte chunks of any size; the receiver gets each whole, once, in order, up to a close; it refuses a message over the bound from its header, and closes; an incomplete frame at close is never delivered; each side queues within its bounds (16 requests at once for a grader host, none for a sandbox host).
+7. **Extend the `leases` model:** VM operations (compile, load, call, recycle) with their outcomes and output limits, grader requests, and `Slot` (a job's VMs of a role hold its slot one at a time; every slot taken is freed).
+8. **Inductive invariants,** with Apalache for fixed constants and Veil for all of them, each confirmed by the other where both apply.
+9. **The process pool and teardown** ([process-pool.ts](../packages/node/src/process-pool.ts), [pool-job.ts](../packages/node/src/pool-job.ts), [uid-allocator.ts](../packages/node/src/uid-allocator.ts), [cgroup.ts](../packages/node/src/cgroup.ts)), over the environment's ghost state: a uid is handed out only if no live process has it; with `process` isolation, a role's next VM is leased only once the previous one's cgroup is removed; after the pool failed, no host process starts; an unconfirmed teardown never lets a job be graded again.
+10. **Test sessions and the grader protocol** ([test-session.ts](../packages/core/src/job/test-session.ts), [grade.ts](../packages/core/src/job/grade.ts), [run.ts](../packages/core/src/job/run.ts)): each planned test is recorded exactly once; an outcome the host decided overrides the grader's verdict; a VM is reused only after an ending that allows it; the maximum score doesn't depend on how far grading got.
+11. **Information flow between grader, coordinator and student:** with student-controlled state labelled, nothing labelled reaches a verdict except through call replies; with `process` isolation, nothing a test's student VM did reaches a later test's VM.
+12. **Trace checking of real runs:** the code logs its lifecycle events in the integration tests, and the logs are checked against the models, covering interleavings only real processes produce.
 
 ## Risks
 
