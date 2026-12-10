@@ -310,8 +310,7 @@ export class JobVms implements Core<JobVmsMessage> {
   /**
    * Gives the lease a host: its role's shared one, started on its first
    * lease, or one of its own, once the role's last such host is torn down.
-   * Once the job stopped, a lease gets no host; one that exists still
-   * creates its VM, which it then disposes of.
+   * Once the job stopped, a lease is given up at once: no host hears of it.
    */
   #lease(id: number, options: VmOptions): void {
     const { role } = options;
@@ -325,24 +324,18 @@ export class JobVms implements Core<JobVmsMessage> {
       gone: false,
     };
     this.#leases.set(id, lease);
+    if (this.#stopped !== undefined) {
+      this.#giveUp(id, this.#stopped);
+      return;
+    }
     if ((this.#options.scopes?.[role] ?? "job") === "vm") {
-      if (this.#stopped !== undefined) {
-        this.#giveUp(id, this.#stopped);
-        return;
-      }
       this.#ownOf(role).waiting.push(id);
       this.#startOwn(role);
       return;
     }
-    const shared = this.#shared.get(role);
-    if (shared === undefined && this.#stopped !== undefined) {
-      this.#giveUp(id, this.#stopped);
-      return;
-    }
-    const host = shared ?? this.#startHost(role, "job");
+    const host = this.#shared.get(role) ?? this.#startHost(role, "job");
     this.#shared.set(role, host);
     this.#assign(id, host);
-    if (this.#stopped !== undefined) this.#giveUp(id, this.#stopped);
   }
 
   /**

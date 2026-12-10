@@ -192,9 +192,15 @@ export class Leases {
 
   /**
    * Leases a VM, given up if the job deadline passes first (its `vm` then
-   * rejects with {@link JobExpiredError}), or `signal` aborts.
+   * rejects with {@link JobExpiredError}), or `signal` aborts. Once the job's
+   * VMs are closed, leasing is a mistake of the caller: it fails at once.
    */
   lease(options: VmOptions, signal?: AbortSignal): Lease {
+    if (this.#closing) {
+      const vm = Promise.reject(new Error("the job's VMs are closed"));
+      vm.catch(() => undefined);
+      return { vm, gone: Promise.resolve() };
+    }
     const id = this.#nextLease++;
     const giveUp = (reason: unknown) => {
       this.#post({ type: "giveUp", lease: id, reason });
