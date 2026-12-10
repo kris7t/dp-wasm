@@ -69,6 +69,15 @@ const RELEASES = {
 
 const CLEANUPS = { clean: "Clean", lost: "CleanupLost", failed: "CleanupFailed" } as const;
 
+const TURNS = { none: "TNone", asked: "TAsked", granted: "TGranted" } as const;
+
+const HOST_STATES = {
+  queued: "HostQueued",
+  starting: "HostStarting",
+  started: "HostStarted",
+  failed: "HostFailed",
+} as const;
+
 const noop = (): undefined => undefined;
 
 function exitOf(exit: VmExit | undefined): Exit {
@@ -88,12 +97,11 @@ function req({ kind, vmId }: { kind: string; vmId?: number }): Req {
 
 /** What the replay compares after each step. */
 interface Cores {
-  // Not compared yet: the job's turn and host, and which lease a VM is of.
-  job: Omit<Job, "leases" | "turn" | "host" | "waiting"> & {
+  job: Omit<Job, "leases"> & {
     leases: Job["leases"] extends Map<number, infer L> ? L[] : never;
   };
   session: Omit<Session, "vms"> & {
-    vms: Omit<Session["vms"] extends Map<number, infer V> ? V : never, "ref">[];
+    vms: (Session["vms"] extends Map<number, infer V> ? V : never)[];
   };
   chanClosed: boolean;
   sent: C2H[];
@@ -276,6 +284,14 @@ class CoreDriver implements Actions<void> {
     this.toJob({ type: "hostFailed", host: this.#host(), error: new Error("didn't start") });
   }
 
+  /** The job's one host, as the model has it: none before it asked for one, or after its turn failed. */
+  #jobHost(job: ReturnType<JobVms["snapshot"]>): Pick<Job, "host" | "waiting"> {
+    const id = job.shared.student;
+    const host = job.hosts.find((h) => h.id === id);
+    if (id === undefined || host === undefined) return { host: "NoHost", waiting: [] };
+    return { host: HOST_STATES[host.state], waiting: host.waiting };
+  }
+
   /** The host `JobVms` is starting. */
   #host(): number {
     assert.ok(this.starting !== undefined, "a host starting");
@@ -303,9 +319,12 @@ class CoreDriver implements Actions<void> {
         closeCalled: job.closeCalled,
         release: RELEASES[job.release],
         cleanup: job.cleanup === undefined ? "NoCleanup" : CLEANUPS[job.cleanup],
+        turn: TURNS[job.turn],
+        ...this.#jobHost(job),
       },
       session: {
-        vms: this.session.vms().map(({ lease, exit, disposing }) => ({
+        vms: this.session.vms().map(({ ref, lease, exit, disposing }) => ({
+          ref,
           lease: leaseState(lease),
           exit: exitOf(exit),
           disposing,
@@ -337,24 +356,8 @@ function expected(state: State): Cores {
       .sort(([a], [b]) => a - b)
       .map(([, value]) => value);
   return {
-    job: {
-      leases: byId(job.leases, job.nextLease),
-      nextLease: job.nextLease,
-      stopped: job.stopped,
-      lost: job.lost,
-      unconfirmed: job.unconfirmed,
-      closeCalled: job.closeCalled,
-      release: job.release,
-      cleanup: job.cleanup,
-    },
-    session: {
-      ...session,
-      vms: byId(session.vms, session.nextId).map(({ lease, exit, disposing }) => ({
-        lease,
-        exit,
-        disposing,
-      })),
-    },
+    job: { ...job, leases: byId(job.leases, job.nextLease) },
+    session: { ...session, vms: byId(session.vms, session.nextId) },
     chanClosed: state.chanClosed,
     sent: state.c2h,
   };

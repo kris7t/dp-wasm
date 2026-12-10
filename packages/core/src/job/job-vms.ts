@@ -217,6 +217,17 @@ export class JobVms implements Core<JobVmsMessage> {
       closeCalled: this.#closeCalled,
       release: this.#release,
       cleanup: this.#cleanup?.kind,
+      turn: this.#turn,
+      /** Each host, and the leases waiting for it to start. */
+      hosts: [...this.#hosts.entries()].map(([id, host]) => ({
+        id,
+        role: host.role,
+        scope: host.scope,
+        state: host.state,
+        waiting: [...host.waiting],
+      })),
+      /** The host the job's VMs of each role share, if they do. */
+      shared: Object.fromEntries(this.#shared) as Partial<Record<VmRole, number>>,
     };
   }
 

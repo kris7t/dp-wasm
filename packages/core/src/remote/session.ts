@@ -213,8 +213,9 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
   }
 
   /** How the lease of each VM stands, and how it ended, by id. */
-  vms(): { lease: LeaseState; exit: VmExit | undefined; disposing: boolean }[] {
-    return [...this.#vms.values()].map(({ lease, exit, disposing }) => ({
+  vms(): { ref: R; lease: LeaseState; exit: VmExit | undefined; disposing: boolean }[] {
+    return [...this.#vms.values()].map(({ ref, lease, exit, disposing }) => ({
+      ref,
       lease,
       exit,
       disposing,
