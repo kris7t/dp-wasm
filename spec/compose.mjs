@@ -55,7 +55,7 @@ const KEYS = {
     "init",
     "running",
     "final",
-    "result",
+    "next",
     "events",
     "in",
     "out",
@@ -64,12 +64,12 @@ const KEYS = {
     "properties",
   ],
   contract: ["module", "outside", "state", "init", "final", "in", "out", "progress"],
-  assumption: ["module", "state", "init", "final", "type", "may", "sent", "universe", "close"],
+  assumption: ["module", "state", "init", "final", "type", "may", "sent", "universe"],
   observer: ["module", "state", "init", "taps", "invariants", "progress", "witnesses"],
-  componentIn: ["type", "receive", "close"],
-  componentOut: ["type", "field"],
-  contractIn: ["type", "receive", "close", "while"],
-  contractOut: ["type", "may", "sent", "universe", "close"],
+  componentIn: ["type", "receive"],
+  componentOut: ["type", "messages"],
+  contractIn: ["type", "receive"],
+  contractOut: ["type", "may", "sent", "universe"],
 };
 
 /** Substitutes the template's variables, each parenthesized. */
@@ -110,12 +110,7 @@ export function checkManifest(m, { coverage = true } = {}) {
       }
       const a = m.assumptions?.[assumption];
       if (a === undefined) errors.push(`${name}.${port}: no assumption ${assumption}`);
-      else {
-        if (a.type !== p.type) errors.push(`${name}.${port}: ${assumption} is of ${a.type}`);
-        if (a.close !== undefined && p.close === undefined) {
-          errors.push(`${name}.${port}: ${assumption} may close it, and it doesn't read the close`);
-        }
-      }
+      else if (a.type !== p.type) errors.push(`${name}.${port}: ${assumption} is of ${a.type}`);
     }
     for (const port of Object.keys(c.assumes ?? {})) {
       if (c.in?.[port] === undefined) errors.push(`${name}: assumes of no port ${port}`);
@@ -147,16 +142,6 @@ export function checkManifest(m, { coverage = true } = {}) {
     }
     for (const port of Object.keys(k.progress?.answers ?? {})) {
       if (k.out?.[port] === undefined) errors.push(`contract ${name}: answers on no port ${port}`);
-    }
-    // R feeds a refined contract its component's reads and sends: it checks
-    // no guard on reading, and components close no port.
-    if (refined.has(name)) {
-      for (const [port, p] of entries(k.in)) {
-        if (p.while !== undefined) errors.push(`contract ${name}: R can't check ${port}'s while`);
-      }
-      for (const [port, p] of entries(k.out)) {
-        if (p.close !== undefined) errors.push(`contract ${name}: R can't check closing ${port}`);
-      }
     }
   }
   const used = new Set(Object.values(components).flatMap((c) => Object.values(c.assumes ?? {})));
@@ -299,8 +284,9 @@ class Module {
   }
 }
 
-const linkType = (type) => `{ q: List[${type}], closed: bool, closeRead: bool }`;
-const LINK_INIT = "{ q: List(), closed: false, closeRead: false }";
+/** A link is a FIFO queue: its sender appends, its receiver reads the head. */
+const linkType = (type) => `List[${type}]`;
+const LINK_INIT = "List()";
 
 /** Helpers to run contract `k`'s monitor of out port `port`, named `prefix_port_ok` and `_sent`. */
 function monitorHelpers(mod, prefix, k, port) {
@@ -375,31 +361,26 @@ function componentModule(m, cName, aName) {
   for (const [port, a] of assumptions) {
     const l = `l_${port}`;
     mod.line(`action env_${port}_send = all {`);
-    mod.line(`  not(${l}.closed),`);
     mod.line(
       `  nondet m = ${a.universe}.filter(m => ${sub(a.may, { s: `e_${port}`, m: "m" })}).oneOf()`,
     );
     mod.line(
-      `  ${mod.assign({ [`e_${port}`]: sub(a.sent, { s: `e_${port}`, m: "m" }), [l]: `{ ...${l}, q: ${l}.q.append(m) }` })},`,
+      `  ${mod.assign({ [`e_${port}`]: sub(a.sent, { s: `e_${port}`, m: "m" }), [l]: `${l}.append(m)` })},`,
     );
     mod.line(`}`);
     actions.push(`env_${port}_send`);
-    if (a.close !== undefined) {
-      mod.line(
-        `action env_${port}_close = all { not(${l}.closed), ${mod.assign({ [`e_${port}`]: sub(a.close, { s: `e_${port}` }), [l]: `{ ...${l}, closed: true }` })} }`,
-      );
-      actions.push(`env_${port}_close`);
-    }
   }
 
   // The component: each step feeds the contract's monitor what it read and sent.
   const running = sub(c.running, { s: "c" });
+  const next = sub(c.next, { r: "r" });
   const outs = (r, a1) => {
     let state = a1;
     const ok = [];
     for (const port of Object.keys(k.out ?? {})) {
-      ok.push(`a_${port}_ok(${state}, ${r}.${c.out[port].field})`);
-      state = `a_${port}_sent(${state}, ${r}.${c.out[port].field})`;
+      const messages = sub(c.out[port].messages, { r });
+      ok.push(`a_${port}_ok(${state}, ${messages})`);
+      state = `a_${port}_sent(${state}, ${messages})`;
     }
     return { a: state, broke: ok.length === 0 ? "broke" : `(broke or not(${ok.join(" and ")}))` };
   };
@@ -410,37 +391,20 @@ function componentModule(m, cName, aName) {
     const o = outs("r", "a1");
     mod.line(`action c_${port}_read = all {`);
     mod.line(`  ${running},`);
-    mod.line(`  ${l}.q.length() > 0,`);
-    mod.line(`  val m = ${l}.q.head()`);
+    mod.line(`  ${l}.length() > 0,`);
+    mod.line(`  val m = ${l}.head()`);
     mod.line(`  val r = ${sub(p.receive, { s: "c", m: "m" })}`);
     mod.line(`  val a1 = ${a1}`);
-    mod.line(
-      `  ${mod.assign({ c: `r.${c.result}`, a: o.a, broke: o.broke, [l]: `{ ...${l}, q: ${l}.q.tail() }` })},`,
-    );
+    mod.line(`  ${mod.assign({ c: next, a: o.a, broke: o.broke, [l]: `${l}.tail()` })},`);
     mod.line(`}`);
     actions.push(`c_${port}_read`);
-    if (p.close !== undefined) {
-      const a1c = kin?.close === undefined ? "a" : sub(kin.close, { s: "a" });
-      mod.line(`action c_${port}_close = all {`);
-      mod.line(`  ${running},`);
-      mod.line(`  ${l}.closed,`);
-      mod.line(`  ${l}.q.length() == 0,`);
-      mod.line(`  not(${l}.closeRead),`);
-      mod.line(`  val r = ${sub(p.close, { s: "c" })}`);
-      mod.line(`  val a1 = ${a1c}`);
-      mod.line(
-        `  ${mod.assign({ c: `r.${c.result}`, a: o.a, broke: o.broke, [l]: `{ ...${l}, closeRead: true }` })},`,
-      );
-      mod.line(`}`);
-      actions.push(`c_${port}_close`);
-    }
   }
   if (c.events !== undefined) {
     const o = outs("r", "a");
     mod.line(`action c_event_of(e) = all {`);
     mod.line(`  ${running},`);
     mod.line(`  nondet r = ${sub(c.events.step, { s: "c", e: "e" })}.oneOf()`);
-    mod.line(`  ${mod.assign({ c: `r.${c.result}`, a: o.a, broke: o.broke })},`);
+    mod.line(`  ${mod.assign({ c: next, a: o.a, broke: o.broke })},`);
     mod.line(`}`);
     mod.line(`action c_event = { nondet e = ${c.events.all}.oneOf() c_event_of(e) }`);
     actions.push("c_event");
@@ -458,7 +422,7 @@ function componentModule(m, cName, aName) {
   // R
   const accepts = Object.keys(c.in ?? {}).map((port) => {
     const l = `l_${port}`;
-    return `((${l}.q.length() > 0 or (${l}.closed and not(${l}.closeRead))) implies ${running})`;
+    return `(${l}.length() > 0 implies ${running})`;
   });
   const r = ["not(broke)", ...accepts];
   if (k.progress !== undefined) r.push(wellFormed(k, "a"));
@@ -468,10 +432,7 @@ function componentModule(m, cName, aName) {
 
   // P: the component's own fairness: it reads, and takes its fair events.
   const fair = [];
-  for (const [port, p] of entries(c.in)) {
-    fair.push(`weakFair(c_${port}_read, vars)`);
-    if (p.close !== undefined) fair.push(`weakFair(c_${port}_close, vars)`);
-  }
+  for (const port of Object.keys(c.in ?? {})) fair.push(`weakFair(c_${port}_read, vars)`);
   if (c.events !== undefined) {
     fair.push(
       `${c.events.all}.filter(e => ${sub(c.events.fair, { e: "e" })}).forall(e => weakFair(c_event_of(e), vars))`,
@@ -550,7 +511,7 @@ function systemModule(m, name) {
   for (const [o, ob] of observers) init[`o_${o}`] = ob.init;
   mod.line(`action init = ${mod.assign(init)}`);
 
-  /** The observers' updates for an event (`send`, `read` or `close`) on `link`. */
+  /** The observers' updates for an event (`send` or `read`) on `link`. */
   const taps = (link, event, msg) => {
     const set = {};
     for (const [o, ob] of observers) {
@@ -568,7 +529,7 @@ function systemModule(m, name) {
       const l = `l_${link}`;
       const set = {
         [s]: sub(p.receive, { s, m: "m" }),
-        [l]: `{ ...${l}, q: ${l}.q.tail() }`,
+        [l]: `${l}.tail()`,
         ...taps(link, "read", "m"),
       };
       if (assumed.has(link)) {
@@ -576,39 +537,23 @@ function systemModule(m, name) {
         set[`m_${link}`] = sub(a.sent, { s: `m_${link}`, m: "m" });
         set[`broke_${link}`] = `(broke_${link} or not(${sub(a.may, { s: `m_${link}`, m: "m" })}))`;
       }
-      const guard = p.while === undefined ? "" : `${sub(p.while, { s })}, `;
       mod.line(`action ${kName}_${port}_read = all {`);
-      mod.line(`  ${guard}${l}.q.length() > 0,`);
-      mod.line(`  val m = ${l}.q.head()`);
+      mod.line(`  ${l}.length() > 0,`);
+      mod.line(`  val m = ${l}.head()`);
       mod.line(`  ${mod.assign(set)},`);
       mod.line(`}`);
       actions.push(`${kName}_${port}_read`);
       fair.push(`weakFair(${kName}_${port}_read, vars)`);
-      const [sender, sport] = m.links[link].from.split(".");
-      if (m.contracts[sender].out[sport].close !== undefined) {
-        const setc = { [l]: `{ ...${l}, closeRead: true }` };
-        if (p.close !== undefined) setc[s] = sub(p.close, { s });
-        if (assumed.has(link)) {
-          const [, a] = assumed.get(link);
-          setc[`m_${link}`] = sub(a.close, { s: `m_${link}` });
-        }
-        mod.line(
-          `action ${kName}_${port}_closeRead = all { ${l}.closed, ${l}.q.length() == 0, not(${l}.closeRead), ${mod.assign(setc)} }`,
-        );
-        actions.push(`${kName}_${port}_closeRead`);
-        fair.push(`weakFair(${kName}_${port}_closeRead, vars)`);
-      }
     }
     for (const [port, p] of entries(k.out)) {
       const link = linkOf(kName, "out", port);
       const l = `l_${link}`;
       const set = {
         [s]: sub(p.sent, { s, m: "m" }),
-        [l]: `{ ...${l}, q: ${l}.q.append(m) }`,
+        [l]: `${l}.append(m)`,
         ...taps(link, "send", "m"),
       };
       mod.line(`action ${kName}_${port}_send_of(m) = all {`);
-      mod.line(`  not(${l}.closed),`);
       mod.line(`  ${sub(p.may, { s, m: "m" })},`);
       mod.line(`  ${mod.assign(set)},`);
       mod.line(`}`);
@@ -616,15 +561,6 @@ function systemModule(m, name) {
         `action ${kName}_${port}_send = { nondet m = ${p.universe}.oneOf() ${kName}_${port}_send_of(m) }`,
       );
       actions.push(`${kName}_${port}_send`);
-      if (p.close !== undefined) {
-        const setc = {
-          [s]: sub(p.close, { s }),
-          [l]: `{ ...${l}, closed: true }`,
-          ...taps(link, "close", ""),
-        };
-        mod.line(`action ${kName}_${port}_close = all { not(${l}.closed), ${mod.assign(setc)} }`);
-        actions.push(`${kName}_${port}_close`);
-      }
     }
     if (k.progress !== undefined) {
       const pr = k.progress;

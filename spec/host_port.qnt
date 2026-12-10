@@ -38,14 +38,14 @@ module host_port {
     outOfOrder: false,
   }
 
-  /** The coordinator sends `m`. */
-  pure def onRequest(o: PortView, m: C2H): PortView = match m {
-    | Lease(id) => { ...o, leased: id + 1 }
-    | Dispose(id) => { ...o, disposed: o.disposed.union(Set(id)) }
+  /** The coordinator sends `f`. */
+  pure def onRequest(o: PortView, f: ToHostFrame): PortView = match f {
+    | ToHostMsg(m) => match m {
+      | Lease(id) => { ...o, leased: id + 1 }
+      | Dispose(id) => { ...o, disposed: o.disposed.union(Set(id)) }
+    }
+    | ToHostEnd => { ...o, closed: true }
   }
-
-  /** The coordinator closes its end. */
-  pure def onClose(o: PortView): PortView = { ...o, closed: true }
 
   /** Whether reading `m` breaks the protocol. */
   pure def breaks(o: PortView, m: H2C): bool = match m {
@@ -56,8 +56,13 @@ module host_port {
     | _ => true
   }
 
-  /** The coordinator reads `m`. */
-  pure def onReply(o: PortView, m: H2C): PortView = {
+  /** The coordinator reads `f`: the end of the host's stream breaks nothing. */
+  pure def onReply(o: PortView, f: FromHostFrame): PortView = match f {
+    | FromHostMsg(m) => onMessage(o, m)
+    | FromHostEnd => o
+  }
+
+  pure def onMessage(o: PortView, m: H2C): PortView = {
     val o1 = {
       ...o,
       breach: o.breach or breaks(o, m),
@@ -78,7 +83,7 @@ module host_port {
   pure def noBreach(o: PortView): bool = not(o.breach)
   pure def exitFirst(o: PortView): bool = not(o.outOfOrder)
 
-  /** A lease waits for its answer. */
+  /** A lease waits for its answer, unless the coordinator ended its stream. */
   pure def unanswered(o: PortView, id: int): bool = id < o.leased and not(o.answered.contains(id)) and not(o.closed)
 
   // Witnesses: each must be violated.

@@ -5,8 +5,7 @@
  * writes the whole contract and checks `HostSession` against it.
  *
  * It asks for VMs by fresh ids, from 0; it disposes of each VM leased at
- * most once; it may close its end at any time, and sends nothing then. It
- * reads every message until it closed.
+ * most once; it may end its stream at any time, and sends nothing after.
  */
 module session_contract {
   import wire.* from "./wire"
@@ -26,5 +25,13 @@ module session_contract {
     | Dispose(id) => { ...s, disposed: s.disposed.union(Set(id)) }
   }
 
-  pure def sessionClosed(s: SessionRequests): SessionRequests = { ...s, closed: true }
+  pure def maySendFrame(s: SessionRequests, n: int, f: ToHostFrame): bool = match f {
+    | ToHostMsg(m) => mayAsk(s, n, m)
+    | ToHostEnd => not(s.closed)
+  }
+
+  pure def sentFrame(s: SessionRequests, f: ToHostFrame): SessionRequests = match f {
+    | ToHostMsg(m) => asked(s, m)
+    | ToHostEnd => { ...s, closed: true }
+  }
 }

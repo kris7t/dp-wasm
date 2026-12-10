@@ -1,6 +1,12 @@
 {
-  "constants": { "N": "int" },
-  "instances": { "two": { "N": 2 } },
+  "constants": {
+    "N": "int"
+  },
+  "instances": {
+    "two": {
+      "N": 2
+    }
+  },
   "modules": {
     "vocabulary": ["vm", "wire", "messages"],
     "method": ["circular"],
@@ -22,13 +28,26 @@
       "init": "newHost(N)",
       "running": "running($s)",
       "final": "not(running($s))",
-      "result": "h",
-      "events": { "all": "hostEvents(N)", "step": "onEvent($s, $e)", "fair": "eventFair($e)" },
-      "in": {
-        "requests": { "type": "C2H", "receive": "serve($s, $m)", "close": "hostEof($s)" }
+      "events": {
+        "all": "hostEvents(N)",
+        "step": "onEvent($s, $e)",
+        "fair": "eventFair($e)"
       },
-      "out": { "replies": { "type": "H2C", "field": "out" } },
-      "assumes": { "requests": "ToHost" },
+      "in": {
+        "requests": {
+          "type": "ToHostFrame",
+          "receive": "hostReceive($s, $m)"
+        }
+      },
+      "out": {
+        "replies": {
+          "type": "FromHostFrame",
+          "messages": "$r.out"
+        }
+      },
+      "assumes": {
+        "requests": "ToHost"
+      },
       "contracts": ["HonestHost"],
       "properties": {
         "module": "host_props",
@@ -43,7 +62,8 @@
           "noCrashReported": "noCrashReported($s)",
           "noExitWithVms": "noExitWithVms($s)"
         }
-      }
+      },
+      "next": "$r.h"
     }
   },
   "contracts": {
@@ -51,22 +71,27 @@
       "module": "honest_host",
       "state": "HonestHost",
       "init": "honestHostInit(N)",
-      "final": "$s.closed",
+      "final": "$s.ended",
       "in": {
-        "requests": { "type": "C2H", "receive": "hhReceived($s, $m)", "close": "hhClosed($s)" }
+        "requests": {
+          "type": "ToHostFrame",
+          "receive": "hhReceived($s, $m)"
+        }
       },
       "out": {
         "replies": {
-          "type": "H2C",
+          "type": "FromHostFrame",
           "may": "maySend($s, $m)",
           "sent": "sent($s, $m)",
-          "universe": "anyMessage(0.to(N - 1))"
+          "universe": "anyFrame(0.to(N - 1))"
         }
       },
       "progress": {
         "steps": "hostSteps(N)",
         "pending": "hostPending($s, $k)",
-        "answers": { "replies": "hostAnswers($s, $k)" }
+        "answers": {
+          "replies": "hostAnswers($s, $k)"
+        }
       }
     },
     "SessionToHost": {
@@ -76,15 +101,17 @@
       "init": "sessionRequestsInit",
       "final": "$s.closed",
       "in": {
-        "replies": { "type": "H2C", "receive": "$s", "while": "not($s.closed)" }
+        "replies": {
+          "type": "FromHostFrame",
+          "receive": "$s"
+        }
       },
       "out": {
         "requests": {
-          "type": "C2H",
-          "may": "mayAsk($s, N, $m)",
-          "sent": "asked($s, $m)",
-          "universe": "anyRequest(0.to(N - 1))",
-          "close": "sessionClosed($s)"
+          "type": "ToHostFrame",
+          "may": "maySendFrame($s, N, $m)",
+          "sent": "sentFrame($s, $m)",
+          "universe": "anyToHost(0.to(N - 1))"
         }
       }
     }
@@ -95,16 +122,21 @@
       "state": "ToHost",
       "init": "toHostInit",
       "final": "$s.closed",
-      "type": "C2H",
-      "may": "mayRequest($s, N, $m)",
-      "sent": "requested($s, $m)",
-      "universe": "anyRequest(0.to(N - 1))",
-      "close": "closedToHost($s)"
+      "type": "ToHostFrame",
+      "may": "mayFrame($s, N, $m)",
+      "sent": "frameSent($s, $m)",
+      "universe": "anyToHost(0.to(N - 1))"
     }
   },
   "links": {
-    "c2h": { "from": "SessionToHost.requests", "to": "HonestHost.requests" },
-    "h2c": { "from": "HonestHost.replies", "to": "SessionToHost.replies" }
+    "c2h": {
+      "from": "SessionToHost.requests",
+      "to": "HonestHost.requests"
+    },
+    "h2c": {
+      "from": "HonestHost.replies",
+      "to": "SessionToHost.replies"
+    }
   },
   "observers": {
     "HostPort": {
@@ -112,12 +144,25 @@
       "state": "PortView",
       "init": "portInit",
       "taps": {
-        "c2h": { "send": "onRequest($s, $m)", "close": "onClose($s)" },
-        "h2c": { "read": "onReply($s, $m)" }
+        "c2h": {
+          "send": "onRequest($s, $m)"
+        },
+        "h2c": {
+          "read": "onReply($s, $m)"
+        }
       },
-      "invariants": { "noBreach": "noBreach($s)", "exitFirst": "exitFirst($s)" },
-      "progress": { "steps": "0.to(N - 1)", "pending": "unanswered($s, $k)" },
-      "witnesses": { "noDisposalRead": "noDisposalRead($s)", "noExitRead": "noExitRead($s)" }
+      "invariants": {
+        "noBreach": "noBreach($s)",
+        "exitFirst": "exitFirst($s)"
+      },
+      "progress": {
+        "steps": "0.to(N - 1)",
+        "pending": "unanswered($s, $k)"
+      },
+      "witnesses": {
+        "noDisposalRead": "noDisposalRead($s)",
+        "noExitRead": "noExitRead($s)"
+      }
     }
   }
 }

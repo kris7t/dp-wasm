@@ -5,7 +5,7 @@
  * `HostSession`'s contract must imply.
  *
  * A lease asks for the next id, from 0; a disposal is of a VM leased, once;
- * nothing is sent once the coordinator closed its end.
+ * the stream ends once, and nothing follows its end.
  */
 module to_host {
   import wire.* from "./wire"
@@ -14,7 +14,7 @@ module to_host {
     /** Leases asked: ids 0 .. leased - 1. */
     leased: int,
     disposed: Set[int],
-    /** The coordinator closed its end. */
+    /** The coordinator ended its stream. */
     closed: bool,
   }
 
@@ -32,5 +32,17 @@ module to_host {
     | Dispose(id) => { ...t, disposed: t.disposed.union(Set(id)) }
   }
 
-  pure def closedToHost(t: ToHost): ToHost = { ...t, closed: true }
+  /** Whether the coordinator may send frame `f`: a request, or the end of its stream, once. */
+  pure def mayFrame(t: ToHost, n: int, f: ToHostFrame): bool = match f {
+    | ToHostMsg(m) => mayRequest(t, n, m)
+    | ToHostEnd => not(t.closed)
+  }
+
+  pure def frameSent(t: ToHost, f: ToHostFrame): ToHost = match f {
+    | ToHostMsg(m) => requested(t, m)
+    | ToHostEnd => { ...t, closed: true }
+  }
+
+  /** Every frame to a host about the VMs `ids`. */
+  pure def anyToHost(ids: Set[int]): Set[ToHostFrame] = anyRequest(ids).map(m => ToHostMsg(m)).union(Set(ToHostEnd))
 }

@@ -65,8 +65,8 @@
   {
     "name": "contract-step-not-persistent",
     "file": "honest_host.qnt",
-    "old": "| AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => maySend(a, m))",
-    "new": "| AnswerLease(id) => Set(LeaseOk(id)).filter(m => maySend(a, m))",
+    "old": "| AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))",
+    "new": "| AnswerLease(id) => Set(LeaseOk(id)).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))",
     "check": "R:HostServer/HonestHost"
   }
 ]

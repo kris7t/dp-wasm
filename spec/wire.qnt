@@ -25,6 +25,15 @@ module wire {
     // A frame over `maxMessageBytes`: refused from its header.
     | Oversized
 
+  /**
+   * What travels on the channel to a host: a request, or the end of the
+   * stream, sent once the coordinator closed its end (nothing follows it).
+   */
+  type ToHostFrame = ToHostMsg(C2H) | ToHostEnd
+
+  /** What travels on the channel from a host: a message, or the end of the stream, sent as it exits. */
+  type FromHostFrame = FromHostMsg(H2C) | FromHostEnd
+
   /** Every request about the VMs `ids`. */
   pure def anyRequest(ids: Set[int]): Set[C2H] = ids.map(id => Lease(id)).union(ids.map(id => Dispose(id)))
 

@@ -13,10 +13,11 @@
  * a VM's exit once, only of a VM asked for, and only as `disposed` if asked
  * to dispose of it or failing its lease; it confirms a disposal only once
  * it reported the VM's exit, or refuses its lease without having had one;
- * it sends nothing else, and nothing once it read the coordinator's close.
+ * it sends nothing else, and nothing once it read the end of the
+ * coordinator's stream but the end of its own, which it sends only then.
  *
- * Progress: it reads each request, and the close; each request is
- * answered, unless the coordinator closed first.
+ * Progress: it reads each frame; it answers each request, unless the
+ * coordinator ended its stream first; once it did, the host ends its own.
  */
 module honest_host {
   import vm.* from "./vm"
@@ -36,13 +37,15 @@ module honest_host {
 
   type HonestHost = {
     vms: int -> HView,
-    /** It read the coordinator's close: it sends nothing more. */
+    /** It read the end of the coordinator's stream: it sends nothing more but the end of its own. */
     closed: bool,
+    /** It sent the end of its stream: it exited. */
+    ended: bool,
   }
 
   pure val noView: HView = { lease: LNotAsked, exitReported: false, disposal: DNotAsked, gone: false }
 
-  pure def honestHostInit(n: int): HonestHost = { vms: 0.to(n - 1).mapBy(_ => noView), closed: false }
+  pure def honestHostInit(n: int): HonestHost = { vms: 0.to(n - 1).mapBy(_ => noView), closed: false, ended: false }
 
   pure def viewOf(a: HonestHost, id: int): HView = a.vms.get(id)
 
@@ -51,21 +54,21 @@ module honest_host {
   // ---------------------------------------------------------------------
   // Inputs
 
-  /** It reads a request. */
-  pure def hhReceived(a: HonestHost, m: C2H): HonestHost = match m {
-    | Lease(id) => updView(a, id, v => { ...v, lease: LAsked })
-    | Dispose(id) => updView(a, id, v => { ...v, disposal: DAsked })
+  /** It reads a request, or the end of the coordinator's stream. */
+  pure def hhReceived(a: HonestHost, f: ToHostFrame): HonestHost = match f {
+    | ToHostMsg(m) => match m {
+      | Lease(id) => updView(a, id, v => { ...v, lease: LAsked })
+      | Dispose(id) => updView(a, id, v => { ...v, disposal: DAsked })
+    }
+    | ToHostEnd => { ...a, closed: true }
   }
-
-  /** It reads the coordinator's close. */
-  pure def hhClosed(a: HonestHost): HonestHost = { ...a, closed: true }
 
   // ---------------------------------------------------------------------
   // Outputs
 
   pure def known(a: HonestHost, id: int): bool = a.vms.keys().contains(id)
 
-  pure def maySend(a: HonestHost, m: H2C): bool =
+  pure def mayReply(a: HonestHost, m: H2C): bool =
     not(a.closed) and match m {
       | LeaseOk(id) => known(a, id) and {
         val v = viewOf(a, id)
@@ -85,7 +88,7 @@ module honest_host {
       | _ => false
     }
 
-  pure def sent(a: HonestHost, m: H2C): HonestHost = match m {
+  pure def replied(a: HonestHost, m: H2C): HonestHost = match m {
     | LeaseOk(id) => updView(a, id, v => { ...v, lease: LGranted })
     | LeaseErr(id) => updView(a, id, v => { ...v, lease: LRefused, gone: true })
     | Exited(e) => updView(a, e.id, v => { ...v, exitReported: true })
@@ -93,25 +96,40 @@ module honest_host {
     | _ => a
   }
 
+  /** It may end its stream only once the coordinator ended its own: it exits then. */
+  pure def maySend(a: HonestHost, f: FromHostFrame): bool = match f {
+    | FromHostMsg(m) => mayReply(a, m)
+    | FromHostEnd => a.closed and not(a.ended)
+  }
+
+  pure def sent(a: HonestHost, f: FromHostFrame): HonestHost = match f {
+    | FromHostMsg(m) => replied(a, m)
+    | FromHostEnd => { ...a, ended: true }
+  }
+
+  /** Every frame a host may send about the VMs `ids`. */
+  pure def anyFrame(ids: Set[int]): Set[FromHostFrame] = anyMessage(ids).map(m => FromHostMsg(m)).union(Set(FromHostEnd))
+
   // ---------------------------------------------------------------------
   // Progress: its fair steps, each enabled while `pending` holds, until it
-  // doesn't (see spec/system.json). Besides these, it reads each request,
-  // and the coordinator's close.
+  // doesn't (see spec/system.json). Besides these, it reads each frame.
 
-  type HostStep = AnswerLease(int) | AnswerDisposal(int)
+  type HonestStep = AnswerLease(int) | AnswerDisposal(int) | EndStream
 
-  pure def hostSteps(n: int): Set[HostStep] =
-    0.to(n - 1).map(id => AnswerLease(id)).union(0.to(n - 1).map(id => AnswerDisposal(id)))
+  pure def hostSteps(n: int): Set[HonestStep] =
+    0.to(n - 1).map(id => AnswerLease(id)).union(0.to(n - 1).map(id => AnswerDisposal(id))).union(Set(EndStream))
 
-  pure def hostPending(a: HonestHost, k: HostStep): bool =
-    not(a.closed) and match k {
-      | AnswerLease(id) => viewOf(a, id).lease == LAsked
-      | AnswerDisposal(id) => viewOf(a, id).disposal == DAsked
-    }
+  pure def hostPending(a: HonestHost, k: HonestStep): bool = match k {
+    | AnswerLease(id) => not(a.closed) and viewOf(a, id).lease == LAsked
+    | AnswerDisposal(id) => not(a.closed) and viewOf(a, id).disposal == DAsked
+    | EndStream => a.closed and not(a.ended)
+  }
 
   /** The messages that take step `k`: a lease's answer (a refusal is always allowed), or a disposal's (its exit first, if due). */
-  pure def hostAnswers(a: HonestHost, k: HostStep): Set[H2C] = match k {
-    | AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => maySend(a, m))
-    | AnswerDisposal(id) => Set(DisposeOk(id), Exited({ id: id, reason: Disposed })).filter(m => maySend(a, m))
+  pure def hostAnswers(a: HonestHost, k: HonestStep): Set[FromHostFrame] = match k {
+    | AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))
+    | AnswerDisposal(id) =>
+      Set(DisposeOk(id), Exited({ id: id, reason: Disposed })).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))
+    | EndStream => Set(FromHostEnd)
   }
 }

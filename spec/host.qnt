@@ -171,19 +171,31 @@ module host {
       .union(ids.map(id => VmStopped(id)))
   }
 
+  /** A step of the host as a component: its next state, and the frames it sends. */
+  type HostResult = { h: Host, out: List[FromHostFrame] }
+
+  pure def framed(s: HS): HostResult = { h: s.h, out: s.out.foldl(List(), (l, m) => l.append(FromHostMsg(m))) }
+
+  /** It reads a frame: a request, or the end of the stream, on which it exits, which ends its own. */
+  pure def hostReceive(h: Host, f: ToHostFrame): HostResult = match f {
+    | ToHostMsg(m) => framed(serve(h, m))
+    | ToHostEnd => { h: hostEof(h).h, out: List(FromHostEnd) }
+  }
+
   /** The steps `e` may take now: none if it can't happen. */
-  pure def onEvent(h: Host, e: HostEvent): Set[HS] = match e {
+  pure def onEvent(h: Host, e: HostEvent): Set[HostResult] = match e {
     | CreateVm(id) =>
-      if (recOf(h, id).phase == HPending and recOf(h, id).vm == HNoVm) Set(createVm(h, id)) else Set()
+      if (recOf(h, id).phase == HPending and recOf(h, id).vm == HNoVm) Set(framed(createVm(h, id))) else Set()
     // The VM booted, or the lease rejects.
     | SettleLease(id) =>
       if (recOf(h, id).phase != HPending) Set()
-      else if (recOf(h, id).vm == HBooting or recOf(h, id).vm == HStopping) Set(bootOk(h, id), bootReject(h, id))
-      else Set(bootReject(h, id))
+      else if (recOf(h, id).vm == HBooting or recOf(h, id).vm == HStopping)
+        Set(framed(bootOk(h, id)), framed(bootReject(h, id)))
+      else Set(framed(bootReject(h, id)))
     // A VM ends by itself.
-    | VmEnds(x) => if (vmLive(recOf(h, x.id).vm)) Set(vmExit(h, x.id, x.reason)) else Set()
+    | VmEnds(x) => if (vmLive(recOf(h, x.id).vm)) Set(framed(vmExit(h, x.id, x.reason))) else Set()
     // A disposed VM's threads stopped.
-    | VmStopped(id) => if (recOf(h, id).vm == HStopping) Set(vmExit(h, id, Disposed)) else Set()
+    | VmStopped(id) => if (recOf(h, id).vm == HStopping) Set(framed(vmExit(h, id, Disposed))) else Set()
   }
 
   /** It is timely: it creates and boots VMs, and stops those it disposes of. A VM's own end is up to the code it runs. */
