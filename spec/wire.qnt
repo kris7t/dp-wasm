@@ -25,6 +25,9 @@ module wire {
     // A frame over `maxMessageBytes`: refused from its header.
     | Oversized
 
+  /** Every request about the VMs `ids`. */
+  pure def anyRequest(ids: Set[int]): Set[C2H] = ids.map(id => Lease(id)).union(ids.map(id => Dispose(id)))
+
   /** Everything a host can send about the VMs `ids`. */
   pure def anyMessage(ids: Set[int]): Set[H2C] =
     ids.map(id => LeaseOk(id))

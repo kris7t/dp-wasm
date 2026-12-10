@@ -1,8 +1,8 @@
 /**
  * What the coordinator sends a host (see "Verifying the system by parts" in
  * docs/formal-verification.md): a monitor of the requests on the channel to
- * a host, as `HostSession` sends them. The host's model assumes it (its
- * environment assumption); `HostSession`'s model is to guarantee it.
+ * a host, which `HostServer` assumes (its environment assumption), and
+ * `HostSession`'s contract must imply.
  *
  * A lease asks for the next id, from 0; a disposal is of a VM leased, once;
  * nothing is sent once the coordinator closed its end.
@@ -32,7 +32,5 @@ module to_host {
     | Dispose(id) => { ...t, disposed: t.disposed.union(Set(id)) }
   }
 
-  /** Every request the coordinator may send now. */
-  pure def requests(t: ToHost, n: int): Set[C2H] =
-    0.to(n - 1).map(id => Lease(id)).union(0.to(n - 1).map(id => Dispose(id))).filter(m => mayRequest(t, n, m))
+  pure def closedToHost(t: ToHost): ToHost = { ...t, closed: true }
 }

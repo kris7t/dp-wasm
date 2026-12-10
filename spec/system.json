@@ -1,0 +1,123 @@
+{
+  "constants": { "N": "int" },
+  "instances": { "two": { "N": 2 } },
+  "modules": {
+    "vocabulary": ["vm", "wire", "messages"],
+    "method": ["circular"],
+    "legacy": [
+      "leases",
+      "leases_props",
+      "leases_test",
+      "leases_instances",
+      "job_vms",
+      "host_session"
+    ]
+  },
+  "unmodelled": ["JobVms", "HostSession", "Pool"],
+  "components": {
+    "HostServer": {
+      "module": "host",
+      "code": "HostServer",
+      "state": "Host",
+      "init": "newHost(N)",
+      "running": "running($s)",
+      "final": "not(running($s))",
+      "result": "h",
+      "events": { "all": "hostEvents(N)", "step": "onEvent($s, $e)", "fair": "eventFair($e)" },
+      "in": {
+        "requests": { "type": "C2H", "receive": "serve($s, $m)", "close": "hostEof($s)" }
+      },
+      "out": { "replies": { "type": "H2C", "field": "out" } },
+      "assumes": { "requests": "ToHost" },
+      "contracts": ["HonestHost"],
+      "properties": {
+        "module": "host_props",
+        "invariants": {
+          "reportsExitFirst": "reportsExitFirst($s)",
+          "cleansUp": "cleansUp($s)"
+        },
+        "witnesses": {
+          "noLeaseGranted": "noLeaseGranted($a)",
+          "noDisposalConfirmed": "noDisposalConfirmed($a)",
+          "noRefusalWithoutVm": "noRefusalWithoutVm($a)",
+          "noCrashReported": "noCrashReported($s)",
+          "noExitWithVms": "noExitWithVms($s)"
+        }
+      }
+    }
+  },
+  "contracts": {
+    "HonestHost": {
+      "module": "honest_host",
+      "state": "HonestHost",
+      "init": "honestHostInit(N)",
+      "final": "$s.closed",
+      "in": {
+        "requests": { "type": "C2H", "receive": "hhReceived($s, $m)", "close": "hhClosed($s)" }
+      },
+      "out": {
+        "replies": {
+          "type": "H2C",
+          "may": "maySend($s, $m)",
+          "sent": "sent($s, $m)",
+          "universe": "anyMessage(0.to(N - 1))"
+        }
+      },
+      "progress": {
+        "steps": "hostSteps(N)",
+        "pending": "hostPending($s, $k)",
+        "answers": { "replies": "hostAnswers($s, $k)" }
+      }
+    },
+    "SessionToHost": {
+      "outside": true,
+      "module": "session_contract",
+      "state": "SessionRequests",
+      "init": "sessionRequestsInit",
+      "final": "$s.closed",
+      "in": {
+        "replies": { "type": "H2C", "receive": "$s", "while": "not($s.closed)" }
+      },
+      "out": {
+        "requests": {
+          "type": "C2H",
+          "may": "mayAsk($s, N, $m)",
+          "sent": "asked($s, $m)",
+          "universe": "anyRequest(0.to(N - 1))",
+          "close": "sessionClosed($s)"
+        }
+      }
+    }
+  },
+  "assumptions": {
+    "ToHost": {
+      "module": "to_host",
+      "state": "ToHost",
+      "init": "toHostInit",
+      "final": "$s.closed",
+      "type": "C2H",
+      "may": "mayRequest($s, N, $m)",
+      "sent": "requested($s, $m)",
+      "universe": "anyRequest(0.to(N - 1))",
+      "close": "closedToHost($s)"
+    }
+  },
+  "links": {
+    "c2h": { "from": "SessionToHost.requests", "to": "HonestHost.requests" },
+    "h2c": { "from": "HonestHost.replies", "to": "SessionToHost.replies" }
+  },
+  "observers": {
+    "HostPort": {
+      "module": "host_port",
+      "state": "PortView",
+      "init": "portInit",
+      "taps": {
+        "c2h": { "send": "onRequest($s, $m)", "close": "onClose($s)" },
+        "h2c": { "read": "onReply($s, $m)" }
+      },
+      "invariants": { "noBreach": "noBreach($s)", "exitFirst": "exitFirst($s)" },
+      "progress": { "steps": "0.to(N - 1)", "pending": "unanswered($s, $k)" },
+      "witnesses": { "noDisposalRead": "noDisposalRead($s)", "noExitRead": "noExitRead($s)" }
+    }
+  }
+}

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "component-refuses-done-disposal",
+    "file": "host.qnt",
+    "old": "        else emit(s, DisposeOk(id))",
+    "new": "        else emit(s, DisposeErr(id))",
+    "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "component-never-confirms-waiting-disposal",
+    "file": "host.qnt",
+    "old": "if (r.disposeWaiting) confirm(",
+    "new": "if (false) confirm(",
+    "check": "P:HostServer/HonestHost"
+  },
+  {
+    "name": "component-outputs-reordered",
+    "file": "host.qnt",
+    "old": "settleRec(emit(s, Exited({ id: id, reason: reason })), id)",
+    "new": "emit(settleRec(s, id), Exited({ id: id, reason: reason }))",
+    "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "component-fairness-missing",
+    "file": "host.qnt",
+    "old": "pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | _ => true }",
+    "new": "pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | VmStopped(_) => false | _ => true }",
+    "check": "P:HostServer/HonestHost"
+  },
+  {
+    "name": "contract-too-strong",
+    "file": "honest_host.qnt",
+    "old": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked",
+    "new": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked and not(viewOf(a, id).exitReported)",
+    "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "contract-too-weak",
+    "file": "honest_host.qnt",
+    "old": "(v.lease == LAsked or v.lease == LGranted) and not(v.exitReported)",
+    "new": "not(v.exitReported)",
+    "check": "S"
+  },
+  {
+    "name": "contract-progress-too-weak",
+    "file": "honest_host.qnt",
+    "old": "0.to(n - 1).map(id => AnswerLease(id)).union(",
+    "new": "Set().union(",
+    "check": "S:progress"
+  },
+  {
+    "name": "assumption-too-weak",
+    "file": "to_host.qnt",
+    "old": "| Dispose(id) => id < t.leased and",
+    "new": "| Dispose(id) => id < n and",
+    "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "assumption-too-strong",
+    "file": "to_host.qnt",
+    "old": "| Dispose(id) => id < t.leased and",
+    "new": "| Dispose(id) => id < t.leased - 1 and",
+    "check": "A"
+  },
+  {
+    "name": "contract-step-not-persistent",
+    "file": "honest_host.qnt",
+    "old": "| AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => maySend(a, m))",
+    "new": "| AnswerLease(id) => Set(LeaseOk(id)).filter(m => maySend(a, m))",
+    "check": "R:HostServer/HonestHost"
+  }
+]

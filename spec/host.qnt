@@ -154,6 +154,41 @@ module host {
     settleRec(emit(s, Exited({ id: id, reason: reason })), id)
   }
 
+  // ---------------------------------------------------------------------
+  // As a component of the system (see spec/system.json)
+
+  /** Whether it still runs: it reads, and its VMs do things. */
+  pure def running(h: Host): bool = not(h.exited)
+
+  /** What the host does by itself: its VM adapter, and its VMs. */
+  type HostEvent = CreateVm(int) | SettleLease(int) | VmEnds({ id: int, reason: Reason }) | VmStopped(int)
+
+  pure def hostEvents(n: int): Set[HostEvent] = {
+    val ids = 0.to(n - 1)
+    ids.map(id => CreateVm(id))
+      .union(ids.map(id => SettleLease(id)))
+      .union(tuples(ids, OWN_ENDS).map(((id, reason)) => VmEnds({ id: id, reason: reason })))
+      .union(ids.map(id => VmStopped(id)))
+  }
+
+  /** The steps `e` may take now: none if it can't happen. */
+  pure def onEvent(h: Host, e: HostEvent): Set[HS] = match e {
+    | CreateVm(id) =>
+      if (recOf(h, id).phase == HPending and recOf(h, id).vm == HNoVm) Set(createVm(h, id)) else Set()
+    // The VM booted, or the lease rejects.
+    | SettleLease(id) =>
+      if (recOf(h, id).phase != HPending) Set()
+      else if (recOf(h, id).vm == HBooting or recOf(h, id).vm == HStopping) Set(bootOk(h, id), bootReject(h, id))
+      else Set(bootReject(h, id))
+    // A VM ends by itself.
+    | VmEnds(x) => if (vmLive(recOf(h, x.id).vm)) Set(vmExit(h, x.id, x.reason)) else Set()
+    // A disposed VM's threads stopped.
+    | VmStopped(id) => if (recOf(h, id).vm == HStopping) Set(vmExit(h, id, Disposed)) else Set()
+  }
+
+  /** It is timely: it creates and boots VMs, and stops those it disposes of. A VM's own end is up to the code it runs. */
+  pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | _ => true }
+
   /**
    * The channel closed: every lease is given up, every VM disposed of, and
    * the process exits (`serveHost`'s `onClosed`), which ends

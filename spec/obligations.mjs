@@ -1,27 +1,31 @@
 // Checks the obligations of verifying the system by parts with TLC (see
-// "Verifying the system by parts" in docs/formal-verification.md), as
-// obligations.json lists them: each check must hold, or, if it expects a
-// violation (a witness, or the circular progress example), fail. Then seeds
-// each bug of the list into a copy of the models, one at a time, and checks
-// that the check it names fails.
+// "Verifying the system by parts" in docs/formal-verification.md). Derives
+// them from system.json, refusing a manifest that doesn't cover the system,
+// and checks each: it must hold, or fail where the manifest expects it (a
+// witness, or fairness shown satisfiable). Then derives those of
+// circular.json, a check of the method, whose progress must fail. Then
+// seeds each bug of parts-mutants.json into a copy of the models, one at a
+// time, and checks that the check it names fails.
 //
 // TLC uses every core: run nothing else heavy next to it. Needs Java.
 //
-//     node spec/obligations.mjs [--no-mutants] [name...]
+//     node spec/obligations.mjs [--no-mutants] [check or mutant name...]
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const spec = import.meta.dirname;
+import { derive, spec } from "./compose.mjs";
+
 const quint = join(spec, "..", "node_modules", ".bin", "quint");
-const { checks, mutants } = JSON.parse(readFileSync(join(spec, "obligations.json"), "utf8"));
+const mutants = JSON.parse(readFileSync(join(spec, "parts-mutants.json"), "utf8"));
 const args = process.argv.slice(2);
 const withMutants = !args.includes("--no-mutants");
 const only = args.filter((a) => !a.startsWith("--"));
-const selected = (list) => (only.length === 0 ? list : list.filter((x) => only.includes(x.name)));
+const selected = (list, name) =>
+  only.length === 0 ? list : list.filter((x) => only.some((o) => name(x).startsWith(o)));
 
-/** Runs `check` in `dir`: whether TLC found a violation, and the states it found. */
+/** Runs `check` in a copy of spec/ at `dir`: what TLC found, and how many states. */
 function verify(dir, check) {
   const property =
     check.invariant !== undefined
@@ -30,7 +34,7 @@ function verify(dir, check) {
   const run = spawnSync(
     quint,
     ["verify", check.file, `--main=${check.main}`, "--backend=tlc", property, "--verbosity=3"],
-    { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 },
+    { cwd: join(dir, check.dir), encoding: "utf8", maxBuffer: 1 << 28 },
   );
   if (run.error !== undefined) throw run.error;
   const output = run.stdout + run.stderr;
@@ -40,24 +44,37 @@ function verify(dir, check) {
   return { result: violated ? "violation" : ok ? "ok" : "error", states, output };
 }
 
-/** A copy of the models, so that a seeded bug never touches them. */
+/** A copy of the models and the generated obligations, so that a seeded bug never touches them. */
 function copy() {
   const dir = mkdtempSync(join(tmpdir(), "dp-wasm-obligations-"));
   for (const name of readdirSync(spec).filter((n) => n.endsWith(".qnt"))) {
     cpSync(join(spec, name), join(dir, name));
   }
+  cpSync(join(spec, "generated", "parts"), join(dir, "generated", "parts"), { recursive: true });
   return dir;
 }
 
 let failed = 0;
+const derived = [];
+for (const [manifest, coverage] of [
+  ["system.json", true],
+  ["circular.json", false],
+]) {
+  const { errors, checks } = derive(manifest, { coverage });
+  for (const error of errors) console.log(`FAIL ${manifest}: ${error}`);
+  failed += errors.length;
+  derived.push(
+    ...checks.map((c) => ({ ...c, name: `${manifest.replace(/\.json$/, "")}:${c.name}` })),
+  );
+}
+
 const work = copy();
 try {
-  for (const check of selected(checks)) {
-    const expect = check.expect ?? "ok";
+  for (const check of selected(derived, (c) => c.name)) {
     const started = Date.now();
     const { result, states, output } = verify(work, check);
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
-    const good = result === expect;
+    const good = result === check.expect;
     console.log(
       `${good ? "ok  " : "FAIL"} ${check.name}: ${result} (${states} states, ${seconds} s)`,
     );
@@ -71,8 +88,13 @@ try {
 }
 
 if (withMutants) {
-  for (const mutant of selected(mutants)) {
-    const check = checks.find((c) => c.name === mutant.check);
+  for (const mutant of selected(mutants, (m) => m.name)) {
+    const checks = derived.filter((c) => c.name.split("#")[0] === `system:${mutant.check}`);
+    if (checks.length === 0) {
+      console.log(`FAIL ${mutant.name}: no check ${mutant.check}`);
+      failed++;
+      continue;
+    }
     const dir = copy();
     try {
       const file = join(dir, mutant.file);
@@ -86,10 +108,10 @@ if (withMutants) {
         continue;
       }
       writeFileSync(file, original.replace(mutant.old, mutant.new));
-      const { result } = verify(dir, check);
-      const caught = result === "violation";
+      const results = checks.map((check) => verify(dir, check).result);
+      const caught = results.includes("violation");
       console.log(
-        `${caught ? "ok  " : "FAIL"} ${mutant.name}: ${caught ? "caught" : result} by ${check.name}`,
+        `${caught ? "ok  " : "FAIL"} ${mutant.name}: ${caught ? "caught" : results.join(", ")} by ${mutant.check}`,
       );
       if (!caught) failed++;
     } finally {

@@ -1,0 +1,55 @@
+{
+  "constants": {},
+  "instances": { "once": {} },
+  "modules": { "vocabulary": [] },
+  "contracts": {
+    "X": {
+      "outside": true,
+      "module": "circular",
+      "state": "Side",
+      "init": "sideInit",
+      "final": "$s.sent",
+      "in": { "y": { "type": "Signal", "receive": "received($s)" } },
+      "out": {
+        "x": {
+          "type": "Signal",
+          "may": "maySignal($s)",
+          "sent": "signalled($s)",
+          "universe": "Set(0)"
+        }
+      },
+      "progress": { "steps": "Set(0)", "pending": "waiting($s)", "answers": { "x": "signals($s)" } }
+    },
+    "Y": {
+      "outside": true,
+      "module": "circular",
+      "state": "Side",
+      "init": "sideInit",
+      "final": "$s.sent",
+      "in": { "x": { "type": "Signal", "receive": "received($s)" } },
+      "out": {
+        "y": {
+          "type": "Signal",
+          "may": "maySignal($s)",
+          "sent": "signalled($s)",
+          "universe": "Set(0)"
+        }
+      },
+      "progress": { "steps": "Set(0)", "pending": "waiting($s)", "answers": { "y": "signals($s)" } }
+    }
+  },
+  "links": {
+    "x": { "from": "X.x", "to": "Y.x" },
+    "y": { "from": "Y.y", "to": "X.y" }
+  },
+  "observers": {
+    "Both": {
+      "module": "circular",
+      "state": "Both",
+      "init": "bothInit",
+      "taps": { "x": { "send": "{ ...$s, x: true }" }, "y": { "send": "{ ...$s, y: true }" } },
+      "progress": { "steps": "Set(0)", "pending": "notBoth($s)" }
+    }
+  },
+  "expect": { "S:progress": "violation", "V:S:noDeadEnd": "violation" }
+}

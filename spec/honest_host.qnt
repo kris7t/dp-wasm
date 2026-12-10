@@ -5,8 +5,9 @@
  * `HostServer`'s model (`host`) is to refine it.
  *
  * Its state is a function of the messages crossing the ports, so it is its
- * own refinement mapping: the host's obligation runs it as a monitor of the
- * host's steps. As a generator, it sends one message per step.
+ * own refinement mapping: the host's obligations run it as a monitor of the
+ * host's steps; the system's, as a generator that sends one message per
+ * step.
  *
  * Safety: it answers each request once, and only a request made; it reports
  * a VM's exit once, only of a VM asked for, and only as `disposed` if asked
@@ -14,7 +15,8 @@
  * it reported the VM's exit, or refuses its lease without having had one;
  * it sends nothing else, and nothing once it read the coordinator's close.
  *
- * Progress: each request is answered, unless the coordinator closed first.
+ * Progress: it reads each request, and the close; each request is
+ * answered, unless the coordinator closed first.
  */
 module honest_host {
   import vm.* from "./vm"
@@ -91,29 +93,25 @@ module honest_host {
     | _ => a
   }
 
-  /** Whether it may send `outs`, in order, in one step. */
-  pure def maySendAll(a: HonestHost, outs: List[H2C]): bool =
-    outs.foldl({ a: a, ok: true }, (acc, m) => { a: sent(acc.a, m), ok: acc.ok and maySend(acc.a, m) }).ok
-
-  pure def sentAll(a: HonestHost, outs: List[H2C]): HonestHost = outs.foldl(a, (x, m) => sent(x, m))
-
-  /** Every message it may send now, about the VMs `ids`. */
-  pure def sendable(a: HonestHost, ids: Set[int]): Set[H2C] = anyMessage(ids).filter(m => maySend(a, m))
-
   // ---------------------------------------------------------------------
-  // Progress: each pair is a fair step's `pending` and `done` (see the
-  // document); the step is enabled while `pending` holds, whatever else
-  // happens, until `done`.
+  // Progress: its fair steps, each enabled while `pending` holds, until it
+  // doesn't (see spec/system.json). Besides these, it reads each request,
+  // and the coordinator's close.
 
-  pure def leasePending(a: HonestHost, id: int): bool = not(a.closed) and viewOf(a, id).lease == LAsked
+  type HostStep = AnswerLease(int) | AnswerDisposal(int)
 
-  pure def disposalPending(a: HonestHost, id: int): bool = not(a.closed) and viewOf(a, id).disposal == DAsked
+  pure def hostSteps(n: int): Set[HostStep] =
+    0.to(n - 1).map(id => AnswerLease(id)).union(0.to(n - 1).map(id => AnswerDisposal(id)))
 
-  /** The next message that answers the lease `id`: a refusal is always allowed. */
-  pure def leaseAnswers(a: HonestHost, id: int): Set[H2C] =
-    Set(LeaseOk(id), LeaseErr(id)).filter(m => maySend(a, m))
+  pure def hostPending(a: HonestHost, k: HostStep): bool =
+    not(a.closed) and match k {
+      | AnswerLease(id) => viewOf(a, id).lease == LAsked
+      | AnswerDisposal(id) => viewOf(a, id).disposal == DAsked
+    }
 
-  /** The next message that answers the disposal `id`: its exit first, if due. */
-  pure def disposalAnswers(a: HonestHost, id: int): Set[H2C] =
-    Set(DisposeOk(id), Exited({ id: id, reason: Disposed })).filter(m => maySend(a, m))
+  /** The messages that take step `k`: a lease's answer (a refusal is always allowed), or a disposal's (its exit first, if due). */
+  pure def hostAnswers(a: HonestHost, k: HostStep): Set[H2C] = match k {
+    | AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => maySend(a, m))
+    | AnswerDisposal(id) => Set(DisposeOk(id), Exited({ id: id, reason: Disposed })).filter(m => maySend(a, m))
+  }
 }
