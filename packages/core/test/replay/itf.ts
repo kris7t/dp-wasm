@@ -5,7 +5,7 @@
  * (https://apalache-mc.org/docs/adr/015adr-trace.html).
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,7 +21,10 @@ export interface TraceState {
 }
 
 export interface Trace {
-  /** Where the trace was written, to look into when a replay fails. */
+  /**
+   * Where the trace was written, to look into when a replay fails: kept only
+   * if `DP_WASM_KEEP_TRACES` is set, else removed as the process exits.
+   */
   file: string;
   states: TraceState[];
 }
@@ -29,6 +32,12 @@ export interface Trace {
 /** Samples a simulated instance (`spec/<instance>.json`) with `seed`, and returns its traces. */
 export function modelTraces(instance: string, seed: number): Trace[] {
   const out = mkdtempSync(join(tmpdir(), "dp-wasm-replay-"));
+  // Each sample is hundreds of megabytes, and the mutants replay many.
+  if (process.env.DP_WASM_KEEP_TRACES === undefined) {
+    process.on("exit", () => {
+      rmSync(out, { recursive: true, force: true });
+    });
+  }
   const result = spawnSync(
     process.execPath,
     [join(root, "spec", "mbt.mjs"), "plan", instance, String(seed), out],

@@ -37,13 +37,18 @@ const bail = process.argv.includes("--bail");
 const SEED = 1;
 
 let failed = false;
+/** The work directory, removed also when stopping at the first failure. */
+let work;
 
 function report(ok, what, output = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
   if (!ok) {
     failed = true;
     if (output !== "") console.log(output);
-    if (bail) process.exit(1);
+    if (bail) {
+      if (work !== undefined) rmSync(work, { recursive: true, force: true });
+      process.exit(1);
+    }
   }
 }
 
@@ -63,7 +68,7 @@ for (const file of files.filter((name) => name.endsWith("_test.qnt"))) {
   report(result.status === 0, `${file}: tests`, result.output);
 }
 
-const work = mkdtempSync(join(tmpdir(), "dp-wasm-spec-"));
+work = mkdtempSync(join(tmpdir(), "dp-wasm-spec-"));
 try {
   for (const name of readdirSync(spec).filter((n) => n.endsWith("_sim.json"))) {
     const config = readConfig(name.replace(/\.json$/, ""));
