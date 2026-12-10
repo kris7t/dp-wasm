@@ -54,8 +54,9 @@ module leases_props {
 
   /**
    * Every coordinator step kept what it must (`stepKeeps`): no VM handed out
-   * once its lease was given up or the job stopped; no host started once the
-   * job stopped; the first recorded ending stands; a VM's end and a lease's outcome are decided once.
+   * once its lease was given up or the job stopped; no host started, and no
+   * lease asked of one, once the job stopped; the first recorded ending
+   * stands; a VM's end and a lease's outcome are decided once.
    */
   val stepsKept: bool = not(ghost.brokeStep)
 

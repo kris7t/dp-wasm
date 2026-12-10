@@ -200,16 +200,12 @@ module job_vms {
 
   /**
    * `#lease`: given the job's host, started with its first lease; once the
-   * job stopped, it gets no host, but one started still creates its VM, which
-   * is then disposed of.
+   * job stopped, given up at once: no host hears of it.
    */
   pure def jLease(st: JS, id: int): JS = {
     val st0 = updLease({ ...st, j: { ...st.j, nextLease: id + 1 } }, id, _ => noLease)
-    if (st0.j.host == NoHost and st0.j.stopped) giveUp(st0, id)
-    else {
-      val st1 = assignHost(if (st0.j.host == NoHost) startHost(st0) else st0, id)
-      if (st1.j.stopped) giveUp(st1, id) else st1
-    }
+    if (st0.j.stopped) giveUp(st0, id)
+    else assignHost(if (st0.j.host == NoHost) startHost(st0) else st0, id)
   }
 
   /** `#turnGranted`, `#turnFailed`: one that fails fails the leases waiting, and a later lease asks again. */

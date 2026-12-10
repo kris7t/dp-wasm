@@ -141,8 +141,9 @@ module leases {
     IDS.forall(id =>
       (leaseOf(after.j, id).outcome == HandedOut and leaseOf(before.j, id).outcome != HandedOut) implies
         not(givenUp.contains(id) or before.j.stopped)),
-    // No host starts once the job stopped.
+    // No host starts, and none hears of a new lease, once the job stopped.
     (before.j.stopped and before.j.host == NoHost) implies after.j.host == NoHost,
+    before.j.stopped implies IDS.forall(id => id >= before.j.nextLease implies not(leaseOf(after.j, id).requested)),
     // The first recorded ending stands.
     before.s.ending != NoEnding implies after.s.ending == before.s.ending,
     // A VM's end, and a lease's outcome, are decided once.
@@ -200,9 +201,14 @@ module leases {
   // ---------------------------------------------------------------------
   // Coordinator: the job's code
 
-  /** Leases a VM, also once the job is closing or released (the job's code may still try). */
+  /**
+   * Leases a VM, until the job's VMs are closed (`Leases` refuses later ones
+   * itself), also once the job stopped otherwise: the job's code learns of
+   * that only later.
+   */
   action cLease = all {
     job.nextLease < N,
+    not(job.closeCalled),
     coordinatorStep(postAll(sys, ToJob(JLease(job.nextLease)))),
   }
 

@@ -66,10 +66,10 @@
     "new": "settleAs(st, id, GivenUp)"
   },
   {
-    "name": "host-started-after-stop",
+    "name": "lease-after-stop-reaches-host",
     "file": "spec/job_vms.qnt",
-    "old": "if (st0.j.host == NoHost and st0.j.stopped) giveUp(st0, id)",
-    "new": "if (false) giveUp(st0, id)"
+    "old": "    if (st0.j.stopped) giveUp(st0, id)\n    else assignHost(if (st0.j.host == NoHost) startHost(st0) else st0, id)",
+    "new": "    if (st0.j.stopped and st0.j.host == NoHost) giveUp(st0, id)\n    else assignHost(if (st0.j.host == NoHost) startHost(st0) else st0, id)"
   },
   {
     "name": "host-after-release-not-stopped",

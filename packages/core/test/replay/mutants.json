@@ -58,5 +58,11 @@
     "file": "packages/core/src/job/job-vms.ts",
     "old": "      if (this.#shared.get(host.role) === id) this.#shared.delete(host.role);\n",
     "new": ""
+  },
+  {
+    "name": "lease-after-stop-gets-a-host",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "    if (this.#stopped !== undefined) {\n      this.#giveUp(id, this.#stopped);\n      return;\n    }\n    if ((this.#options.scopes",
+    "new": "    if ((this.#options.scopes"
   }
 ]
