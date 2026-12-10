@@ -18,7 +18,9 @@
       "xClose": 1,
       "cGiveUp": 3,
       "hBootReject": 3,
-      "hVmEnds": 3
+      "hVmEnds": 3,
+      "eTurnFailed": 1,
+      "eHostFailed": 1
     }
   },
   "plan": {
@@ -41,7 +43,10 @@
     "noHostExitWithVms",
     "noStoppedLease",
     "noLostJob",
-    "noFailedJob"
+    "noFailedJob",
+    "noHostFailedUnderLease",
+    "noLeaseAfterTurnFailed",
+    "noHostStoppedAsItStarts"
   ],
   "unreachable": [
     "S ghost.brokeStep=true",

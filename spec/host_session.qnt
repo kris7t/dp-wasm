@@ -2,7 +2,9 @@
  * The coordinator's side of one host: `HostSession`
  * (packages/core/src/remote/session.ts), one function per message it
  * receives (`receive`). Of a student host that may make no requests,
- * without timers or VM operations other than leasing and disposing.
+ * without timers or VM operations other than leasing and disposing. A VM is
+ * named by its id on the wire, which the session picks; the job names it by
+ * its lease (`ref`).
  */
 module host_session {
   import vm.* from "./vm"
@@ -15,8 +17,8 @@ module host_session {
   /** `LeaseState`. */
   type LeaseState = LPending | LHandedOut | LFailed(Failure)
 
-  /** `SessionVm`. */
-  type SVm = { lease: LeaseState, exit: Exit, disposing: bool }
+  /** `SessionVm`: of the job's lease `ref`. */
+  type SVm = { ref: int, lease: LeaseState, exit: Exit, disposing: bool }
 
   /** A request waiting for its reply (`Pending`). */
   type Req = LeaseReq(int) | DisposeReq(int)
@@ -49,7 +51,7 @@ module host_session {
    */
   type SS = { s: Session, posts: List[Msg], sent: List[C2H], chanClosed: bool }
 
-  pure val noVm: SVm = { lease: LPending, exit: NoExit, disposing: false }
+  pure val noVm: SVm = { ref: -1, lease: LPending, exit: NoExit, disposing: false }
 
   /** A session that may lease `n` VMs. */
   pure def newSession(n: int): Session = {
@@ -69,6 +71,16 @@ module host_session {
 
   pure def vmOf(s: Session, id: int): SVm = s.vms.get(id)
 
+  /** The id of the VM of the job's lease `ref`, or -1 if it asked for none. */
+  pure def vmIdOf(s: Session, ref: int): int =
+    range(0, s.nextId).foldl(-1, (found, id) => if (vmOf(s, id).ref == ref) id else found)
+
+  /** The VM of the job's lease `ref`, if it asked for one. */
+  pure def vmOfLease(s: Session, ref: int): SVm = {
+    val id = vmIdOf(s, ref)
+    if (id < 0) noVm else vmOf(s, id)
+  }
+
   /** `closedExit`: how a VM still there ends once the channel closes. */
   pure def closedExit(s: Session): Reason = if (s.ending == Stopped) Disposed else HostLost
 
@@ -81,14 +93,15 @@ module host_session {
   pure def post(st: SS, m: Msg): SS = { ...st, posts: st.posts.append(m) }
 
   pure def refuseLease(st: SS, id: int, f: Failure): SS =
-    post(updVm(st, id, x => { ...x, lease: LFailed(f) }), ToJob(JLeaseFailed({ id: id, failure: f })))
+    post(updVm(st, id, x => { ...x, lease: LFailed(f) }),
+      ToJob(JLeaseFailed({ id: vmOf(st.s, id).ref, failure: f })))
 
   /** `#markExited`, reporting the end unless the caller does (`report`). */
   pure def markExited(st: SS, id: int, r: Reason, report: bool): SS =
     if (vmOf(st.s, id).exit != NoExit) st
     else {
       val st1 = updVm(st, id, x => { ...x, exit: Ended(r) })
-      if (report) post(st1, ToJob(JExited({ id: id, reason: r }))) else st1
+      if (report) post(st1, ToJob(JExited({ id: vmOf(st.s, id).ref, reason: r }))) else st1
     }
 
   pure def reportLost(st: SS): SS =
@@ -139,19 +152,23 @@ module host_session {
   // Messages
 
   /** `#lease`: creates the VM (ended already if the channel is closing), and asks for it. */
-  pure def sLease(st: SS, id: int): SS = {
-    val st1 = updVm({ ...st, s: { ...st.s, nextId: id + 1 } }, id, _ => noVm)
+  pure def sLease(st: SS, ref: int): SS = {
+    val id = st.s.nextId
+    val st1 = updVm({ ...st, s: { ...st.s, nextId: id + 1 } }, id, _ => { ...noVm, ref: ref })
     val st2 = if (st1.s.peerClosed) markExited(st1, id, closedExit(st1.s), true) else st1
     request(st2, LeaseReq(id), Lease(id))
   }
 
-  pure def sGiveUp(st: SS, id: int): SS =
-    if (vmOf(st.s, id).lease == LPending) refuseLease(st, id, FGivenUp) else st
+  pure def sGiveUp(st: SS, ref: int): SS = {
+    val id = vmIdOf(st.s, ref)
+    if (id >= 0 and vmOf(st.s, id).lease == LPending) refuseLease(st, id, FGivenUp) else st
+  }
 
   /** `#dispose`. */
-  pure def sDispose(st: SS, id: int): SS = {
+  pure def sDispose(st: SS, ref: int): SS = {
+    val id = vmIdOf(st.s, ref)
     val v = vmOf(st.s, id)
-    if (v.exit != NoExit or v.disposing) st
+    if (id < 0 or v.exit != NoExit or v.disposing) st
     else request(updVm(st, id, x => { ...x, disposing: true }), DisposeReq(id), Dispose(id))
   }
 
@@ -176,14 +193,14 @@ module host_session {
         if (vmOf(acc.st.s, id).lease == LPending)
           {
             st: updVm(acc.st, id, x => { ...x, lease: LFailed(failure) }),
-            rejections: acc.rejections.append(RFailed({ id: id, failure: failure })),
+            rejections: acc.rejections.append(RFailed({ id: vmOf(acc.st.s, id).ref, failure: failure })),
           }
         else acc
       | DisposeReq(id) =>
         if (vmOf(acc.st.s, id).exit == NoExit)
           {
             st: markExited(acc.st, id, r, false),
-            rejections: acc.rejections.append(RExited({ id: id, reason: r })),
+            rejections: acc.rejections.append(RExited({ id: vmOf(acc.st.s, id).ref, reason: r })),
           }
         else acc
     })
@@ -197,7 +214,7 @@ module host_session {
       | LeaseOk(id) =>
         val a = answered(st, LeaseReq(id))
         if (a._2 and vmOf(a._1.s, id).lease == LPending)
-          post(updVm(a._1, id, x => { ...x, lease: LHandedOut }), ToJob(JLeased(id)))
+          post(updVm(a._1, id, x => { ...x, lease: LHandedOut }), ToJob(JLeased(vmOf(a._1.s, id).ref)))
         else a._1
       | LeaseErr(id) =>
         val a = answered(st, LeaseReq(id))

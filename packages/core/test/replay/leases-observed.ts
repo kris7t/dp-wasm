@@ -37,7 +37,7 @@ export interface Driver extends Actions<void> {
 export function expected(state: State, sent: C2H[]): Observed {
   const { job, session } = state;
   return {
-    nextId: job.nextLease,
+    nextId: session.nextId,
     leases: [...job.leases.entries()]
       .filter(([id]) => id < job.nextLease)
       .sort(([a], [b]) => a - b)

@@ -36,8 +36,8 @@ async function replay(trace: Trace): Promise<void> {
     if (before !== undefined) {
       coordinator.before = before;
       step(coordinator, raw.action, picks);
-      // A coordinator step appends what it sends to `c2h`.
-      if (raw.action.startsWith("c")) sent.push(...state.c2h.slice(before.c2h.length));
+      // A coordinator step (not the host's) appends what it sends to `c2h`.
+      if (!/^[hx]/.test(raw.action)) sent.push(...state.c2h.slice(before.c2h.length));
     }
     await settle();
     assert.deepEqual(

@@ -14,7 +14,11 @@ module leases_props {
   def started(id: int): bool = id < job.nextLease and leaseOf(job, id).requested
 
   /** Whether the VM of lease `id` is being disposed of, or has ended. */
-  def disposingOrEnded(id: int): bool = vmOf(session, id).disposing or leaseOf(job, id).exit != NoExit
+  def disposingOrEnded(id: int): bool =
+    vmOfLease(session, id).disposing or leaseOf(job, id).exit != NoExit
+
+  /** The honest host's record of the VM of lease `id`, if it asked for one. */
+  def hostRec(id: int): HRec = if (started(id)) recOf(h, vmIdOf(session, id)) else noRec
 
   // ---------------------------------------------------------------------
   // Safety against any host
@@ -31,7 +35,8 @@ module leases_props {
   }
 
   /** The job and the session agree on how each VM ended: the session tells the job at once. */
-  val sameEnds: bool = IDS.forall(id => started(id) implies leaseOf(job, id).exit == vmOf(session, id).exit)
+  val sameEnds: bool =
+    IDS.forall(id => started(id) implies leaseOf(job, id).exit == vmOfLease(session, id).exit)
 
   /** A VM whose lease didn't hand it out is being disposed of, or has ended: none belongs to no one. */
   val notHandedOutIsDisposed: bool = IDS.forall(id => {
@@ -49,8 +54,8 @@ module leases_props {
 
   /**
    * Every coordinator step kept what it must (`stepKeeps`): no VM handed out
-   * once its lease was given up or the job stopped; the first recorded
-   * ending stands; a VM's end and a lease's outcome are decided once.
+   * once its lease was given up or the job stopped; no host started once the
+   * job stopped; the first recorded ending stands; a VM's end and a lease's outcome are decided once.
    */
   val stepsKept: bool = not(ghost.brokeStep)
 
@@ -93,6 +98,21 @@ module leases_props {
    */
   val breachNotClean: bool = job.cleanup == Clean implies (not(ghost.breach) and session.ending != Lost)
 
+  /** A lease that never asked for a VM was never handed one. */
+  val unstartedNotHandedOut: bool =
+    IDS.forall(id => (id < job.nextLease and not(started(id))) implies leaseOf(job, id).outcome != HandedOut)
+
+  /**
+   * Leases wait for the host only while it is to start: none once it
+   * started, didn't, or the job stopped.
+   */
+  val waitsOnlyForStart: bool =
+    job.waiting != List() implies (not(job.stopped) and (job.host == HostQueued or job.host == HostStarting))
+
+  /** A host that starts after the job was released is stopped at once. */
+  val noHostAfterRelease: bool =
+    (job.release != NotReleased and job.host == HostStarted) implies session.ending != NoEnding
+
   val safety: bool = and {
     settled,
     sameEnds,
@@ -105,6 +125,9 @@ module leases_props {
     cleanNeedsHost,
     cleanupReflectsEnds,
     breachNotClean,
+    unstartedNotHandedOut,
+    waitsOnlyForStart,
+    noHostAfterRelease,
   }
 
   // ---------------------------------------------------------------------
@@ -134,7 +157,7 @@ module leases_props {
    */
   val honestFaithfulEnds: bool =
     honest implies IDS.forall(id => {
-      val v = recOf(h, id).vm
+      val v = hostRec(id).vm
       match leaseOf(job, id).exit {
         | Ended(r) =>
           (r == Disposed and session.ending == Stopped) or
@@ -150,7 +173,7 @@ module leases_props {
    */
   val honestEndsAreReal: bool =
     honest implies IDS.forall(id =>
-      (leaseOf(job, id).exit != NoExit and not(chanClosed)) implies not(vmLive(recOf(h, id).vm)))
+      (leaseOf(job, id).exit != NoExit and not(chanClosed)) implies not(vmLive(hostRec(id).vm)))
 
   /** The host reports a VM's exit before it confirms disposing of it or failing its lease. */
   val honestReportsExitFirst: bool =
@@ -188,10 +211,16 @@ module leases_props {
     IDS.exists(id => leaseOf(job, id).outcome == HandedOut))
   val noCrashReported: bool = not(honest and IDS.exists(id => leaseOf(job, id).exit == Ended(Crashed)))
   val noGiveUpWhileBooting: bool = not(honest and job.cleanup == Clean and
-    IDS.exists(id => ghost.givenUp.contains(id) and recOf(h, id).vm == HEnded(Disposed)))
+    IDS.exists(id => ghost.givenUp.contains(id) and hostRec(id).vm == HEnded(Disposed)))
   val noLostJob: bool = job.cleanup != CleanupLost
   val noStoppedLease: bool = IDS.forall(id => leaseOf(job, id).outcome != FailedStopped)
   val noHostExitWithVms: bool = not(honest and h.exited and
     IDS.exists(id => recOf(h, id).vm == HEnded(Disposed) and not(recOf(h, id).sentExit)))
   val noFailedJob: bool = not(job.cleanup == CleanupFailed and job.release == Released)
+  val noHostFailedUnderLease: bool = not(job.host == HostFailed and
+    IDS.exists(id => leaseOf(job, id).outcome == FailedError and not(started(id))))
+  val noLeaseAfterTurnFailed: bool = not(job.turn == TNone and job.nextLease > 0 and
+    IDS.exists(id => leaseOf(job, id).outcome == FailedError and not(started(id))))
+  val noHostStoppedAsItStarts: bool = not(job.release != NotReleased and job.host == HostStarted and
+    IDS.forall(id => not(started(id))) and job.nextLease > 0)
 }

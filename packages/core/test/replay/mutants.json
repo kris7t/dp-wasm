@@ -40,5 +40,23 @@
     "file": "packages/core/src/job/job-vms.ts",
     "old": "        this.#lose(this.#hostOf(message.host).role, message.reason);\n",
     "new": ""
+  },
+  {
+    "name": "failed-host-keeps-waiting-leases",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "    for (const lease of host.waiting.splice(0)) this.#fail(lease, \"failedError\", error);",
+    "new": "    host.waiting.splice(0);"
+  },
+  {
+    "name": "given-up-lease-still-waits",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "      if (waiting >= 0) host.waiting.splice(waiting, 1);\n",
+    "new": ""
+  },
+  {
+    "name": "failed-turn-keeps-shared-host",
+    "file": "packages/core/src/job/job-vms.ts",
+    "old": "      if (this.#shared.get(host.role) === id) this.#shared.delete(host.role);\n",
+    "new": ""
   }
 ]

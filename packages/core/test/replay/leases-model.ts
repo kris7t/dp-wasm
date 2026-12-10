@@ -67,6 +67,9 @@ export const Job = z.object({
   closeCalled: z.boolean(),
   release: z.enum(["NotReleased", "Releasing", "Released", "ReleaseFailed"]),
   cleanup: z.enum(["NoCleanup", "Clean", "CleanupLost", "CleanupFailed"]),
+  turn: z.enum(["TNone", "TAsked", "TGranted"]),
+  host: z.enum(["NoHost", "HostQueued", "HostStarting", "HostStarted", "HostFailed"]),
+  waiting: z.array(z.number()),
 });
 export type Job = z.infer<typeof Job>;
 
@@ -86,7 +89,10 @@ export type Req = z.infer<typeof Req>;
 
 /** `HostSession`, in host_session.qnt. */
 export const Session = z.object({
-  vms: z.map(z.number(), z.object({ lease: LeaseState, exit: Exit, disposing: z.boolean() })),
+  vms: z.map(
+    z.number(),
+    z.object({ ref: z.number(), lease: LeaseState, exit: Exit, disposing: z.boolean() }),
+  ),
   nextId: z.number(),
   pending: z.array(Req),
   rejected: z.array(Req),
@@ -142,4 +148,8 @@ export interface Actions<R> {
   xSend(picks: { m: H2C }): R;
   xReceive(): R;
   xClose(): R;
+  eTurnGranted(): R;
+  eTurnFailed(): R;
+  eHostStarted(): R;
+  eHostFailed(): R;
 }

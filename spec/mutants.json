@@ -46,5 +46,35 @@
     "file": "spec/job_vms.qnt",
     "old": "    | StopUnconfirmed => stop(st)",
     "new": "    | StopUnconfirmed => st"
+  },
+  {
+    "name": "host-failed-keeps-waiting",
+    "file": "spec/job_vms.qnt",
+    "old": "if (started) requestVm(x, id) else failLease(x, id, FailedError)",
+    "new": "if (started) requestVm(x, id) else x"
+  },
+  {
+    "name": "failed-turn-keeps-host",
+    "file": "spec/job_vms.qnt",
+    "old": "host: if (st.j.host == HostQueued) NoHost else st.j.host, waiting: List()",
+    "new": "host: st.j.host, waiting: List()"
+  },
+  {
+    "name": "given-up-lease-keeps-waiting",
+    "file": "spec/job_vms.qnt",
+    "old": "settleAs(unwait(st, id), id, GivenUp)",
+    "new": "settleAs(st, id, GivenUp)"
+  },
+  {
+    "name": "host-started-after-stop",
+    "file": "spec/job_vms.qnt",
+    "old": "if (st0.j.host == NoHost and st0.j.stopped) giveUp(st0, id)",
+    "new": "if (false) giveUp(st0, id)"
+  },
+  {
+    "name": "host-after-release-not-stopped",
+    "file": "spec/leases.qnt",
+    "old": "if (started and job.release != NotReleased) postAll(x, ToSession(SStop)) else x",
+    "new": "x"
   }
 ]

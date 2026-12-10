@@ -88,9 +88,12 @@ function req({ kind, vmId }: { kind: string; vmId?: number }): Req {
 
 /** What the replay compares after each step. */
 interface Cores {
-  job: Omit<Job, "leases"> & { leases: Job["leases"] extends Map<number, infer L> ? L[] : never };
+  // Not compared yet: the job's turn and host, and which lease a VM is of.
+  job: Omit<Job, "leases" | "turn" | "host" | "waiting"> & {
+    leases: Job["leases"] extends Map<number, infer L> ? L[] : never;
+  };
   session: Omit<Session, "vms"> & {
-    vms: (Session["vms"] extends Map<number, infer V> ? V : never)[];
+    vms: Omit<Session["vms"] extends Map<number, infer V> ? V : never, "ref">[];
   };
   chanClosed: boolean;
   sent: C2H[];
@@ -106,6 +109,8 @@ class CoreDriver implements Actions<void> {
   readonly sent: RpcMessage[] = [];
   /** The model's state before the action being taken. */
   before!: State;
+  released = false;
+  hostStarted = false;
 
   constructor() {
     const toJob = (message: JobVmsMessage) => {
@@ -120,12 +125,10 @@ class CoreDriver implements Actions<void> {
     };
     this.job = new JobVms(
       {
-        // The job has its turn, and its host starts, at once.
-        askTurn: () => {
-          toJob({ type: "turnGranted" });
-        },
+        // The job gets its turn, and its host starts, when the trace says.
+        askTurn: noop,
         startHost: (host) => {
-          toJob({ type: "hostStarted", host });
+          this.starting = host;
         },
         cancelHost: noop,
         toHost: (_host, message) => {
@@ -135,9 +138,11 @@ class CoreDriver implements Actions<void> {
         failed: noop,
         exited: noop,
         gone: noop,
-        // As `PoolJob` releases: it stops the host on purpose.
+        // As `PoolJob` releases: it stops the host on purpose (one still
+        // starting, as it starts).
         release: () => {
-          toSession({ type: "stop" });
+          this.released = true;
+          if (this.hostStarted) toSession({ type: "stop" });
         },
         closed: noop,
         startTimer: noop,
@@ -170,7 +175,7 @@ class CoreDriver implements Actions<void> {
           toJob({ type: "rejected", rejections });
         },
         lost: (reason) => {
-          toJob({ type: "hostLost", host: 0, reason });
+          toJob({ type: "hostLost", host: this.#host(), reason });
         },
         operationDone: noop,
         request: noop,
@@ -181,8 +186,6 @@ class CoreDriver implements Actions<void> {
       },
       { role: "student", graderRequests: 0 },
     );
-    // The model starts with the host there.
-    toJob({ type: "prepare", role: "student" });
     this.toJob = toJob;
     this.toSession = toSession;
   }
@@ -255,6 +258,32 @@ class CoreDriver implements Actions<void> {
   readonly xReceive = noop;
   readonly xClose = noop;
 
+  eTurnGranted(): void {
+    this.toJob({ type: "turnGranted" });
+  }
+
+  eTurnFailed(): void {
+    this.toJob({ type: "turnFailed", error: new Error("process pool is closed") });
+  }
+
+  eHostStarted(): void {
+    this.hostStarted = true;
+    this.toJob({ type: "hostStarted", host: this.#host() });
+    if (this.released) this.toSession({ type: "stop" });
+  }
+
+  eHostFailed(): void {
+    this.toJob({ type: "hostFailed", host: this.#host(), error: new Error("didn't start") });
+  }
+
+  /** The host `JobVms` is starting. */
+  #host(): number {
+    assert.ok(this.starting !== undefined, "a host starting");
+    return this.starting;
+  }
+
+  starting: number | undefined;
+
   observe(): Cores {
     const job = this.job.snapshot();
     const session = this.session.snapshot();
@@ -308,8 +337,24 @@ function expected(state: State): Cores {
       .sort(([a], [b]) => a - b)
       .map(([, value]) => value);
   return {
-    job: { ...job, leases: byId(job.leases, job.nextLease) },
-    session: { ...session, vms: byId(session.vms, session.nextId) },
+    job: {
+      leases: byId(job.leases, job.nextLease),
+      nextLease: job.nextLease,
+      stopped: job.stopped,
+      lost: job.lost,
+      unconfirmed: job.unconfirmed,
+      closeCalled: job.closeCalled,
+      release: job.release,
+      cleanup: job.cleanup,
+    },
+    session: {
+      ...session,
+      vms: byId(session.vms, session.nextId).map(({ lease, exit, disposing }) => ({
+        lease,
+        exit,
+        disposing,
+      })),
+    },
     chanClosed: state.chanClosed,
     sent: state.c2h,
   };
@@ -333,8 +378,8 @@ async function replay(trace: Trace): Promise<void> {
       const handler = actions[raw.action];
       assert.ok(handler, `an action of the model: ${raw.action}`);
       handler.call(cores, picks);
-      // A coordinator step appends what it sends to `c2h`.
-      if (raw.action.startsWith("c")) sent.push(...state.c2h.slice(before.c2h.length));
+      // A coordinator step (not the host's) appends what it sends to `c2h`.
+      if (!/^[hx]/.test(raw.action)) sent.push(...state.c2h.slice(before.c2h.length));
     }
     await settle();
     assert.deepEqual(

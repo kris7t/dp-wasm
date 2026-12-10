@@ -1,8 +1,8 @@
 /**
  * The VMs of a job attempt: `JobVms` (packages/core/src/job/job-vms.ts),
  * one function per message it receives (`receive`). Of a job whose VMs
- * share one host, started before its first lease (`prepare`), without
- * timers.
+ * share one host, started with its first lease once the job has its turn,
+ * without timers.
  */
 module job_vms {
   import vm.* from "./vm"
@@ -26,6 +26,12 @@ module job_vms {
 
   type Release = NotReleased | Releasing | Released | ReleaseFailed
 
+  /** The job's turn to have hosts (`#turn`). */
+  type Turn = TNone | TAsked | TGranted
+
+  /** Its one host (`JobHost.state`); none before its first lease, or after its turn failed. */
+  type HostState = NoHost | HostQueued | HostStarting | HostStarted | HostFailed
+
   /** `Cleanup`, once released. */
   type CleanupResult = NoCleanup | Clean | CleanupLost | CleanupFailed
 
@@ -42,6 +48,10 @@ module job_vms {
     closeCalled: bool,
     release: Release,
     cleanup: CleanupResult,
+    turn: Turn,
+    host: HostState,
+    /** Leases waiting for the host to start, in order. */
+    waiting: List[int],
   }
 
   /** Why the job stops (`StopReason`), if it does. */
@@ -62,6 +72,9 @@ module job_vms {
     closeCalled: false,
     release: NotReleased,
     cleanup: NoCleanup,
+    turn: TNone,
+    host: NoHost,
+    waiting: List(),
   }
 
   // ---------------------------------------------------------------------
@@ -101,11 +114,14 @@ module job_vms {
 
   pure def settleAs(st: JS, id: int, o: Outcome): JS = updLease(st, id, x => { ...x, outcome: o })
 
+  /** Takes the lease off the host's waiting list. */
+  pure def unwait(st: JS, id: int): JS = { ...st, j: { ...st.j, waiting: st.j.waiting.select(x => x != id) } }
+
   /** `#giveUp`: its VM, if it gets one, is disposed of. */
   pure def giveUp(st: JS, id: int): JS =
     if (leaseOf(st.j, id).outcome != Pending) st
     else {
-      val st1 = settleAs(st, id, GivenUp)
+      val st1 = settleAs(unwait(st, id), id, GivenUp)
       val st2 = if (leaseOf(st1.j, id).requested) toSession(st1, SGiveUp(id)) else st1
       leaseDone(dispose(st2, id), id)
     }
@@ -152,26 +168,69 @@ module job_vms {
       else (st1, NoStop)
     }
 
-  /** `#releaseIfDrained`: the shell then stops the host on purpose (`PoolJob.release`). */
+  /**
+   * `#releaseIfDrained`: the shell then gives up waiting for the turn, and
+   * stops the host on purpose (`PoolJob.release`): a started one at once, one
+   * still starting as it starts.
+   */
   pure def releaseIfDrained(st: JS): JS =
-    if (st.j.closeCalled and st.j.release == NotReleased and drained(st.j))
-      toSession({ ...st, j: { ...st.j, release: Releasing } }, SStop)
-    else st
+    if (st.j.closeCalled and st.j.release == NotReleased and drained(st.j)) {
+      val st1 = { ...st, j: { ...st.j, release: Releasing } }
+      if (st1.j.host == HostStarted) toSession(st1, SStop) else st1
+    } else st
+
+  /** `#request`: asks the host for the lease's VM. */
+  pure def requestVm(st: JS, id: int): JS =
+    toSession(updLease(st, id, x => { ...x, requested: true }), SLease(id))
+
+  /** `#startHost`: once the job has its turn, which it asks for with its first host. */
+  pure def startHost(st: JS): JS =
+    if (st.j.turn == TGranted) { ...st, j: { ...st.j, host: HostStarting } }
+    else { ...st, j: { ...st.j, host: HostQueued, turn: if (st.j.turn == TNone) TAsked else st.j.turn } }
+
+  /** `#assign`: asked for once the host started; one that didn't start fails it. */
+  pure def assignHost(st: JS, id: int): JS = match st.j.host {
+    | HostStarted => requestVm(st, id)
+    | HostFailed => failLease(st, id, FailedError)
+    | _ => { ...st, j: { ...st.j, waiting: st.j.waiting.append(id) } }
+  }
 
   // ---------------------------------------------------------------------
   // Messages
 
   /**
-   * `#lease`: its host started, it is asked for at once; once the job
-   * stopped, its VM is created all the same, and disposed of.
+   * `#lease`: given the job's host, started with its first lease; once the
+   * job stopped, it gets no host, but one started still creates its VM, which
+   * is then disposed of.
    */
   pure def jLease(st: JS, id: int): JS = {
-    val st1 = toSession(
-      updLease({ ...st, j: { ...st.j, nextLease: id + 1 } }, id, _ => { ...noLease, requested: true }),
-      SLease(id),
-    )
-    if (st1.j.stopped) giveUp(st1, id) else st1
+    val st0 = updLease({ ...st, j: { ...st.j, nextLease: id + 1 } }, id, _ => noLease)
+    if (st0.j.host == NoHost and st0.j.stopped) giveUp(st0, id)
+    else {
+      val st1 = assignHost(if (st0.j.host == NoHost) startHost(st0) else st0, id)
+      if (st1.j.stopped) giveUp(st1, id) else st1
+    }
   }
+
+  /** `#turnGranted`, `#turnFailed`: one that fails fails the leases waiting, and a later lease asks again. */
+  pure def jTurn(st: JS, granted: bool): JS =
+    if (st.j.turn != TAsked) st
+    else if (granted)
+      { ...st, j: { ...st.j, turn: TGranted, host: if (st.j.host == HostQueued) HostStarting else st.j.host } }
+    else {
+      val waiting = st.j.waiting
+      val st1 = { ...st, j: { ...st.j, turn: TNone, host: if (st.j.host == HostQueued) NoHost else st.j.host, waiting: List() } }
+      waiting.foldl(st1, (x, id) => failLease(x, id, FailedError))
+    }
+
+  /** `#hostStarted`, `#hostFailed`. */
+  pure def jHostStarted(st: JS, started: bool): JS =
+    if (st.j.host != HostStarting) st
+    else {
+      val waiting = st.j.waiting
+      val st1 = { ...st, j: { ...st.j, host: if (started) HostStarted else HostFailed, waiting: List() } }
+      waiting.foldl(st1, (x, id) => if (started) requestVm(x, id) else failLease(x, id, FailedError))
+    }
 
   pure def jLeased(st: JS, id: int): JS =
     if (leaseOf(st.j, id).outcome != Pending) st
@@ -217,5 +276,7 @@ module job_vms {
     | JRejected(rejections) => jRejected(st, rejections)
     | JHostLost => lose(st)
     | JReleased(ok) => jReleased(st, ok)
+    | JTurn(granted) => jTurn(st, granted)
+    | JHostStarted(started) => jHostStarted(st, started)
   })
 }

@@ -14,6 +14,8 @@ module leases_test {
   run honestCrashIsCleanTest =
     initWith(true)
       .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
       .then(hReceive)
       .then(hCreateOf(0))
       .then(hBootOkOf(0))
@@ -35,6 +37,8 @@ module leases_test {
   run giveUpWhileBootingTest =
     initWith(true)
       .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
       .then(hReceive)
       .then(hCreateOf(0))
       .then(cGiveUpOf(0))
@@ -52,6 +56,8 @@ module leases_test {
   run stoppedWhileRunningTest =
     initWith(true)
       .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
       .then(hReceive)
       .then(hCreateOf(0))
       .then(hBootOkOf(0))
@@ -66,6 +72,8 @@ module leases_test {
   run unknownVmMakesLostTest =
     initWith(false)
       .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
       .then(xSendOf(Exited({ id: 1, reason: Crashed })))
       .then(cReceive)
       // The job stops at once: the pending lease is given up.
@@ -79,6 +87,13 @@ module leases_test {
   /** The same report while the job has no VM there: lost all the same. */
   run breachWithoutVmsIsLostTest =
     initWith(false)
+      .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
+      .then(cGiveUpOf(0))
+      .then(xSendOf(DisposeOk(0)))
+      .then(cReceive)
+      .expect(leaseOf(job, 0).exit == Ended(Disposed))
       .then(xSendOf(Exited({ id: 1, reason: Crashed })))
       .then(cReceive)
       .expect(session.ending == Lost and ghost.breach and job.stopped)
@@ -92,6 +107,13 @@ module leases_test {
    */
   run killedWithoutVmsIsLostTest =
     initWith(false)
+      .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
+      .then(cGiveUpOf(0))
+      .then(xSendOf(DisposeOk(0)))
+      .then(cReceive)
+      .expect(leaseOf(job, 0).exit == Ended(Disposed))
       .then(cKill)
       .then(cClose)
       .then(cReleasedOf(true))
@@ -103,6 +125,13 @@ module leases_test {
    */
   run closedWithoutVmsIsLostTest =
     initWith(false)
+      .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostStarted)
+      .then(cGiveUpOf(0))
+      .then(xSendOf(DisposeOk(0)))
+      .then(cReceive)
+      .expect(leaseOf(job, 0).exit == Ended(Disposed))
       .then(xClose)
       .then(cEofOf(false))
       .then(cEnd)
@@ -110,4 +139,35 @@ module leases_test {
       .then(cClose)
       .then(cReleasedOf(true))
       .expect(job.cleanup == CleanupLost and allInvariants)
+
+  /** The job can't have its turn: the lease waiting for its host fails, and a later one asks again. */
+  run turnFailedFailsLeaseTest =
+    initWith(true)
+      .then(cLease)
+      .then(eTurnFailed)
+      .expect(leaseOf(job, 0).outcome == FailedError and job.host == NoHost and job.turn == TNone and allInvariants)
+      .then(cLease)
+      .expect(job.turn == TAsked and job.host == HostQueued and allInvariants)
+
+  /** Its host doesn't start: the leases waiting for it fail, and so do later ones. */
+  run hostFailedFailsLeasesTest =
+    initWith(true)
+      .then(cLease)
+      .then(eTurnGranted)
+      .then(eHostFailed)
+      .expect(leaseOf(job, 0).outcome == FailedError and allInvariants)
+      .then(cLease)
+      .expect(leaseOf(job, 1).outcome == FailedError and c2h == List() and allInvariants)
+
+  /** The job closes while its host starts: released at once, and the host stopped as it starts. */
+  run closedWhileStartingTest =
+    initWith(true)
+      .then(cLease)
+      .then(eTurnGranted)
+      .then(cClose)
+      .expect(leaseOf(job, 0).outcome == GivenUp and job.release == Releasing and allInvariants)
+      .then(eHostStarted)
+      .expect(session.ending == Stopped and c2h == List() and allInvariants)
+      .then(cReleasedOf(true))
+      .expect(job.cleanup == Clean and allInvariants)
 }

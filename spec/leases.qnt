@@ -75,6 +75,9 @@ module leases {
   /** Whether the host closed its end. */
   val hostClosed: bool = if (honest) h.exited else forgerClosed
 
+  /** Whether the job's host started: there is a channel to it, and its session. */
+  val hostUp: bool = job.host == HostStarted
+
   // ---------------------------------------------------------------------
   // The coordinator's mailbox
 
@@ -138,6 +141,8 @@ module leases {
     IDS.forall(id =>
       (leaseOf(after.j, id).outcome == HandedOut and leaseOf(before.j, id).outcome != HandedOut) implies
         not(givenUp.contains(id) or before.j.stopped)),
+    // No host starts once the job stopped.
+    (before.j.stopped and before.j.host == NoHost) implies after.j.host == NoHost,
     // The first recorded ending stands.
     before.s.ending != NoEnding implies after.s.ending == before.s.ending,
     // A VM's end, and a lease's outcome, are decided once.
@@ -195,10 +200,9 @@ module leases {
   // ---------------------------------------------------------------------
   // Coordinator: the job's code
 
-  /** Leases a VM, until the job is released. */
+  /** Leases a VM, also once the job is closing or released (the job's code may still try). */
   action cLease = all {
     job.nextLease < N,
-    job.release == NotReleased,
     coordinatorStep(postAll(sys, ToJob(JLease(job.nextLease)))),
   }
 
@@ -214,7 +218,7 @@ module leases {
     id < job.nextLease,
     leaseOf(job, id).outcome == HandedOut,
     leaseOf(job, id).exit == NoExit,
-    not(vmOf(session, id).disposing),
+    not(vmOfLease(session, id).disposing),
     coordinatorStep(postAll(sys, ToJob(JDispose(id)))),
   }
 
@@ -237,6 +241,7 @@ module leases {
    * channel closes and ends at once.
    */
   action cReceive = all {
+    hostUp,
     not(chanClosed),
     h2c.length() > 0,
     val m = h2c.head()
@@ -250,6 +255,7 @@ module leases {
 
   /** The host closed its end, and the channel this one; its process `exited` first, if it did. */
   action cEofOf(exited: bool): bool = all {
+    hostUp,
     hostClosed,
     h2c.length() == 0,
     not(chanClosed),
@@ -259,6 +265,7 @@ module leases {
 
   /** The channel's close handlers run. */
   action cEnd = all {
+    hostUp,
     chanClosed,
     not(session.ended),
     coordinatorStep(postAll(sys, ToSession(SEnded))),
@@ -266,15 +273,36 @@ module leases {
 
   /** The pool closes, stopping the host on purpose (`HostProcess.dispose`). */
   action cStop = all {
+    hostUp,
     not(chanClosed),
     coordinatorStep(postAll(sys, ToSession(SStop))),
   }
 
   /** A bound runs out. Only a compromised host lets one: an honest one is timely. */
   action cKill = all {
+    hostUp,
     not(honest),
     not(chanClosed),
     coordinatorStep(postAll(sys, ToSession(SKill))),
+  }
+
+  // --- Coordinator: getting a host
+
+  /** The pool gives the job its turn to have hosts (`granted`), or can't. */
+  action eTurnOf(granted: bool): bool = all {
+    job.turn == TAsked,
+    coordinatorStep(postAll(sys, ToJob(JTurn(granted)))),
+  }
+
+  /**
+   * The job's host process started, or didn't. Once the job was released,
+   * its pool stopped it as it started (`HostProcess` tells its session once
+   * attached).
+   */
+  action eHostStartOf(started: bool): bool = all {
+    job.host == HostStarting,
+    val x = postAll(sys, ToJob(JHostStarted(started)))
+    coordinatorStep(if (started and job.release != NotReleased) postAll(x, ToSession(SStop)) else x),
   }
 
   // --- Honest host
@@ -339,6 +367,7 @@ module leases {
 
   /** Sends anything, about any VM. */
   action xSendOf(m: H2C): bool = all {
+    hostUp,
     not(honest),
     not(forgerClosed),
     h2c.length() < MAX_FORGED,
@@ -347,6 +376,7 @@ module leases {
 
   /** Reads a request, and ignores it. */
   action xReceive = all {
+    hostUp,
     not(honest),
     c2h.length() > 0,
     hostStep(h, List(), true, forgerClosed),
@@ -354,6 +384,7 @@ module leases {
 
   /** Closes its end, or exits. */
   action xClose = all {
+    hostUp,
     not(honest),
     not(forgerClosed),
     hostStep(h, List(), false, true),
@@ -375,6 +406,12 @@ module leases {
   action hVmEnds = { nondet id = IDS.oneOf() nondet reason = OWN_ENDS.oneOf() hVmEndsOf(id, reason) }
   action hVmStopped = { nondet id = IDS.oneOf() hVmStoppedOf(id) }
   action xSend = { nondet m = FORGEABLE.oneOf() xSendOf(m) }
+  // Each answer of the environment is an action of its own, so that the
+  // sampling plan can make failures rarer.
+  action eTurnGranted = eTurnOf(true)
+  action eTurnFailed = eTurnOf(false)
+  action eHostStarted = eHostStartOf(true)
+  action eHostFailed = eHostStartOf(false)
 
   action step = any {
     cLease,
@@ -387,6 +424,10 @@ module leases {
     cEnd,
     cStop,
     cKill,
+    eTurnGranted,
+    eTurnFailed,
+    eHostStarted,
+    eHostFailed,
     hReceive,
     hCreate,
     hBootOk,
