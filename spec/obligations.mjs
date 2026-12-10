@@ -108,8 +108,11 @@ if (withMutants) {
         continue;
       }
       writeFileSync(file, original.replace(mutant.old, mutant.new));
+      // Every variant must catch it: the abstract instance has every
+      // behaviour of the concrete one, so missing what the concrete catches
+      // would be a fault of the abstraction.
       const results = checks.map((check) => verify(dir, check).result);
-      const caught = results.includes("violation");
+      const caught = results.every((result) => result === "violation");
       console.log(
         `${caught ? "ok  " : "FAIL"} ${mutant.name}: ${caught ? "caught" : results.join(", ")} by ${mutant.check}`,
       );

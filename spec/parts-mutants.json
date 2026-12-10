@@ -23,15 +23,15 @@
   {
     "name": "component-fairness-missing",
     "file": "host.qnt",
-    "old": "pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | _ => true }",
-    "new": "pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | VmStopped(_) => false | _ => true }",
+    "old": "pure def vmEventFair(v: VmEvent): bool = match v { | VmEnds(_) => false | _ => true }",
+    "new": "pure def vmEventFair(v: VmEvent): bool = match v { | VmEnds(_) => false | VmStopped => false | _ => true }",
     "check": "P:HostServer/HonestHost"
   },
   {
     "name": "contract-too-strong",
     "file": "honest_host.qnt",
-    "old": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked",
-    "new": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked and not(viewOf(a, id).exitReported)",
+    "old": "| VmLeaseErr => v.lease == LAsked\n",
+    "new": "| VmLeaseErr => v.lease == LAsked and not(v.exitReported)\n",
     "check": "R:HostServer/HonestHost"
   },
   {
@@ -44,29 +44,36 @@
   {
     "name": "contract-progress-too-weak",
     "file": "honest_host.qnt",
-    "old": "0.to(n - 1).map(id => AnswerLease(id)).union(",
-    "new": "Set().union(",
+    "old": "pure val HONEST_STEPS: Set[HonestStep] = Set(AnswerLease, AnswerDisposal)",
+    "new": "pure val HONEST_STEPS: Set[HonestStep] = Set(AnswerDisposal)",
     "check": "S:progress"
   },
   {
     "name": "assumption-too-weak",
     "file": "to_host.qnt",
-    "old": "| Dispose(id) => id < t.leased and",
-    "new": "| Dispose(id) => id < n and",
+    "old": "| VmDispose => e.leased and not(e.disposed)",
+    "new": "| VmDispose => not(e.disposed)",
     "check": "R:HostServer/HonestHost"
   },
   {
     "name": "assumption-too-strong",
     "file": "to_host.qnt",
-    "old": "| Dispose(id) => id < t.leased and",
-    "new": "| Dispose(id) => id < t.leased - 1 and",
+    "old": "| VmDispose => e.leased and not(e.disposed)",
+    "new": "| VmDispose => false",
     "check": "A"
   },
   {
     "name": "contract-step-not-persistent",
     "file": "honest_host.qnt",
-    "old": "| AnswerLease(id) => Set(LeaseOk(id), LeaseErr(id)).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))",
-    "new": "| AnswerLease(id) => Set(LeaseOk(id)).filter(m => mayReply(a, m)).map(m => FromHostMsg(m))",
+    "old": "| AnswerLease => Set(VmLeaseOk, VmLeaseErr).filter(m => mayReply(g, v, m))",
+    "new": "| AnswerLease => Set(VmLeaseOk).filter(m => mayReply(g, v, m))",
     "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "vm-refusal-stops-host",
+    "file": "host.qnt",
+    "old": "    g: { exited: s.h.exited },\n",
+    "new": "    g: { exited: s.h.exited or s.h.recs.get(0).phase == HRejected },\n",
+    "check": "P:HostServer/HonestHost"
   }
 ]

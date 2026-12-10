@@ -6,36 +6,42 @@
     "X": {
       "outside": true,
       "module": "circular",
-      "state": "Side",
-      "init": "sideInit",
-      "final": "$s.sent",
-      "in": { "y": { "type": "Signal", "receive": "received($s)" } },
+      "shared": { "type": "Side", "init": "sideInit" },
+      "final": "$g.sent",
+      "in": { "y": { "type": "Signal", "global": "received($g)" } },
       "out": {
         "x": {
           "type": "Signal",
-          "may": "maySignal($s)",
-          "sent": "signalled($s)",
-          "universe": "Set(0)"
+          "mayGlobal": "maySignal($g)",
+          "sentGlobal": "signalled($g)",
+          "globalUniverse": "Set(0)"
         }
       },
-      "progress": { "steps": "Set(0)", "pending": "waiting($s)", "answers": { "x": "signals($s)" } }
+      "progress": {
+        "globalSteps": "Set(0)",
+        "globalPending": "waiting($g)",
+        "globalAnswers": { "x": "signals($g)" }
+      }
     },
     "Y": {
       "outside": true,
       "module": "circular",
-      "state": "Side",
-      "init": "sideInit",
-      "final": "$s.sent",
-      "in": { "x": { "type": "Signal", "receive": "received($s)" } },
+      "shared": { "type": "Side", "init": "sideInit" },
+      "final": "$g.sent",
+      "in": { "x": { "type": "Signal", "global": "received($g)" } },
       "out": {
         "y": {
           "type": "Signal",
-          "may": "maySignal($s)",
-          "sent": "signalled($s)",
-          "universe": "Set(0)"
+          "mayGlobal": "maySignal($g)",
+          "sentGlobal": "signalled($g)",
+          "globalUniverse": "Set(0)"
         }
       },
-      "progress": { "steps": "Set(0)", "pending": "waiting($s)", "answers": { "y": "signals($s)" } }
+      "progress": {
+        "globalSteps": "Set(0)",
+        "globalPending": "waiting($g)",
+        "globalAnswers": { "y": "signals($g)" }
+      }
     }
   },
   "links": {
@@ -45,10 +51,12 @@
   "observers": {
     "Both": {
       "module": "circular",
-      "state": "Both",
-      "init": "bothInit",
-      "taps": { "x": { "send": "{ ...$s, x: true }" }, "y": { "send": "{ ...$s, y: true }" } },
-      "progress": { "steps": "Set(0)", "pending": "notBoth($s)" }
+      "shared": { "type": "Both", "init": "bothInit" },
+      "taps": {
+        "x": { "send": { "global": "{ ...$g, x: true }" } },
+        "y": { "send": { "global": "{ ...$g, y: true }" } }
+      },
+      "progress": { "globalSteps": "Set(0)", "globalPending": "notBoth($g)" }
     }
   },
   "expect": { "S:progress": "violation", "V:S:noDeadEnd": "violation" }

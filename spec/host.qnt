@@ -11,6 +11,7 @@
 module host {
   import vm.* from "./vm"
   import wire.* from "./wire"
+  import messages.* from "./messages"
 
   // ---------------------------------------------------------------------
   // State
@@ -155,51 +156,105 @@ module host {
   }
 
   // ---------------------------------------------------------------------
-  // As a component of the system (see spec/system.json)
+  // As a component indexed by lease (see "Reducing over leases" in
+  // docs/formal-verification.md): its shared state, and an entry (`HRec`)
+  // per VM. Each step reuses the functions above, on a host that holds the
+  // one VM the step is about, named 0; the framework tags what it sends.
+
+  type HostShared = { exited: bool }
+
+  pure val hostSharedInit: HostShared = { exited: false }
 
   /** Whether it still runs: it reads, and its VMs do things. */
-  pure def running(h: Host): bool = not(h.exited)
+  pure def running(g: HostShared): bool = not(g.exited)
 
-  /** What the host does by itself: its VM adapter, and its VMs. */
-  type HostEvent = CreateVm(int) | SettleLease(int) | VmEnds({ id: int, reason: Reason }) | VmStopped(int)
-
-  pure def hostEvents(n: int): Set[HostEvent] = {
-    val ids = 0.to(n - 1)
-    ids.map(id => CreateVm(id))
-      .union(ids.map(id => SettleLease(id)))
-      .union(tuples(ids, OWN_ENDS).map(((id, reason)) => VmEnds({ id: id, reason: reason })))
-      .union(ids.map(id => VmStopped(id)))
+  /** A step about a VM: the shared state, its entry, and what it sends about it, and globally. */
+  type HostAbout = {
+    g: HostShared,
+    e: HRec,
+    out_replies: List[FromHostP],
+    glob_replies: List[FromHostP],
+    out_exit: List[ProcessEvent],
+    glob_exit: List[ProcessEvent],
   }
 
-  /** A step of the host as a component: its next state, and the frames it sends. */
-  type HostResult = { h: Host, out: List[FromHostFrame] }
+  /** The host holding VM 0 only, with `rec` as its record. */
+  pure def single(g: HostShared, rec: HRec): Host =
+    { recs: Map(0 -> rec), lastId: if (rec.phase == HNone) -1 else 0, exited: g.exited }
 
-  pure def framed(s: HS): HostResult = { h: s.h, out: s.out.foldl(List(), (l, m) => l.append(FromHostMsg(m))) }
-
-  /** It reads a frame: a request, or the end of the stream, on which it exits, which ends its own. */
-  pure def hostReceive(h: Host, f: ToHostFrame): HostResult = match f {
-    | ToHostMsg(m) => framed(serve(h, m))
-    | ToHostEnd => { h: hostEof(h).h, out: List(FromHostEnd) }
+  pure def about(s: HS): HostAbout = {
+    g: { exited: s.h.exited },
+    e: s.h.recs.get(0),
+    out_replies: s.out.foldl(List(), (l, m) => l.append(vmPayload(m))),
+    glob_replies: List(),
+    out_exit: List(),
+    glob_exit: List(),
   }
 
-  /** The steps `e` may take now: none if it can't happen. */
-  pure def onEvent(h: Host, e: HostEvent): Set[HostResult] = match e {
-    | CreateVm(id) =>
-      if (recOf(h, id).phase == HPending and recOf(h, id).vm == HNoVm) Set(framed(createVm(h, id))) else Set()
-    // The VM booted, or the lease rejects.
-    | SettleLease(id) =>
-      if (recOf(h, id).phase != HPending) Set()
-      else if (recOf(h, id).vm == HBooting or recOf(h, id).vm == HStopping)
-        Set(framed(bootOk(h, id)), framed(bootReject(h, id)))
-      else Set(framed(bootReject(h, id)))
-    // A VM ends by itself.
-    | VmEnds(x) => if (vmLive(recOf(h, x.id).vm)) Set(framed(vmExit(h, x.id, x.reason))) else Set()
-    // A disposed VM's threads stopped.
-    | VmStopped(id) => if (recOf(h, id).vm == HStopping) Set(framed(vmExit(h, id, Disposed))) else Set()
+  /** It reads a request about a VM: a reused id is refused, one never leased can't be disposed of. */
+  pure def hostAbout(g: HostShared, e: HRec, m: ToHostP): HostAbout = match m {
+    | VmLease => about(serve(single(g, e), Lease(0)))
+    | VmDispose => about(serve(single(g, e), Dispose(0)))
+    | CoordinatorEnd => about({ h: single(g, e), out: List() })
+  }
+
+  /** A global step's part for one VM: its entry, an effect (none here), and what it sends about it. */
+  type HostEach = { e: HRec, f: bool, out_replies: List[FromHostP], out_exit: List[ProcessEvent] }
+
+  /** A global step's end: the shared state, and what it sends globally. */
+  type HostAfter = { g: HostShared, glob_replies: List[FromHostP], glob_exit: List[ProcessEvent] }
+
+  /** The end of the coordinator's stream: each VM is disposed of (`hostEof`). */
+  pure def hostEach(g: HostShared, e: HRec, m: ToHostP): HostEach =
+    { e: hostEof(single(g, e)).h.recs.get(0), f: false, out_replies: List(), out_exit: List() }
+
+  /** Then the process exits, which ends its stream, and the pool hears of it. */
+  pure def hostAfter(g: HostShared, m: ToHostP, f: bool): HostAfter =
+    { g: { exited: true }, glob_replies: List(HostEnd), glob_exit: List(PExited) }
+
+  /** What a VM's adapter and the VM itself do. */
+  type VmEvent = CreateVm | SettleLease | VmEnds(Reason) | VmStopped
+
+  pure val VM_EVENTS: Set[VmEvent] =
+    Set(CreateVm, SettleLease, VmStopped).union(OWN_ENDS.map(r => VmEnds(r)))
+
+  /** The steps `v` may take now on a VM: none if it can't happen. */
+  pure def vmEvent(g: HostShared, e: HRec, v: VmEvent): Set[HostAbout] = {
+    val h = single(g, e)
+    match v {
+      | CreateVm => if (e.phase == HPending and e.vm == HNoVm) Set(about(createVm(h, 0))) else Set()
+      // The VM booted, or the lease rejects.
+      | SettleLease =>
+        if (e.phase != HPending) Set()
+        else if (e.vm == HBooting or e.vm == HStopping) Set(about(bootOk(h, 0)), about(bootReject(h, 0)))
+        else Set(about(bootReject(h, 0)))
+      // A VM ends by itself.
+      | VmEnds(r) => if (vmLive(e.vm)) Set(about(vmExit(h, 0, r))) else Set()
+      // A disposed VM's threads stopped.
+      | VmStopped => if (e.vm == HStopping) Set(about(vmExit(h, 0, Disposed))) else Set()
+    }
   }
 
   /** It is timely: it creates and boots VMs, and stops those it disposes of. A VM's own end is up to the code it runs. */
-  pure def eventFair(e: HostEvent): bool = match e { | VmEnds(_) => false | _ => true }
+  pure def vmEventFair(v: VmEvent): bool = match v { | VmEnds(_) => false | _ => true }
+
+  /** Every record a VM may have (the entries' universe). */
+  pure val ALL_RECS: Set[HRec] = {
+    val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(REASONS.map(r => HEnded(r)))
+    val bools = Set(false, true)
+    tuples(Set(HNone, HPending, HResolved, HRejected), vms, bools, bools)
+      .map(((phase, vm, aborted, waiting)) => (phase, vm, aborted, waiting))
+      .map(((phase, vm, aborted, waiting)) => tuples(bools, bools, bools).map(((removed, sentExit, early)) => {
+        phase: phase,
+        vm: vm,
+        aborted: aborted,
+        disposeWaiting: waiting,
+        removed: removed,
+        sentExit: sentExit,
+        confirmedEarly: early,
+      }))
+      .flatten()
+  }
 
   /**
    * The channel closed: every lease is given up, every VM disposed of, and

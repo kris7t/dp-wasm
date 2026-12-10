@@ -1,6 +1,6 @@
 /**
  * The local properties of `HostServer`'s model (`host`), and witnesses of
- * its obligations (see spec/system.json).
+ * its obligations (see spec/system.json), of a VM and the shared state.
  */
 module host_props {
   import vm.* from "./vm"
@@ -8,19 +8,16 @@ module host_props {
   import honest_host.* from "./honest_host"
 
   /** It reports a VM's exit before it confirms disposing of it or failing its lease. */
-  pure def reportsExitFirst(h: Host): bool = h.recs.keys().forall(id => not(recOf(h, id).confirmedEarly))
+  pure def reportsExitFirst(g: HostShared, r: HRec): bool = not(r.confirmedEarly)
 
   /** Once the channel closed, it disposed of every VM and exited. */
-  pure def cleansUp(h: Host): bool = h.exited implies h.recs.keys().forall(id => not(vmLive(recOf(h, id).vm)))
+  pure def cleansUp(g: HostShared, r: HRec): bool = g.exited implies not(vmLive(r.vm))
 
   // Witnesses: each must be violated.
 
-  pure def noLeaseGranted(a: HonestHost): bool = a.vms.keys().forall(id => viewOf(a, id).lease != LGranted)
-  pure def noDisposalConfirmed(a: HonestHost): bool = a.vms.keys().forall(id => viewOf(a, id).disposal != DConfirmed)
-  pure def noRefusalWithoutVm(a: HonestHost): bool =
-    a.vms.keys().forall(id => not(viewOf(a, id).lease == LRefused and not(viewOf(a, id).exitReported)))
-  pure def noCrashReported(h: Host): bool =
-    h.recs.keys().forall(id => recOf(h, id).vm != HEnded(Crashed) or not(recOf(h, id).sentExit))
-  pure def noExitWithVms(h: Host): bool =
-    not(h.exited and h.recs.keys().exists(id => recOf(h, id).vm == HEnded(Disposed) and not(recOf(h, id).sentExit)))
+  pure def noLeaseGranted(c: HonestShared, v: HView): bool = v.lease != LGranted
+  pure def noDisposalConfirmed(c: HonestShared, v: HView): bool = v.disposal != DConfirmed
+  pure def noRefusalWithoutVm(c: HonestShared, v: HView): bool = not(v.lease == LRefused and not(v.exitReported))
+  pure def noCrashReported(g: HostShared, r: HRec): bool = r.vm != HEnded(Crashed) or not(r.sentExit)
+  pure def noExitWithVms(g: HostShared, r: HRec): bool = not(g.exited and r.vm == HEnded(Disposed) and not(r.sentExit))
 }

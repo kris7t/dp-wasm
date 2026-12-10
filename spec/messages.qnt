@@ -43,6 +43,9 @@ module messages {
     /** Its host started, or didn't. */
     | JHostStarted(bool)
 
+  /** What a session hears of its host process and its pool: it exited, a bound ran out, or the pool stops it. */
+  type ProcessEvent = PExited | PKill | PStop
+
   /** A message in the mailbox, for its core. */
   type Msg = ToJob(JMsg) | ToSession(SMsg)
 }

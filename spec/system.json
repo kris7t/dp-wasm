@@ -24,25 +24,36 @@
     "HostServer": {
       "module": "host",
       "code": "HostServer",
-      "state": "Host",
-      "init": "newHost(N)",
-      "running": "running($s)",
-      "final": "not(running($s))",
+      "shared": {
+        "type": "HostShared",
+        "init": "hostSharedInit"
+      },
+      "entry": {
+        "type": "HRec",
+        "init": "noRec",
+        "universe": "ALL_RECS"
+      },
+      "running": "running($g)",
+      "final": "not(running($g))",
       "events": {
-        "all": "hostEvents(N)",
-        "step": "onEvent($s, $e)",
-        "fair": "eventFair($e)"
+        "all": "VM_EVENTS",
+        "step": "vmEvent($g, $e, $v)",
+        "fair": "vmEventFair($v)"
       },
       "in": {
         "requests": {
-          "type": "ToHostFrame",
-          "receive": "hostReceive($s, $m)"
+          "type": "ToHostP",
+          "about": "hostAbout($g, $e, $m)",
+          "each": "hostEach($g, $e, $m)",
+          "after": "hostAfter($g, $m, $f)"
         }
       },
       "out": {
         "replies": {
-          "type": "FromHostFrame",
-          "messages": "$r.out"
+          "type": "FromHostP"
+        },
+        "exit": {
+          "type": "ProcessEvent"
         }
       },
       "assumes": {
@@ -52,66 +63,100 @@
       "properties": {
         "module": "host_props",
         "invariants": {
-          "reportsExitFirst": "reportsExitFirst($s)",
-          "cleansUp": "cleansUp($s)"
+          "reportsExitFirst": "reportsExitFirst($g, $e)",
+          "cleansUp": "cleansUp($g, $e)"
         },
         "witnesses": {
-          "noLeaseGranted": "noLeaseGranted($a)",
-          "noDisposalConfirmed": "noDisposalConfirmed($a)",
-          "noRefusalWithoutVm": "noRefusalWithoutVm($a)",
-          "noCrashReported": "noCrashReported($s)",
-          "noExitWithVms": "noExitWithVms($s)"
+          "noLeaseGranted": "noLeaseGranted($c, $d)",
+          "noDisposalConfirmed": "noDisposalConfirmed($c, $d)",
+          "noRefusalWithoutVm": "noRefusalWithoutVm($c, $d)",
+          "noCrashReported": "noCrashReported($g, $e)",
+          "noExitWithVms": "noExitWithVms($g, $e)"
         }
-      },
-      "next": "$r.h"
+      }
     }
   },
   "contracts": {
     "HonestHost": {
       "module": "honest_host",
-      "state": "HonestHost",
-      "init": "honestHostInit(N)",
-      "final": "$s.ended",
+      "shared": {
+        "type": "HonestShared",
+        "init": "honestSharedInit"
+      },
+      "entry": {
+        "type": "HView",
+        "init": "noView",
+        "universe": "ALL_VIEWS"
+      },
+      "final": "$g.ended and $g.exited",
       "in": {
         "requests": {
-          "type": "ToHostFrame",
-          "receive": "hhReceived($s, $m)"
+          "type": "ToHostP",
+          "about": "hhAbout($e, $m)",
+          "global": "hhGlobal($g, $m)"
         }
       },
       "out": {
         "replies": {
-          "type": "FromHostFrame",
-          "may": "maySend($s, $m)",
-          "sent": "sent($s, $m)",
-          "universe": "anyFrame(0.to(N - 1))"
+          "type": "FromHostP",
+          "may": "mayReply($g, $e, $m)",
+          "sent": "replied($e, $m)",
+          "universe": "FROM_HOST_ABOUT",
+          "mayGlobal": "mayReplyGlobal($g, $m)",
+          "sentGlobal": "repliedGlobal($g, $m)",
+          "globalUniverse": "FROM_HOST_GLOBAL"
+        },
+        "exit": {
+          "type": "ProcessEvent",
+          "mayGlobal": "mayExit($g, $m)",
+          "sentGlobal": "exitSent($g, $m)",
+          "globalUniverse": "Set(PExited)"
         }
       },
       "progress": {
-        "steps": "hostSteps(N)",
-        "pending": "hostPending($s, $k)",
+        "steps": "HONEST_STEPS",
+        "pending": "hostPending($g, $e, $k)",
         "answers": {
-          "replies": "hostAnswers($s, $k)"
+          "replies": "hostAnswers($g, $e, $k)"
+        },
+        "globalSteps": "HONEST_GLOBAL_STEPS",
+        "globalPending": "hostGlobalPending($g, $k)",
+        "globalAnswers": {
+          "replies": "hostGlobalReplies($g, $k)",
+          "exit": "hostGlobalExits($g, $k)"
         }
       }
     },
-    "SessionToHost": {
+    "Coordinator": {
       "outside": true,
-      "module": "session_contract",
-      "state": "SessionRequests",
-      "init": "sessionRequestsInit",
-      "final": "$s.closed",
+      "module": "coordinator_stand_in",
+      "shared": {
+        "type": "bool",
+        "init": "false"
+      },
+      "entry": {
+        "type": "AskedVm",
+        "init": "askedVmInit",
+        "universe": "ALL_ASKED_VMS"
+      },
+      "final": "$g",
       "in": {
         "replies": {
-          "type": "FromHostFrame",
-          "receive": "$s"
+          "type": "FromHostP"
+        },
+        "exit": {
+          "type": "ProcessEvent"
         }
       },
       "out": {
         "requests": {
-          "type": "ToHostFrame",
-          "may": "maySendFrame($s, N, $m)",
-          "sent": "sentFrame($s, $m)",
-          "universe": "anyToHost(0.to(N - 1))"
+          "type": "ToHostP",
+          "may": "mayAsk($g, $e, $m)",
+          "sent": "askedOf($e, $m)",
+          "universe": "TO_HOST_ABOUT",
+          "mayGlobal": "mayClose($g, $m)",
+          "sentGlobal": "true",
+          "globalUniverse": "TO_HOST_GLOBAL"
         }
       }
     }
@@ -119,49 +164,75 @@
   "assumptions": {
     "ToHost": {
       "module": "to_host",
-      "state": "ToHost",
-      "init": "toHostInit",
-      "final": "$s.closed",
-      "type": "ToHostFrame",
-      "may": "mayFrame($s, N, $m)",
-      "sent": "frameSent($s, $m)",
-      "universe": "anyToHost(0.to(N - 1))"
+      "shared": {
+        "type": "ToHostShared",
+        "init": "toHostSharedInit"
+      },
+      "entry": {
+        "type": "ToHostEntry",
+        "init": "toHostEntryInit",
+        "universe": "ALL_TO_HOST_ENTRIES"
+      },
+      "final": "$g.closed",
+      "type": "ToHostP",
+      "may": "mayRequest($g, $e, $m)",
+      "sent": "requested($e, $m)",
+      "universe": "TO_HOST_ABOUT",
+      "mayGlobal": "mayEnd($g, $m)",
+      "sentGlobal": "ended($g, $m)",
+      "globalUniverse": "TO_HOST_GLOBAL"
     }
   },
   "links": {
     "c2h": {
-      "from": "SessionToHost.requests",
+      "from": "Coordinator.requests",
       "to": "HonestHost.requests"
     },
     "h2c": {
       "from": "HonestHost.replies",
-      "to": "SessionToHost.replies"
+      "to": "Coordinator.replies"
+    },
+    "exit": {
+      "from": "HonestHost.exit",
+      "to": "Coordinator.exit"
     }
   },
   "observers": {
     "HostPort": {
       "module": "host_port",
-      "state": "PortView",
-      "init": "portInit",
+      "shared": {
+        "type": "PortShared",
+        "init": "portSharedInit"
+      },
+      "entry": {
+        "type": "PortVm",
+        "init": "portVmInit"
+      },
       "taps": {
         "c2h": {
-          "send": "onRequest($s, $m)"
+          "send": {
+            "about": "onRequest($e, $m)",
+            "global": "onEnd($g, $m)"
+          }
         },
         "h2c": {
-          "read": "onReply($s, $m)"
+          "read": {
+            "about": "onReply($e, $m)",
+            "global": "onGlobalReply($g, $m)"
+          }
         }
       },
       "invariants": {
-        "noBreach": "noBreach($s)",
-        "exitFirst": "exitFirst($s)"
+        "noBreach": "noBreach($g, $e)",
+        "exitFirst": "exitFirst($g, $e)"
       },
       "progress": {
-        "steps": "0.to(N - 1)",
-        "pending": "unanswered($s, $k)"
+        "steps": "Set(0)",
+        "pending": "unanswered($g, $e)"
       },
       "witnesses": {
-        "noDisposalRead": "noDisposalRead($s)",
-        "noExitRead": "noExitRead($s)"
+        "noDisposalRead": "noDisposalRead($g, $e)",
+        "noExitRead": "noExitRead($g, $e)"
       }
     }
   }

@@ -32,6 +32,8 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
+import { componentModule, systemModule } from "./generate.mjs";
+
 export const spec = import.meta.dirname;
 const root = join(spec, "..");
 
@@ -51,34 +53,40 @@ const KEYS = {
   component: [
     "module",
     "code",
-    "state",
-    "init",
+    "shared",
+    "entry",
+    "effects",
     "running",
     "final",
-    "next",
     "events",
+    "globalEvents",
     "in",
     "out",
     "assumes",
     "contracts",
     "properties",
   ],
-  contract: ["module", "outside", "state", "init", "final", "in", "out", "progress"],
-  assumption: ["module", "state", "init", "final", "type", "may", "sent", "universe"],
-  observer: ["module", "state", "init", "taps", "invariants", "progress", "witnesses"],
-  componentIn: ["type", "receive"],
-  componentOut: ["type", "messages"],
-  contractIn: ["type", "receive"],
-  contractOut: ["type", "may", "sent", "universe"],
+  contract: ["module", "outside", "shared", "entry", "final", "in", "out", "progress"],
+  assumption: [
+    "module",
+    "shared",
+    "entry",
+    "final",
+    "type",
+    "may",
+    "sent",
+    "universe",
+    "mayGlobal",
+    "sentGlobal",
+    "globalUniverse",
+    "observes",
+  ],
+  observer: ["module", "shared", "entry", "taps", "invariants", "progress", "witnesses"],
+  componentIn: ["type", "about", "each", "after"],
+  componentOut: ["type"],
+  contractIn: ["type", "about", "global"],
+  contractOut: ["type", "may", "sent", "universe", "mayGlobal", "sentGlobal", "globalUniverse"],
 };
-
-/** Substitutes the template's variables, each parenthesized. */
-function sub(template, vars) {
-  return template.replace(/\$([a-z])/g, (whole, name) => {
-    if (!(name in vars)) throw new Error(`${template}: no $${name} here`);
-    return `(${vars[name]})`;
-  });
-}
 
 const entries = (object) => Object.entries(object ?? {});
 
@@ -110,7 +118,13 @@ export function checkManifest(m, { coverage = true } = {}) {
       }
       const a = m.assumptions?.[assumption];
       if (a === undefined) errors.push(`${name}.${port}: no assumption ${assumption}`);
-      else if (a.type !== p.type) errors.push(`${name}.${port}: ${assumption} is of ${a.type}`);
+      else {
+        if (a.type !== p.type) errors.push(`${name}.${port}: ${assumption} is of ${a.type}`);
+        for (const out of Object.keys(a.observes ?? {})) {
+          if (c.out?.[out] === undefined)
+            errors.push(`${name}.${port}: ${assumption} observes no port ${out}`);
+        }
+      }
     }
     for (const port of Object.keys(c.assumes ?? {})) {
       if (c.in?.[port] === undefined) errors.push(`${name}: assumes of no port ${port}`);
@@ -256,367 +270,6 @@ function stateMachines() {
   return found;
 }
 
-// ---------------------------------------------------------------------------
-// Generation
-
-/** A Quint module's text: its variables, with an action helper that keeps those it doesn't set. */
-class Module {
-  constructor(name, imports) {
-    this.name = name;
-    this.lines = [`module ${name} {`];
-    for (const i of imports) this.lines.push(`  import ${i}.* from "../../../${i}"`);
-    this.vars = [];
-  }
-  line(text = "") {
-    this.lines.push(text === "" ? "" : `  ${text}`);
-  }
-  variable(name, type) {
-    this.vars.push(name);
-    this.line(`var ${name}: ${type}`);
-  }
-  /** `all { v' = ..., ... }`, keeping the variables not in `set`. */
-  assign(set) {
-    const parts = this.vars.map((v) => `${v}' = ${v in set ? set[v] : v}`);
-    return `all {\n      ${parts.join(",\n      ")},\n    }`;
-  }
-  text() {
-    return [...this.lines, "}", ""].join("\n");
-  }
-}
-
-/** A link is a FIFO queue: its sender appends, its receiver reads the head. */
-const linkType = (type) => `List[${type}]`;
-const LINK_INIT = "List()";
-
-/** Helpers to run contract `k`'s monitor of out port `port`, named `prefix_port_ok` and `_sent`. */
-function monitorHelpers(mod, prefix, k, port) {
-  const p = k.out[port];
-  const may = sub(p.may, { s: "acc.s", m: "m" });
-  const sent = sub(p.sent, { s: "acc.s", m: "m" });
-  const sentX = sub(p.sent, { s: "x", m: "m" });
-  mod.line(`pure def ${prefix}_${port}_ok(s: ${k.state}, outs: List[${p.type}]): bool =`);
-  mod.line(
-    `  outs.foldl({ s: s, ok: true }, (acc, m) => { s: ${sent}, ok: acc.ok and ${may} }).ok`,
-  );
-  mod.line(`pure def ${prefix}_${port}_sent(s: ${k.state}, outs: List[${p.type}]): ${k.state} =`);
-  mod.line(`  outs.foldl(s, (x, m) => ${sentX})`);
-}
-
-/** The fair steps of contract `k` (state `s`) are enabled while pending, by messages it may send. */
-function wellFormed(k, s) {
-  const pr = k.progress;
-  const ports = Object.keys(pr.answers);
-  const some = ports.map((q) => `${sub(pr.answers[q], { s, k: "k" })} != Set()`).join(" or ");
-  const legal = ports
-    .map(
-      (q) =>
-        `${sub(pr.answers[q], { s, k: "k" })}.forall(m => ${sub(k.out[q].may, { s, m: "m" })})`,
-    )
-    .join(" and ");
-  return `${pr.steps}.forall(k => ${sub(pr.pending, { s, k: "k" })} implies ((${some}) and ${legal}))`;
-}
-
-/** The module of component `cName`'s obligations toward contract `aName`, and its checks. */
-function componentModule(m, cName, aName) {
-  const c = m.components[cName];
-  const k = m.contracts[aName];
-  const name = `R_${cName}_${aName}`;
-  const assumptions = Object.entries(c.assumes).map(([port, a]) => [port, m.assumptions[a]]);
-  const imports = new Set([
-    ...(m.modules?.vocabulary ?? []),
-    c.module,
-    k.module,
-    ...assumptions.map(([, a]) => a.module),
-    ...(c.properties?.module === undefined ? [] : [c.properties.module]),
-  ]);
-  const mod = new Module(name, imports);
-  for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
-  mod.line();
-  mod.variable("c", c.state);
-  mod.variable("a", k.state);
-  for (const [port, a] of assumptions) {
-    mod.variable(`e_${port}`, a.state);
-    mod.variable(`l_${port}`, linkType(c.in[port].type));
-  }
-  mod.variable("broke", "bool");
-  mod.line(`val vars = (${mod.vars.join(", ")})`);
-  mod.line();
-  mod.line(
-    `action init = ${mod.assign({
-      c: c.init,
-      a: k.init,
-      broke: "false",
-      ...Object.fromEntries(
-        assumptions.flatMap(([port, a]) => [
-          [`e_${port}`, a.init],
-          [`l_${port}`, LINK_INIT],
-        ]),
-      ),
-    })}`,
-  );
-  for (const port of Object.keys(k.out ?? {})) monitorHelpers(mod, "a", k, port);
-  const actions = [];
-
-  // The environment: anything its assumption allows, at any step.
-  for (const [port, a] of assumptions) {
-    const l = `l_${port}`;
-    mod.line(`action env_${port}_send = all {`);
-    mod.line(
-      `  nondet m = ${a.universe}.filter(m => ${sub(a.may, { s: `e_${port}`, m: "m" })}).oneOf()`,
-    );
-    mod.line(
-      `  ${mod.assign({ [`e_${port}`]: sub(a.sent, { s: `e_${port}`, m: "m" }), [l]: `${l}.append(m)` })},`,
-    );
-    mod.line(`}`);
-    actions.push(`env_${port}_send`);
-  }
-
-  // The component: each step feeds the contract's monitor what it read and sent.
-  const running = sub(c.running, { s: "c" });
-  const next = sub(c.next, { r: "r" });
-  const outs = (r, a1) => {
-    let state = a1;
-    const ok = [];
-    for (const port of Object.keys(k.out ?? {})) {
-      const messages = sub(c.out[port].messages, { r });
-      ok.push(`a_${port}_ok(${state}, ${messages})`);
-      state = `a_${port}_sent(${state}, ${messages})`;
-    }
-    return { a: state, broke: ok.length === 0 ? "broke" : `(broke or not(${ok.join(" and ")}))` };
-  };
-  for (const [port, p] of entries(c.in)) {
-    const l = `l_${port}`;
-    const kin = k.in?.[port];
-    const a1 = kin === undefined ? "a" : sub(kin.receive, { s: "a", m: "m" });
-    const o = outs("r", "a1");
-    mod.line(`action c_${port}_read = all {`);
-    mod.line(`  ${running},`);
-    mod.line(`  ${l}.length() > 0,`);
-    mod.line(`  val m = ${l}.head()`);
-    mod.line(`  val r = ${sub(p.receive, { s: "c", m: "m" })}`);
-    mod.line(`  val a1 = ${a1}`);
-    mod.line(`  ${mod.assign({ c: next, a: o.a, broke: o.broke, [l]: `${l}.tail()` })},`);
-    mod.line(`}`);
-    actions.push(`c_${port}_read`);
-  }
-  if (c.events !== undefined) {
-    const o = outs("r", "a");
-    mod.line(`action c_event_of(e) = all {`);
-    mod.line(`  ${running},`);
-    mod.line(`  nondet r = ${sub(c.events.step, { s: "c", e: "e" })}.oneOf()`);
-    mod.line(`  ${mod.assign({ c: next, a: o.a, broke: o.broke })},`);
-    mod.line(`}`);
-    mod.line(`action c_event = { nondet e = ${c.events.all}.oneOf() c_event_of(e) }`);
-    actions.push("c_event");
-  }
-  const finals = [
-    sub(c.final, { s: "c" }),
-    ...assumptions.map(([port, a]) => sub(a.final, { s: `e_${port}` })),
-  ];
-  mod.line(`/** Every part may stop here: nothing more happens. */`);
-  mod.line(`action finished = all { ${finals.join(", ")}, ${mod.assign({})} }`);
-  actions.push("finished");
-  mod.line(`action step = any { ${actions.join(", ")} }`);
-  mod.line();
-
-  // R
-  const accepts = Object.keys(c.in ?? {}).map((port) => {
-    const l = `l_${port}`;
-    return `(${l}.length() > 0 implies ${running})`;
-  });
-  const r = ["not(broke)", ...accepts];
-  if (k.progress !== undefined) r.push(wellFormed(k, "a"));
-  mod.line(`val R = and { ${r.join(", ")} }`);
-  const local = entries(c.properties?.invariants).map(([, t]) => sub(t, { s: "c" }));
-  mod.line(`val L = and { true, ${local.join(", ")} }`);
-
-  // P: the component's own fairness: it reads, and takes its fair events.
-  const fair = [];
-  for (const port of Object.keys(c.in ?? {})) fair.push(`weakFair(c_${port}_read, vars)`);
-  if (c.events !== undefined) {
-    fair.push(
-      `${c.events.all}.filter(e => ${sub(c.events.fair, { e: "e" })}).forall(e => weakFair(c_event_of(e), vars))`,
-    );
-  }
-  mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
-  if (k.progress !== undefined) {
-    const pending = sub(k.progress.pending, { s: "a", k: "k" });
-    mod.line(
-      `temporal P = fairness implies ${k.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`,
-    );
-  }
-  mod.line(`temporal noDeadEnd = always(enabled(step))`);
-  mod.line(`temporal fairnessSatisfiable = not(fairness)`);
-  const witnesses = entries(c.properties?.witnesses);
-  for (const [w, t] of witnesses) mod.line(`val W_${w} = ${sub(t, { s: "c", a: "a" })}`);
-
-  const id = `${cName}/${aName}`;
-  const checks = [
-    { name: `R:${id}`, invariant: "R" },
-    { name: `L:${cName}`, invariant: "L" },
-    ...(k.progress === undefined ? [] : [{ name: `P:${id}`, temporal: "P" }]),
-    { name: `V:${id}:noDeadEnd`, temporal: "noDeadEnd" },
-    { name: `V:${id}:fairness`, temporal: "fairnessSatisfiable", expect: "violation" },
-    ...witnesses.map(([w]) => ({ name: `W:${id}:${w}`, invariant: `W_${w}`, expect: "violation" })),
-  ];
-  return { name, text: mod.text(), checks };
-}
-
-/** The module of the contracts composed, with the assumptions and observers, and its checks. */
-function systemModule(m, name) {
-  const contracts = entries(m.contracts);
-  const observers = entries(m.observers);
-  // Which assumption monitors each link, at its reader: that of the component refining the reader.
-  const assumed = new Map();
-  for (const c of Object.values(m.components ?? {})) {
-    for (const contract of c.contracts) {
-      for (const [port, a] of entries(c.assumes)) {
-        for (const [link, l] of entries(m.links)) {
-          if (l.to === `${contract}.${port}`) assumed.set(link, [a, m.assumptions[a]]);
-        }
-      }
-    }
-  }
-  const imports = new Set([
-    ...(m.modules?.vocabulary ?? []),
-    ...contracts.map(([, k]) => k.module),
-    ...[...assumed.values()].map(([, a]) => a.module),
-    ...observers.map(([, o]) => o.module),
-  ]);
-  const mod = new Module(name, imports);
-  for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
-  mod.line();
-  const linkOf = (part, dir, port) =>
-    entries(m.links).find(([, l]) => l[dir === "out" ? "from" : "to"] === `${part}.${port}`)[0];
-  const typeOf = (link) => {
-    const [part, port] = m.links[link].from.split(".");
-    return m.contracts[part].out[port].type;
-  };
-  for (const [k, c] of contracts) mod.variable(`p_${k}`, c.state);
-  for (const link of Object.keys(m.links ?? {})) mod.variable(`l_${link}`, linkType(typeOf(link)));
-  for (const [link, [, a]] of assumed) {
-    mod.variable(`m_${link}`, a.state);
-    mod.variable(`broke_${link}`, "bool");
-  }
-  for (const [o, ob] of observers) mod.variable(`o_${o}`, ob.state);
-  mod.line(`val vars = (${mod.vars.join(", ")})`);
-  mod.line();
-  const init = {};
-  for (const [k, c] of contracts) init[`p_${k}`] = c.init;
-  for (const link of Object.keys(m.links ?? {})) init[`l_${link}`] = LINK_INIT;
-  for (const [link, [, a]] of assumed) {
-    init[`m_${link}`] = a.init;
-    init[`broke_${link}`] = "false";
-  }
-  for (const [o, ob] of observers) init[`o_${o}`] = ob.init;
-  mod.line(`action init = ${mod.assign(init)}`);
-
-  /** The observers' updates for an event (`send` or `read`) on `link`. */
-  const taps = (link, event, msg) => {
-    const set = {};
-    for (const [o, ob] of observers) {
-      const t = ob.taps?.[link]?.[event];
-      if (t !== undefined) set[`o_${o}`] = sub(t, { s: `o_${o}`, m: msg });
-    }
-    return set;
-  };
-  const actions = [];
-  const fair = [];
-  for (const [kName, k] of contracts) {
-    const s = `p_${kName}`;
-    for (const [port, p] of entries(k.in)) {
-      const link = linkOf(kName, "in", port);
-      const l = `l_${link}`;
-      const set = {
-        [s]: sub(p.receive, { s, m: "m" }),
-        [l]: `${l}.tail()`,
-        ...taps(link, "read", "m"),
-      };
-      if (assumed.has(link)) {
-        const [, a] = assumed.get(link);
-        set[`m_${link}`] = sub(a.sent, { s: `m_${link}`, m: "m" });
-        set[`broke_${link}`] = `(broke_${link} or not(${sub(a.may, { s: `m_${link}`, m: "m" })}))`;
-      }
-      mod.line(`action ${kName}_${port}_read = all {`);
-      mod.line(`  ${l}.length() > 0,`);
-      mod.line(`  val m = ${l}.head()`);
-      mod.line(`  ${mod.assign(set)},`);
-      mod.line(`}`);
-      actions.push(`${kName}_${port}_read`);
-      fair.push(`weakFair(${kName}_${port}_read, vars)`);
-    }
-    for (const [port, p] of entries(k.out)) {
-      const link = linkOf(kName, "out", port);
-      const l = `l_${link}`;
-      const set = {
-        [s]: sub(p.sent, { s, m: "m" }),
-        [l]: `${l}.append(m)`,
-        ...taps(link, "send", "m"),
-      };
-      mod.line(`action ${kName}_${port}_send_of(m) = all {`);
-      mod.line(`  ${sub(p.may, { s, m: "m" })},`);
-      mod.line(`  ${mod.assign(set)},`);
-      mod.line(`}`);
-      mod.line(
-        `action ${kName}_${port}_send = { nondet m = ${p.universe}.oneOf() ${kName}_${port}_send_of(m) }`,
-      );
-      actions.push(`${kName}_${port}_send`);
-    }
-    if (k.progress !== undefined) {
-      const pr = k.progress;
-      const sends = Object.entries(pr.answers).map(
-        ([port, t]) =>
-          `{ nondet m = ${sub(t, { s, k: "k" })}.oneOf() ${kName}_${port}_send_of(m) }`,
-      );
-      mod.line(
-        `action ${kName}_step_of(k) = all { ${sub(pr.pending, { s, k: "k" })}, any { ${sends.join(", ")} } }`,
-      );
-      fair.push(`${pr.steps}.forall(k => weakFair(${kName}_step_of(k), vars))`);
-    }
-  }
-  const finals = contracts.map(([kName, k]) => sub(k.final, { s: `p_${kName}` }));
-  mod.line(`/** Every part may stop here: nothing more happens. */`);
-  mod.line(`action finished = all { ${finals.join(", ")}, ${mod.assign({})} }`);
-  actions.push("finished");
-  mod.line(`action step = any { ${actions.join(", ")} }`);
-  mod.line();
-
-  mod.line(
-    `val A = and { true, ${[...assumed.keys()].map((link) => `not(broke_${link})`).join(", ")} }`,
-  );
-  const invariants = observers.flatMap(([o, ob]) =>
-    entries(ob.invariants).map(([, t]) => sub(t, { s: `o_${o}` })),
-  );
-  const formed = contracts
-    .filter(([, k]) => k.progress !== undefined)
-    .map(([kName, k]) => wellFormed(k, `p_${kName}`));
-  mod.line(`val S = and { true, ${[...invariants, ...formed].join(", ")} }`);
-  mod.line(`temporal fairness = and { true, ${fair.join(", ")} }`);
-  const progress = observers
-    .filter(([, ob]) => ob.progress !== undefined)
-    .map(([o, ob]) => {
-      const pending = sub(ob.progress.pending, { s: `o_${o}`, k: "k" });
-      return `${ob.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`;
-    });
-  mod.line(`temporal progress = fairness implies and { true, ${progress.join(", ")} }`);
-  mod.line(`temporal noDeadEnd = always(enabled(step))`);
-  mod.line(`temporal fairnessSatisfiable = not(fairness)`);
-  const witnesses = observers.flatMap(([o, ob]) =>
-    entries(ob.witnesses).map(([w, t]) => [`${o}:${w}`, `W_${o}_${w}`, sub(t, { s: `o_${o}` })]),
-  );
-  for (const [, def, text] of witnesses) mod.line(`val ${def} = ${text}`);
-
-  const checks = [
-    { name: "A", invariant: "A" },
-    { name: "S", invariant: "S" },
-    { name: "S:progress", temporal: "progress" },
-    { name: "V:S:noDeadEnd", temporal: "noDeadEnd" },
-    { name: "V:S:fairness", temporal: "fairnessSatisfiable", expect: "violation" },
-    ...witnesses.map(([w, def]) => ({ name: `W:S:${w}`, invariant: def, expect: "violation" })),
-  ];
-  return { name, text: mod.text(), checks };
-}
-
 /**
  * Generates the obligations of `manifest` (a file name in spec/) into
  * generated/parts/<prefix>/, and returns their checks: each with its module
@@ -632,14 +285,17 @@ export function derive(manifest, { coverage = true } = {}) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const modules = [];
-  for (const [cName, c] of entries(m.components)) {
-    for (const aName of c.contracts) modules.push(componentModule(m, cName, aName));
+  for (const abstract of [false, true]) {
+    for (const [cName, c] of entries(m.components)) {
+      for (const aName of c.contracts) modules.push(componentModule(m, cName, aName, abstract));
+    }
+    modules.push(systemModule(m, prefix, abstract));
   }
-  modules.push(systemModule(m, `S_${prefix}`));
   const checks = [];
   for (const mod of modules) {
     let text = mod.text;
-    for (const [instance, constants] of entries(m.instances)) {
+    const instances = mod.abstract ? { abstract: {} } : m.instances;
+    for (const [instance, constants] of entries(instances)) {
       const values = Object.entries(constants)
         .map(([k, v]) => `${k} = ${String(v)}`)
         .join(", ");
