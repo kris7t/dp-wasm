@@ -70,10 +70,29 @@ export const Job = z.object({
 });
 export type Job = z.infer<typeof Job>;
 
-/** `HostSession`, in host_session.qnt, as far as the replay reads it. */
+export const Failure = z.enum(["FGivenUp", "FLost", "FStopped", "FRefused"]);
+export type Failure = z.infer<typeof Failure>;
+
+/** `LeaseState`, in host_session.qnt. */
+export const LeaseState = z.union([
+  z.literal("LPending"),
+  z.literal("LHandedOut"),
+  tagged("LFailed", Failure),
+]);
+export type LeaseState = z.infer<typeof LeaseState>;
+
+export const Req = z.union([tagged("LeaseReq", z.number()), tagged("DisposeReq", z.number())]);
+export type Req = z.infer<typeof Req>;
+
+/** `HostSession`, in host_session.qnt. */
 export const Session = z.object({
+  vms: z.map(z.number(), z.object({ lease: LeaseState, exit: Exit, disposing: z.boolean() })),
   nextId: z.number(),
+  pending: z.array(Req),
+  rejected: z.array(Req),
   ending: z.enum(["NoEnding", "Lost", "Stopped"]),
+  lostReported: z.boolean(),
+  closed: z.boolean(),
   peerClosed: z.boolean(),
   ended: z.boolean(),
 });

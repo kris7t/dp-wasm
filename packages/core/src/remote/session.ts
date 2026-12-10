@@ -213,8 +213,28 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
   }
 
   /** How the lease of each VM stands, and how it ended, by id. */
-  vms(): { lease: LeaseState; exit: VmExit | undefined }[] {
-    return [...this.#vms.values()].map(({ lease, exit }) => ({ lease, exit }));
+  vms(): { lease: LeaseState; exit: VmExit | undefined; disposing: boolean }[] {
+    return [...this.#vms.values()].map(({ lease, exit, disposing }) => ({
+      lease,
+      exit,
+      disposing,
+    }));
+  }
+
+  /** The requests waiting for replies, and those failed, and how far the channel closed (as `host_session.qnt` has it). */
+  snapshot() {
+    const request = (pending: Pending) =>
+      pending.kind === "ping" ? { kind: "ping" } : { kind: pending.kind, vmId: pending.vmId };
+    return {
+      nextId: this.#nextId,
+      pending: [...this.#pending.values()].map(request),
+      rejected: this.#rejected.map(request),
+      ending: this.#ending,
+      lostReported: this.#lostReported,
+      closed: this.#closed,
+      peerClosed: this.#peerClosed,
+      ended: this.#ended,
+    };
   }
 
   receive(message: SessionMessage<R>): void {

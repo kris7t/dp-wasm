@@ -1,7 +1,7 @@
 /**
  * Seeds each bug of `mutants.json` into the code, one at a time, and checks
- * that the replay fails with it: that the replay, and the observation layer
- * it reads the code through, still catch what they should. A mutant whose
+ * that the replays fail with it: that they, and the observation layers they
+ * read the code through, still catch what they should. A mutant whose
  * text isn't found must be ported to the code as it is now. Each source file
  * is restored afterwards, also when interrupted.
  *
@@ -46,7 +46,7 @@ for (const mutant of mutants) {
     writeFileSync(file, original.replace(mutant.old, mutant.new));
     const run = spawnSync(
       process.execPath,
-      ["--conditions=source", "--test", "packages/core/test/replay/leases.test.ts"],
+      ["--conditions=source", "--test", "packages/core/test/replay/*.test.ts"],
       { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 },
     );
     const failed = /^ℹ fail (\d+)$/m.exec(run.stdout)?.[1] ?? "?";

@@ -199,12 +199,25 @@ export class JobVms implements Core<JobVmsMessage> {
   }
 
   /** How each lease settled, and how its VM ended, by lease. */
-  leases(): { outcome: Outcome; exit: VmExit | undefined; requested: boolean }[] {
-    return [...this.#leases.values()].map(({ outcome, exit, requested }) => ({
+  leases(): { outcome: Outcome; exit: VmExit | undefined; requested: boolean; gone: boolean }[] {
+    return [...this.#leases.values()].map(({ outcome, exit, requested, gone }) => ({
       outcome,
       exit,
       requested,
+      gone,
     }));
+  }
+
+  /** What the job knows of how its VMs ended, and how far closing went (as `job_vms.qnt` has it). */
+  snapshot() {
+    return {
+      stopped: this.#stopped !== undefined,
+      lost: Object.keys(this.#lost).length > 0,
+      unconfirmed: this.#unconfirmed?.count ?? 0,
+      closeCalled: this.#closeCalled,
+      release: this.#release,
+      cleanup: this.#cleanup?.kind,
+    };
   }
 
   receive(message: JobVmsMessage): void {

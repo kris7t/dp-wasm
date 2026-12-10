@@ -7,20 +7,13 @@
  */
 import assert from "node:assert/strict";
 
-import type {
-  Channel,
-  HostControl,
-  JobHosts,
-  StartedHost,
-  Vm,
-  VmExit,
-  VmOptions,
-} from "@dp-wasm/core";
+import type { Channel, HostControl, JobHosts, StartedHost, Vm, VmOptions } from "@dp-wasm/core";
 
 import type { Outcome as CoreOutcome } from "../../src/job/job-vms.ts";
 import { type Lease, Leases } from "../../src/job/leases.ts";
-import type { C2H, H2C, Outcome, Reason, State } from "./leases-model.ts";
+import type { C2H, Outcome, State } from "./leases-model.ts";
 import type { Driver, Observed } from "./leases-observed.ts";
+import { onTheWire, REASONS } from "./wire.ts";
 
 const OPTIONS: VmOptions = {
   role: "student",
@@ -90,18 +83,6 @@ const RELEASES = {
 } as const;
 
 class GivenUp extends Error {}
-
-const REASONS: Record<VmExit["reason"], Reason> = {
-  disposed: "Disposed",
-  crashed: "Crashed",
-  timeout: "Timeout",
-  output_limit: "OutputLimit",
-  host_lost: "HostLost",
-  unconfirmed: "Unconfirmed",
-};
-const WIRE_REASONS = Object.fromEntries(
-  Object.entries(REASONS).map(([wire, model]) => [model, wire]),
-) as Record<Reason, VmExit["reason"]>;
 
 const CLEANUPS = { clean: "Clean", lost: "CleanupLost", failed: "CleanupFailed" } as const;
 
@@ -221,7 +202,7 @@ export class Coordinator implements Driver {
       this.channel.close();
       this.channel.end();
     } else {
-      this.channel.deliver(this.#wire(message));
+      this.channel.deliver(onTheWire(message, this.channel.sent));
     }
   }
 
@@ -266,53 +247,8 @@ export class Coordinator implements Driver {
     return entry;
   }
 
-  /** The request id of the request the coordinator sent, or one never sent. */
-  #requestId(method: "lease" | "dispose", vmId: number): number {
-    const request = this.#requests().find((r) => r.method === method && r.params.vmId === vmId);
-    return request?.id ?? 1_000_000 + vmId;
-  }
-
   #requests(): { id: number; method: string; params: { vmId: number } }[] {
     return this.channel.sent as { id: number; method: string; params: { vmId: number } }[];
-  }
-
-  /** A model message, as it goes over the wire. */
-  #wire(message: H2C): unknown {
-    if (message === "Garbage") return { t: "nonsense" };
-    if (message === "Request") return { t: "req", id: 0, method: "graderRequest", params: {} };
-    if (message === "Oversized") throw new Error("not a message");
-    switch (message.tag) {
-      case "LeaseOk":
-        return { t: "res", id: this.#requestId("lease", message.value), ok: true, result: null };
-      case "LeaseErr":
-        return {
-          t: "res",
-          id: this.#requestId("lease", message.value),
-          ok: false,
-          error: "refused",
-        };
-      case "DisposeOk":
-        return { t: "res", id: this.#requestId("dispose", message.value), ok: true, result: null };
-      case "DisposeErr":
-        return {
-          t: "res",
-          id: this.#requestId("dispose", message.value),
-          ok: false,
-          error: "refused",
-        };
-      case "Exited":
-        return {
-          t: "evt",
-          name: "exited",
-          params: { vmId: message.value.id, exit: { reason: WIRE_REASONS[message.value.reason] } },
-        };
-      case "ExitedInvalid":
-        return {
-          t: "evt",
-          name: "exited",
-          params: { vmId: message.value, exit: { reason: "bogus" } },
-        };
-    }
   }
 
   observe(): Observed {
