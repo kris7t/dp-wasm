@@ -1,0 +1,174 @@
+{
+  "checks": [
+    {
+      "name": "host-refines",
+      "what": "R and L: HostServer, driven by what the coordinator may send, sends only what the honest host's contract allows, reads every request, reports exits first and cleans up",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "obligations"
+    },
+    {
+      "name": "host-progress",
+      "what": "P: under the host's own fairness, each request is answered",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "temporal": "answers"
+    },
+    {
+      "name": "host-no-dead-end",
+      "what": "V: the host's obligation has no dead ends",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "temporal": "noDeadEnd"
+    },
+    {
+      "name": "host-witness-granted",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "noLeaseGranted",
+      "expect": "violation"
+    },
+    {
+      "name": "host-witness-disposal",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "noDisposalConfirmed",
+      "expect": "violation"
+    },
+    {
+      "name": "host-witness-refusal",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "noRefusalWithoutVm",
+      "expect": "violation"
+    },
+    {
+      "name": "host-witness-crash",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "noCrashReported",
+      "expect": "violation"
+    },
+    {
+      "name": "host-witness-exit",
+      "file": "host_obligations.qnt",
+      "main": "host_obligations_2",
+      "invariant": "noExitWithVms",
+      "expect": "violation"
+    },
+    {
+      "name": "port-safety",
+      "what": "A and S: on the contracts composed, the host's assumption holds, and the coordinator reads no breach and every exit before its disposal's confirmation",
+      "file": "host_port.qnt",
+      "main": "host_port_2",
+      "invariant": "obligations"
+    },
+    {
+      "name": "port-progress",
+      "what": "S: under the host contract's progress and the channel's, each lease is answered unless the coordinator closed",
+      "file": "host_port.qnt",
+      "main": "host_port_2",
+      "temporal": "leasesAnswered"
+    },
+    {
+      "name": "port-no-dead-end",
+      "file": "host_port.qnt",
+      "main": "host_port_2",
+      "temporal": "noDeadEnd"
+    },
+    {
+      "name": "port-witness-disposal",
+      "file": "host_port.qnt",
+      "main": "host_port_2",
+      "invariant": "noDisposalRead",
+      "expect": "violation"
+    },
+    {
+      "name": "port-witness-exit",
+      "file": "host_port.qnt",
+      "main": "host_port_2",
+      "invariant": "noExitRead",
+      "expect": "violation"
+    },
+    {
+      "name": "circular-progress",
+      "what": "Circular reliance on progress fails the progress check",
+      "file": "circular.qnt",
+      "main": "circular",
+      "temporal": "bothSend",
+      "expect": "violation"
+    },
+    {
+      "name": "circular-dead-end",
+      "file": "circular.qnt",
+      "main": "circular",
+      "temporal": "noDeadEnd",
+      "expect": "violation"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "component-refuses-done-disposal",
+      "file": "host.qnt",
+      "old": "        else emit(s, DisposeOk(id))",
+      "new": "        else emit(s, DisposeErr(id))",
+      "check": "host-refines"
+    },
+    {
+      "name": "component-never-confirms-waiting-disposal",
+      "file": "host.qnt",
+      "old": "if (r.disposeWaiting) confirm(",
+      "new": "if (false) confirm(",
+      "check": "host-progress"
+    },
+    {
+      "name": "component-outputs-reordered",
+      "file": "host.qnt",
+      "old": "settleRec(emit(s, Exited({ id: id, reason: reason })), id)",
+      "new": "emit(settleRec(s, id), Exited({ id: id, reason: reason }))",
+      "check": "host-refines"
+    },
+    {
+      "name": "component-fairness-missing",
+      "file": "host_obligations.qnt",
+      "old": "    IDS.forall(id => weakFair(hVmStoppedOf(id), vars)),\n",
+      "new": "",
+      "check": "host-progress"
+    },
+    {
+      "name": "contract-too-strong",
+      "file": "honest_host.qnt",
+      "old": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked",
+      "new": "| LeaseErr(id) => known(a, id) and viewOf(a, id).lease == LAsked and not(viewOf(a, id).exitReported)",
+      "check": "host-refines"
+    },
+    {
+      "name": "contract-too-weak",
+      "file": "honest_host.qnt",
+      "old": "(v.lease == LAsked or v.lease == LGranted) and not(v.exitReported)",
+      "new": "not(v.exitReported)",
+      "check": "port-safety"
+    },
+    {
+      "name": "contract-progress-too-weak",
+      "file": "host_port.qnt",
+      "old": "    IDS.forall(id => weakFair(hAnswerLeaseOf(id), vars)),\n",
+      "new": "",
+      "check": "port-progress"
+    },
+    {
+      "name": "assumption-too-weak",
+      "file": "to_host.qnt",
+      "old": "| Dispose(id) => id < t.leased and",
+      "new": "| Dispose(id) => id < n and",
+      "check": "host-refines"
+    },
+    {
+      "name": "assumption-too-strong",
+      "file": "to_host.qnt",
+      "old": "| Dispose(id) => id < t.leased and",
+      "new": "| Dispose(id) => id < t.leased - 1 and",
+      "check": "port-safety"
+    }
+  ]
+}
