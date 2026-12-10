@@ -3,9 +3,13 @@
 // them from system.json, refusing a manifest that doesn't cover the system,
 // and checks each: it must hold, or fail where the manifest expects it (a
 // witness, or fairness shown satisfiable). Then derives those of
-// circular.json, a check of the method, whose progress must fail. Then
-// seeds each bug of parts-mutants.json into a copy of the models, one at a
-// time, and checks that the check it names fails.
+// circular.json, a check of the method, whose progress must fail. A check
+// that fails on the concrete instance but holds on the abstract one fails
+// the run: the abstract instance has every behaviour the concrete one
+// projects onto, so that is a fault of the abstraction. Then seeds each bug
+// of parts-mutants.json into a copy of the models (or of the generator, for
+// a bug in it), one at a time, and checks that every variant of the check it
+// names fails.
 //
 // TLC uses every core: run nothing else heavy next to it. Needs Java.
 //
@@ -40,18 +44,39 @@ function verify(dir, check) {
   const output = run.stdout + run.stderr;
   const violated = /^\[violation\]/m.test(output);
   const ok = /^\[ok\]/m.test(output);
-  const states = /([\d,]+) distinct states found/.exec(output)?.[1]?.replaceAll(",", "") ?? "?";
+  // The last count: TLC also reports its progress on the way.
+  const counts = [...output.matchAll(/([\d,]+) distinct states found/g)];
+  const states = counts.at(-1)?.[1]?.replaceAll(",", "") ?? "?";
   return { result: violated ? "violation" : ok ? "ok" : "error", states, output };
 }
 
-/** A copy of the models and the generated obligations, so that a seeded bug never touches them. */
-function copy() {
+/**
+ * A copy of the models and the generated obligations, so that a seeded bug
+ * never touches them; with `tools`, also the generator and the manifests, to
+ * generate the obligations anew in the copy.
+ */
+function copy(tools = false) {
   const dir = mkdtempSync(join(tmpdir(), "dp-wasm-obligations-"));
-  for (const name of readdirSync(spec).filter((n) => n.endsWith(".qnt"))) {
+  const wanted = (n) =>
+    n.endsWith(".qnt") || (tools && (n.endsWith(".mjs") || n.endsWith(".json")));
+  for (const name of readdirSync(spec).filter(wanted)) {
     cpSync(join(spec, name), join(dir, name));
   }
   cpSync(join(spec, "generated", "parts"), join(dir, "generated", "parts"), { recursive: true });
   return dir;
+}
+
+/** Generates the obligations of system.json anew in `dir`, with its generator; their checks. */
+function deriveIn(dir) {
+  const script = `import(${JSON.stringify(join(dir, "compose.mjs"))}).then(({ derive }) => {
+    const r = derive("system.json", { coverage: false });
+    console.log(JSON.stringify(r));
+  });`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+  });
+  if (run.status !== 0) return { errors: [run.stderr], checks: [] };
+  return JSON.parse(run.stdout);
 }
 
 let failed = 0;
@@ -68,11 +93,13 @@ for (const [manifest, coverage] of [
   );
 }
 
+const results = new Map();
 const work = copy();
 try {
   for (const check of selected(derived, (c) => c.name)) {
     const started = Date.now();
     const { result, states, output } = verify(work, check);
+    results.set(check.name, result);
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     const good = result === check.expect;
     console.log(
@@ -87,15 +114,30 @@ try {
   rmSync(work, { recursive: true, force: true });
 }
 
+// The abstract instance must find every violation the concrete one does, but
+// a dead end (its steps about other leases may keep the projection going).
+for (const [name, result] of results) {
+  const [base, variant] = name.split("#");
+  if (variant === "abstract" || base.includes(":noDeadEnd") || result !== "violation") continue;
+  const abstract = results.get(`${base}#abstract`);
+  if (abstract !== undefined && abstract !== "violation") {
+    console.log(
+      `FAIL ${base}: the concrete instance (${variant}) finds a violation the abstract one misses`,
+    );
+    failed++;
+  }
+}
+
 if (withMutants) {
   for (const mutant of selected(mutants, (m) => m.name)) {
-    const checks = derived.filter((c) => c.name.split("#")[0] === `system:${mutant.check}`);
+    const inGenerator = mutant.file.endsWith(".mjs");
+    let checks = derived.filter((c) => c.name.split("#")[0] === `system:${mutant.check}`);
     if (checks.length === 0) {
       console.log(`FAIL ${mutant.name}: no check ${mutant.check}`);
       failed++;
       continue;
     }
-    const dir = copy();
+    const dir = copy(inGenerator);
     try {
       const file = join(dir, mutant.file);
       const original = readFileSync(file, "utf8");
@@ -108,6 +150,15 @@ if (withMutants) {
         continue;
       }
       writeFileSync(file, original.replace(mutant.old, mutant.new));
+      if (inGenerator) {
+        const regenerated = deriveIn(dir);
+        if (regenerated.errors.length > 0) {
+          console.log(`FAIL ${mutant.name}: the generator fails: ${regenerated.errors.join("; ")}`);
+          failed++;
+          continue;
+        }
+        checks = regenerated.checks.filter((c) => c.name.split("#")[0] === mutant.check);
+      }
       // Every variant must catch it: the abstract instance has every
       // behaviour of the concrete one, so missing what the concrete catches
       // would be a fault of the abstraction.

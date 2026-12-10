@@ -75,5 +75,33 @@
     "old": "    g: { exited: s.h.exited },\n",
     "new": "    g: { exited: s.h.exited or s.h.recs.get(0).phase == HRejected },\n",
     "check": "P:HostServer/HonestHost"
+  },
+  {
+    "name": "abstract-global-step-keeps-entry",
+    "file": "generate.mjs",
+    "old": "gen_ce: abstract ? \"ri.e\" : \"LEASES.mapBy(x => rs.get(x).e)\"",
+    "new": "gen_ce: abstract ? \"gen_ce\" : \"LEASES.mapBy(x => rs.get(x).e)\"",
+    "check": "Sim:HostServer/HonestHost"
+  },
+  {
+    "name": "abstract-sends-about-i-as-global",
+    "file": "generate.mjs",
+    "old": "const x = abstract ? \"0\" : \"x\";",
+    "new": "const x = abstract ? \"-1\" : \"x\";",
+    "check": "Sim:S"
+  },
+  {
+    "name": "effects-not-commutative",
+    "file": "generate.mjs",
+    "old": "plus: \"$a or $b\"",
+    "new": "plus: \"$a\"",
+    "check": "R:HostServer/HonestHost"
+  },
+  {
+    "name": "entry-universe-too-small",
+    "file": "host.qnt",
+    "old": "val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(REASONS.map(r => HEnded(r)))",
+    "new": "val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(Set(Disposed).map(r => HEnded(r)))",
+    "check": "R:HostServer/HonestHost"
   }
 ]

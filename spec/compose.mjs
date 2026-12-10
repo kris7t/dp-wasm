@@ -32,7 +32,7 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { componentModule, systemModule } from "./generate.mjs";
+import { componentModules, systemModules } from "./generate.mjs";
 
 export const spec = import.meta.dirname;
 const root = join(spec, "..");
@@ -285,16 +285,14 @@ export function derive(manifest, { coverage = true } = {}) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const modules = [];
-  for (const abstract of [false, true]) {
-    for (const [cName, c] of entries(m.components)) {
-      for (const aName of c.contracts) modules.push(componentModule(m, cName, aName, abstract));
-    }
-    modules.push(systemModule(m, prefix, abstract));
+  for (const [cName, c] of entries(m.components)) {
+    for (const aName of c.contracts) modules.push(...componentModules(m, cName, aName));
   }
+  modules.push(...systemModules(m, prefix));
   const checks = [];
   for (const mod of modules) {
     let text = mod.text;
-    const instances = mod.abstract ? { abstract: {} } : m.instances;
+    const instances = mod.helper ? {} : mod.abstract ? { abstract: {} } : m.instances;
     for (const [instance, constants] of entries(instances)) {
       const values = Object.entries(constants)
         .map(([k, v]) => `${k} = ${String(v)}`)

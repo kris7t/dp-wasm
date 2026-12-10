@@ -83,7 +83,8 @@ function monitorHelpers(mod, k, q) {
   const p = k.out[q];
   const e = entryOf(k);
   if (p.may !== undefined) {
-    const may = sub(p.may, { g: "g", e: "acc.e", m: "m" });
+    // Only messages of its kind: a message about a lease is in the universe of those.
+    const may = `${p.universe}.contains(m) and ${sub(p.may, { g: "g", e: "acc.e", m: "m" })}`;
     const sent = sub(p.sent, { e: "acc.e", m: "m" });
     mod.line(
       `pure def a_${q}_ok(g: ${k.shared.type}, e: ${e.type}, outs: List[${p.type}]): bool =`,
@@ -101,7 +102,7 @@ function monitorHelpers(mod, k, q) {
     mod.line(`pure def a_${q}_sent(e: ${e.type}, outs: List[${p.type}]): ${e.type} = e`);
   }
   if (p.mayGlobal !== undefined) {
-    const may = sub(p.mayGlobal, { g: "acc.g", m: "m" });
+    const may = `${p.globalUniverse}.contains(m) and ${sub(p.mayGlobal, { g: "acc.g", m: "m" })}`;
     const sent = sub(p.sentGlobal, { g: "acc.g", m: "m" });
     mod.line(`pure def a_${q}_okG(g: ${k.shared.type}, outs: List[${p.type}]): bool =`);
     mod.line(
@@ -160,407 +161,566 @@ function monoidLaws(f) {
 
 // ---------------------------------------------------------------------------
 // R: a component and one of its contracts, with its assumptions
+//
+// Three modules: the steps of the abstract instance as pure functions of its
+// state and of what each step picks (`R_<c>_<a>_steps`); the abstract
+// instance, which explores them (`_abstract`); and the concrete instance,
+// which also checks that each of its steps maps, for every representative
+// lease, onto one of them (the simulation in the proof of _Reducing over
+// leases_), with the witness the proof gives.
 
-export function componentModule(m, cName, aName, abstract) {
-  const V = variant(abstract);
+/** Picks: [name, set expression] in order, each set over the state and the earlier picks; `cond` over all. */
+function enumerate(picks, cond) {
+  const fields = picks.map(([n]) => `f_${n}: ${n}`).join(", ");
+  let inner = `{ ${fields} }`;
+  for (let i = picks.length - 1; i >= 0; i--) {
+    const [n, set] = picks[i];
+    const filtered =
+      i === picks.length - 1 && cond !== "true" ? `${set}.filter(${n} => ${cond})` : set;
+    inner =
+      i === picks.length - 1
+        ? `${filtered}.map(${n} => ${inner})`
+        : `flatten(${set}.map(${n} => ${inner}))`;
+  }
+  return inner;
+}
+const member = (picks, cond) =>
+  [...picks.map(([n, set]) => `${set}.contains(${n})`), cond].join(" and ");
+// A pick's field is prefixed: Quint reads \`p.m\` as a call when a \`val m\` is being defined.
+// Only the picks \`body\` uses: Quint can't type \`p\` from an unused field alone.
+const bindPicks = (picks, body) =>
+  picks
+    .filter(([n]) => body === undefined || new RegExp(`\\b${n}\\b`).test(body))
+    .map(([n]) => `val ${n} = p.f_${n}`)
+    .join("\n    ");
+
+export function componentModules(m, cName, aName) {
   const c = m.components[cName];
   const k = m.contracts[aName];
-  const name = `R_${cName}_${aName}${abstract ? "_abstract" : ""}`;
+  const base = `R_${cName}_${aName}`;
   const assumptions = Object.entries(c.assumes).map(([port, a]) => [port, m.assumptions[a]]);
-  const imports = new Set([
+  const partImports = [
     ...(m.modules?.vocabulary ?? []),
     c.module,
     k.module,
     ...assumptions.map(([, a]) => a.module),
     ...(c.properties?.module === undefined ? [] : [c.properties.module]),
-  ]);
-  const mod = new Module(name, imports);
-  if (!abstract) {
-    for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
-    mod.line(`pure val LEASES = ${m.constants?.N === undefined ? "Set(0)" : "0.to(N - 1)"}`);
-  }
-  mod.line();
+  ];
   const ce = entryOf(c);
   const ke = entryOf(k);
   const fx = effectsOf(c);
-  mod.variable("gen_cg", c.shared.type);
-  mod.variable("gen_ce", V.mapType(ce.type));
-  mod.variable("gen_ag", k.shared.type);
-  mod.variable("gen_ae", V.mapType(ke.type));
-  for (const [port, a] of assumptions) {
-    mod.variable(`gen_eg_${port}`, a.shared.type);
-    mod.variable(`gen_ee_${port}`, V.mapType(entryOf(a).type));
-  }
-  mod.variable("gen_broke", "bool");
-  mod.line(`val vars = (${mod.vars.join(", ")})`);
-  mod.line();
-  const init = {
-    gen_cg: c.shared.init,
-    gen_ce: V.init(ce.init),
-    gen_ag: k.shared.init,
-    gen_ae: V.init(ke.init),
-    gen_broke: "false",
-  };
-  for (const [port, a] of assumptions) {
-    init[`gen_eg_${port}`] = a.shared.init;
-    init[`gen_ee_${port}`] = V.init(entryOf(a).init);
-  }
-  mod.line(`action init = ${mod.assign(init)}`);
   const outPorts = Object.keys(c.out ?? {}).filter((q) => k.out?.[q] !== undefined);
-  for (const q of outPorts) monitorHelpers(mod, k, q);
-  // An assumption that observes an output port of the component sees what it sends there.
-  for (const [port, a] of assumptions) {
-    const ae = entryOf(a);
-    for (const [q, t] of entries(a.observes)) {
-      const type = c.out[q].type;
-      mod.line(`pure def e_${port}_${q}_seen(e: ${ae.type}, outs: List[${type}]): ${ae.type} =`);
-      mod.line(
-        `  outs.foldl(e, (x, m) => ${t.about === undefined ? "x" : sub(t.about, { e: "x", m: "m" })})`,
-      );
-      mod.line(
-        `pure def e_${port}_${q}_seenG(g: ${a.shared.type}, outs: List[${type}]): ${a.shared.type} =`,
-      );
-      mod.line(
-        `  outs.foldl(g, (x, m) => ${t.global === undefined ? "x" : sub(t.global, { g: "x", m: "m" })})`,
-      );
-    }
-  }
-  const running = sub(c.running, { g: "gen_cg" });
   const inU = (u, x) => `${u}.contains(${x})`;
+  const fields = [
+    ["gen_cg", c.shared.type, () => c.shared.init],
+    ["gen_ce", ce.type, (V) => V.init(ce.init), true],
+    ["gen_ag", k.shared.type, () => k.shared.init],
+    ["gen_ae", ke.type, (V) => V.init(ke.init), true],
+    ...assumptions.flatMap(([port, a]) => [
+      [`gen_eg_${port}`, a.shared.type, () => a.shared.init],
+      [`gen_ee_${port}`, entryOf(a).type, (V) => V.init(entryOf(a).init), true],
+    ]),
+    ["gen_broke", "bool", () => "false"],
+  ];
 
-  /**
-   * What the component's outputs do to the contract's and the assumptions'
-   * monitors: `outs(x)` gives the lease outputs about lease `x` per port, or
-   * null if they are about another lease (dropped); `globs` the global ones.
-   * `ag` and the entries start from `start`.
-   */
-  const outputs = (leases, globs, start) => {
-    const set = { ...start };
-    let ag = set.gen_ag ?? "gen_ag";
-    const ok = [];
-    for (const q of outPorts) {
-      for (const [x, outs] of leases) {
-        const e = set[`ae:${x}`] ?? V.get("gen_ae", x);
-        ok.push(`a_${q}_ok(${ag}, ${e}, ${outs(q)})`);
-        set[`ae:${x}`] = `a_${q}_sent(${e}, ${outs(q)})`;
-      }
-      ok.push(`a_${q}_okG(${ag}, ${globs(q)})`);
-      ag = `a_${q}_sentG(${ag}, ${globs(q)})`;
-    }
-    set.gen_ag = ag;
-    for (const [port, a] of assumptions) {
-      for (const q of Object.keys(a.observes ?? {})) {
+  /** The steps of a variant: each { name, picks, cond, guard, binds, set, keys, sim }. */
+  function steps(V) {
+    const abstract = V.abstract;
+    const running = sub(c.running, { g: "gen_cg" });
+    const out = [];
+    const outputs = (leases, globs, start) => {
+      const set = { ...start };
+      let ag = set.gen_ag ?? "gen_ag";
+      const ok = [];
+      for (const q of outPorts) {
         for (const [x, outs] of leases) {
-          const e = set[`ee_${port}:${x}`] ?? V.get(`gen_ee_${port}`, x);
-          set[`ee_${port}:${x}`] = `e_${port}_${q}_seen(${e}, ${outs(q)})`;
+          const e = set[`ae:${x}`] ?? V.get("gen_ae", x);
+          ok.push(`a_${q}_ok(${ag}, ${e}, ${outs(q)})`);
+          set[`ae:${x}`] = `a_${q}_sent(${e}, ${outs(q)})`;
         }
-        const g = set[`gen_eg_${port}`] ?? `gen_eg_${port}`;
-        set[`gen_eg_${port}`] = `e_${port}_${q}_seenG(${g}, ${globs(q)})`;
+        ok.push(`a_${q}_okG(${ag}, ${globs(q)})`);
+        ag = `a_${q}_sentG(${ag}, ${globs(q)})`;
       }
-    }
-    return { set, ok };
-  };
-
-  /**
-   * Folds the per-lease updates (`ae:x`, `ee_p:x`) of `set` into the
-   * variables: of lease `x` alone, or of every lease if `all` (written in
-   * terms of `x`, concrete).
-   */
-  const finish = (set, broke, all = false) => {
-    const out = {};
-    const perLease = {};
-    for (const [key, value] of Object.entries(set)) {
-      const at = key.indexOf(":");
-      if (at < 0) out[key] = value;
-      else {
-        const [v, x] = [key.slice(0, at), key.slice(at + 1)];
-        (perLease[v] ??= []).push([x, value]);
+      set.gen_ag = ag;
+      for (const [port, a] of assumptions) {
+        for (const q of Object.keys(a.observes ?? {})) {
+          for (const [x, outs] of leases) {
+            const e = set[`ee_${port}:${x}`] ?? V.get(`gen_ee_${port}`, x);
+            set[`ee_${port}:${x}`] = `e_${port}_${q}_seen(${e}, ${outs(q)})`;
+          }
+          const g = set[`gen_eg_${port}`] ?? `gen_eg_${port}`;
+          set[`gen_eg_${port}`] = `e_${port}_${q}_seenG(${g}, ${globs(q)})`;
+        }
       }
-    }
-    for (const [v, updates] of Object.entries(perLease)) {
-      const name = `gen_${v}`;
-      const value = updates[updates.length - 1][1];
-      if (abstract) out[name] = value;
-      else if (all) out[name] = `LEASES.mapBy(x => ${value})`;
-      else out[name] = V.set(name, updates[0][0], value);
-    }
-    out.gen_broke = `(gen_broke or not(${broke.length === 0 ? "true" : broke.join(" and ")}))`;
-    return out;
-  };
-
-  const actions = [];
-  const leaseNames = abstract ? ["i"] : ["x"];
-  const fair = ["true"];
-
-  // A step about a lease: a message read, or an event of the lease.
-  const aboutStep = (x, other, r, startSet) => {
-    const set = { ...startSet, gen_cg: `${r}.g` };
-    const broke = [];
-    if (other) broke.push(inU(ce.universe, `${r}.e`));
-    const leases = other ? [] : [[x, (q) => `${r}.out_${q}`]];
-    const o = outputs(leases, (q) => `${r}.glob_${q}`, set);
-    return finish(o.set, [...broke, ...o.ok]);
-  };
-  for (const [port, p] of entries(c.in)) {
-    const a = m.assumptions[c.assumes[port]];
-    const aE = entryOf(a);
-    const kin = k.in?.[port];
-    if (p.about !== undefined && a.may !== undefined) {
-      // About lease `i` (abstract), or any lease (concrete).
-      const x = abstract ? "i" : "x";
-      const head = abstract ? "" : "nondet x = LEASES.oneOf()\n    ";
-      const e = V.get(`gen_ee_${port}`, x);
-      const start = {
-        [`ee_${port}:${x}`]: sub(a.sent, { e, m: "m" }),
-      };
-      if (kin?.about !== undefined)
-        start[`ae:${x}`] = sub(kin.about, { e: V.get("gen_ae", x), m: "m" });
-      const set = aboutStep(x, false, "r", start);
-      set.gen_ce = V.set("gen_ce", x, "r.e");
-      mod.line(`action c_${port}_about = all {`);
-      mod.line(`  ${running},`);
-      mod.line(
-        `  ${head}nondet m = ${a.universe}.filter(m => ${sub(a.may, { g: `gen_eg_${port}`, e, m: "m" })}).oneOf()`,
-      );
-      mod.line(`  val r = ${sub(p.about, { g: "gen_cg", e: V.get("gen_ce", x), m: "m" })}`);
-      mod.line(`  ${mod.assign(set)},`);
-      mod.line(`}`);
-      actions.push(`c_${port}_about`);
+      return { set, ok };
+    };
+    const finish = (set, broke, all = false) => {
+      const res = {};
+      const perLease = {};
+      for (const [key, value] of Object.entries(set)) {
+        const at = key.indexOf(":");
+        if (at < 0) res[key] = value;
+        else (perLease[key.slice(0, at)] ??= []).push([key.slice(at + 1), value]);
+      }
+      for (const [v, updates] of Object.entries(perLease)) {
+        const name = `gen_${v}`;
+        const value = updates[updates.length - 1][1];
+        if (abstract) res[name] = value;
+        else if (all) res[name] = `LEASES.mapBy(x => ${value})`;
+        else res[name] = V.set(name, updates[0][0], value);
+      }
+      res.gen_broke = `(gen_broke or not(${broke.length === 0 ? "true" : broke.join(" and ")}))`;
+      return res;
+    };
+    const aboutSet = (x, other, start) => {
+      const set = { ...start, gen_cg: "r.g" };
+      const broke = other ? [inU(ce.universe, "r.e")] : [];
+      const leases = other ? [] : [[x, (q) => `r.out_${q}`]];
+      const o = outputs(leases, (q) => `r.glob_${q}`, set);
+      const res = finish(o.set, [...broke, ...o.ok]);
+      if (!other) res.gen_ce = V.set("gen_ce", x, "r.e");
+      return res;
+    };
+    const othersEffect = (each, i) =>
+      `LEASES.exclude(Set(${i})).fold(${fx.zero}, (acc, y) => ${sub(fx.plus, { a: "acc", b: `${each("gen_ce.get(y)")}.f` })})`;
+    const globalSet = (each, after, start) => {
+      const broke = [];
+      let binds;
+      let leases;
       if (abstract) {
-        // About another lease: an entry picked for it, of the component and of the assumption.
-        const set2 = aboutStep("other", true, "r", {});
-        mod.line(`action c_${port}_other = all {`);
-        mod.line(`  ${running},`);
-        mod.line(`  nondet ee = ${aE.universe}.oneOf()`);
-        mod.line(
-          `  nondet m = ${a.universe}.filter(m => ${sub(a.may, { g: `gen_eg_${port}`, e: "ee", m: "m" })}).oneOf()`,
-        );
-        mod.line(`  nondet ce = ${ce.universe}.oneOf()`);
-        mod.line(`  val r = ${sub(p.about, { g: "gen_cg", e: "ce", m: "m" })}`);
-        mod.line(`  ${mod.assign(set2)},`);
-        mod.line(`}`);
-        actions.push(`c_${port}_other`);
+        binds = [
+          `val ri = ${each("gen_ce")}`,
+          `val aft = ${after(sub(fx.plus, { a: "ri.f", b: "fo" }))}`,
+        ];
+        broke.push(`${ce.universe}.forall(e => ${inU(ce.universe, `${each("e")}.e`)})`);
+        leases = [["i", (q) => `ri.out_${q}`]];
+      } else {
+        binds = [
+          `val rs = LEASES.mapBy(x => ${each("gen_ce.get(x)")})`,
+          `val aft = ${after(`LEASES.fold(${fx.zero}, (acc, x) => ${sub(fx.plus, { a: "acc", b: "rs.get(x).f" })})`)}`,
+        ];
+        leases = [["x", (q) => `rs.get(x).out_${q}`]];
       }
-    }
-    if (p.each !== undefined && a.mayGlobal !== undefined) {
-      globalStep(`c_${port}_global`, {
-        binder: `nondet m = ${a.globalUniverse}.filter(m => ${sub(a.mayGlobal, { g: `gen_eg_${port}`, m: "m" })}).oneOf()`,
-        each: (e) => sub(p.each, { g: "gen_cg", e, m: "m" }),
-        after: (f) => sub(p.after, { g: "gen_cg", m: "m", f }),
-        start: {
+      const set = {
+        ...start,
+        gen_cg: "aft.g",
+        gen_ce: abstract ? "ri.e" : "LEASES.mapBy(x => rs.get(x).e)",
+      };
+      const o = outputs(leases, (q) => `aft.glob_${q}`, set);
+      const res = finish(o.set, [], !abstract);
+      const okAll = abstract
+        ? o.ok
+        : o.ok.map((t) => (t.includes("rs.get(x)") ? `LEASES.forall(x => ${t})` : t));
+      res.gen_broke = `(gen_broke or not(${[...broke, ...okAll].join(" and ") || "true"}))`;
+      return { binds, set: res };
+    };
+    const closure = (each) =>
+      `range(0, ${fx.universe}.size()).foldl(Set(${fx.zero}), (gen_acc, _) => gen_acc.union(tuples(gen_acc, ${ce.universe}.map(gen_e => ${each("gen_e")}.f)).map(((gen_a, gen_b)) => ${sub(fx.plus, { a: "gen_a", b: "gen_b" })})))`;
+
+    for (const [port, p] of entries(c.in)) {
+      const a = m.assumptions[c.assumes[port]];
+      const aE = entryOf(a);
+      const kin = k.in?.[port];
+      if (p.about !== undefined && a.may !== undefined) {
+        const x = abstract ? "i" : "x";
+        const ee = V.get(`gen_ee_${port}`, x);
+        const start = { [`ee_${port}:${x}`]: sub(a.sent, { e: ee, m: "m" }) };
+        if (kin?.about !== undefined)
+          start[`ae:${x}`] = sub(kin.about, { e: V.get("gen_ae", x), m: "m" });
+        const set = aboutSet(x, false, start);
+        // finish() wrote the assumption's and contract's entries; keep them.
+        out.push({
+          name: `c_${port}_about`,
+          picks: [
+            ...(abstract ? [] : [["x", "LEASES"]]),
+            [
+              "m",
+              `${a.universe}.filter(gen_m => ${sub(a.may, { g: `gen_eg_${port}`, e: ee, m: "gen_m" })})`,
+            ],
+          ],
+          cond: "true",
+          guard: running,
+          binds: [`val r = ${sub(p.about, { g: "gen_cg", e: V.get("gen_ce", x), m: "m" })}`],
+          set,
+          sim: abstract
+            ? undefined
+            : (i) =>
+                `if (${i} == x) ${simCheck(`c_${port}_about`, i, "{ f_m: m }")} else ${simCheck(`c_${port}_other`, i, `{ f_ee: gen_ee_${port}.get(x), f_m: m, f_ce: gen_ce.get(x) }`)}`,
+        });
+        if (abstract) {
+          out.push({
+            name: `c_${port}_other`,
+            picks: [
+              ["ee", aE.universe],
+              [
+                "m",
+                `${a.universe}.filter(gen_m => ${sub(a.may, { g: `gen_eg_${port}`, e: "ee", m: "gen_m" })})`,
+              ],
+              ["ce", ce.universe],
+            ],
+            cond: "true",
+            guard: running,
+            binds: [`val r = ${sub(p.about, { g: "gen_cg", e: "ce", m: "m" })}`],
+            set: aboutSet("other", true, {}),
+          });
+        }
+      }
+      if (p.each !== undefined && a.mayGlobal !== undefined) {
+        const each = (e) => sub(p.each, { g: "gen_cg", e, m: "m" });
+        const after = (f) => sub(p.after, { g: "gen_cg", m: "m", f });
+        const start = {
           [`gen_eg_${port}`]: sub(a.sentGlobal, { g: `gen_eg_${port}`, m: "m" }),
           ...(kin?.global === undefined
             ? {}
             : { gen_ag: sub(kin.global, { g: "gen_ag", m: "m" }) }),
-        },
+        };
+        const gs = globalSet(each, after, start);
+        const mset = `${a.globalUniverse}.filter(gen_m => ${sub(a.mayGlobal, { g: `gen_eg_${port}`, m: "gen_m" })})`;
+        out.push({
+          name: `c_${port}_global`,
+          picks: abstract
+            ? [
+                ["m", mset],
+                ["fo", closure(each)],
+              ]
+            : [["m", mset]],
+          cond: "true",
+          guard: running,
+          binds: gs.binds,
+          set: gs.set,
+          sim: abstract
+            ? undefined
+            : (i) => simCheck(`c_${port}_global`, i, `{ f_m: m, f_fo: ${othersEffect(each, i)} }`),
+        });
+      }
+    }
+    if (c.events !== undefined) {
+      const x = abstract ? "i" : "x";
+      const fairSet = `${c.events.all}.filter(gen_v => ${sub(c.events.fair, { v: "gen_v" })})`;
+      out.push({
+        name: "c_event",
+        picks: [
+          ...(abstract ? [] : [["x", "LEASES"]]),
+          ["v", c.events.all],
+          ["r", sub(c.events.step, { g: "gen_cg", e: V.get("gen_ce", x), v: "v" })],
+        ],
+        cond: "true",
+        guard: running,
+        binds: [],
+        set: aboutSet(x, false, {}),
+        keys: abstract
+          ? [["v", fairSet]]
+          : [
+              ["x", "LEASES"],
+              ["v", fairSet],
+            ],
+        sim: abstract
+          ? undefined
+          : (i) =>
+              `if (${i} == x) ${simCheck("c_event", i, "{ f_v: v, f_r: r }")} else ${simCheck("c_event_other", i, "{ f_ce: gen_ce.get(x), f_v: v, f_r: r }")}`,
+      });
+      if (abstract) {
+        out.push({
+          name: "c_event_other",
+          picks: [
+            ["ce", ce.universe],
+            ["v", c.events.all],
+            ["r", sub(c.events.step, { g: "gen_cg", e: "ce", v: "v" })],
+          ],
+          cond: "true",
+          guard: running,
+          binds: [],
+          set: aboutSet("other", true, {}),
+        });
+      }
+    }
+    if (c.globalEvents !== undefined) {
+      const ge = c.globalEvents;
+      const each = (e) => sub(ge.each, { g: "gen_cg", e, v: "v" });
+      const after = (f) => sub(ge.after, { g: "gen_cg", v: "v", f });
+      const gs = globalSet(each, after, {});
+      const vset = `${ge.all}.filter(gen_v => ${sub(ge.guard, { g: "gen_cg", v: "gen_v" })})`;
+      out.push({
+        name: "c_global_event",
+        picks: abstract
+          ? [
+              ["v", vset],
+              ["fo", closure(each)],
+            ]
+          : [["v", vset]],
+        cond: "true",
+        guard: running,
+        binds: gs.binds,
+        set: gs.set,
+        keys: [["v", `${ge.all}.filter(gen_v => ${sub(ge.fair, { v: "gen_v" })})`]],
+        sim: abstract
+          ? undefined
+          : (i) => simCheck("c_global_event", i, `{ f_v: v, f_fo: ${othersEffect(each, i)} }`),
       });
     }
-  }
-
-  // Events of a lease.
-  if (c.events !== undefined) {
-    const x = abstract ? "i" : "x";
-    const params = abstract ? "v" : "x, v";
-    mod.line(`action c_event_of(${params}) = all {`);
-    mod.line(`  ${running},`);
-    mod.line(
-      `  nondet r = ${sub(c.events.step, { g: "gen_cg", e: V.get("gen_ce", x), v: "v" })}.oneOf()`,
-    );
-    const set = aboutStep(x, false, "r", {});
-    set.gen_ce = V.set("gen_ce", x, "r.e");
-    mod.line(`  ${mod.assign(set)},`);
-    mod.line(`}`);
-    mod.line(
-      abstract
-        ? `action c_event = { nondet v = ${c.events.all}.oneOf() c_event_of(v) }`
-        : `action c_event = { nondet x = LEASES.oneOf() nondet v = ${c.events.all}.oneOf() c_event_of(x, v) }`,
-    );
-    actions.push("c_event");
-    const fairV = `${c.events.all}.filter(v => ${sub(c.events.fair, { v: "v" })})`;
-    fair.push(
-      abstract
-        ? `${fairV}.forall(v => weakFair(c_event_of(v), vars))`
-        : `LEASES.forall(x => ${fairV}.forall(v => weakFair(c_event_of(x, v), vars)))`,
-    );
-    if (abstract) {
-      const set2 = aboutStep("other", true, "r", {});
-      mod.line(`action c_event_other = all {`);
-      mod.line(`  ${running},`);
-      mod.line(`  nondet ce = ${ce.universe}.oneOf()`);
-      mod.line(`  nondet v = ${c.events.all}.oneOf()`);
-      mod.line(`  nondet r = ${sub(c.events.step, { g: "gen_cg", e: "ce", v: "v" })}.oneOf()`);
-      mod.line(`  ${mod.assign(set2)},`);
-      mod.line(`}`);
-      actions.push("c_event_other");
-    }
-  }
-
-  // Global events.
-  if (c.globalEvents !== undefined) {
-    const ge = c.globalEvents;
-    mod.line(
-      `pure def c_global_guard(g: ${c.shared.type}, v) = ${sub(ge.guard, { g: "g", v: "v" })}`,
-    );
-    globalStep("c_global_event_of", {
-      param: "v",
-      guard: `c_global_guard(gen_cg, v)`,
-      each: (e) => sub(ge.each, { g: "gen_cg", e, v: "v" }),
-      after: (f) => sub(ge.after, { g: "gen_cg", v: "v", f }),
-      start: {},
-      fairness: `${ge.all}.filter(v => ${sub(ge.fair, { v: "v" })})`,
+    const finals = [
+      sub(c.final, { g: "gen_cg" }),
+      ...assumptions.map(([port, a]) => sub(a.final, { g: `gen_eg_${port}` })),
+    ].join(" and ");
+    out.push({
+      name: "finished",
+      picks: [["gen_u", "Set(0)"]],
+      cond: "true",
+      guard: finals,
+      binds: [],
+      set: {},
+      sim: abstract ? undefined : (i) => simCheck("finished", i, "{ f_gen_u: 0 }"),
     });
-    mod.line(`action c_global_event = { nondet v = ${ge.all}.oneOf() c_global_event_of(v) }`);
-    actions.push("c_global_event");
+    return out;
   }
 
-  /** A global step: every lease's part, combined, then the shared part. */
-  function globalStep(actionName, { param, guard, binder, each, after, start, fairness }) {
-    const head =
-      param === undefined
-        ? `action ${actionName} = all {`
-        : `action ${actionName}(${param}) = all {`;
-    mod.line(head);
-    mod.line(`  ${running},`);
-    if (guard !== undefined) mod.line(`  ${guard},`);
-    if (binder !== undefined) mod.line(`  ${binder}`);
-    const broke = [];
-    let leases;
-    if (abstract) {
-      mod.line(`  val ri = ${each("gen_ce")}`);
-      mod.line(`  val base = ${ce.universe}.map(e => ${each("e")}.f)`);
-      mod.line(
-        `  val closure = range(0, ${fx.universe}.size()).foldl(Set(${fx.zero}), (acc, _) => acc.union(tuples(acc, base).map(((a, b)) => ${sub(fx.plus, { a: "a", b: "b" })})))`,
-      );
-      mod.line(`  nondet fo = closure.oneOf()`);
-      mod.line(`  val aft = ${after(sub(fx.plus, { a: "ri.f", b: "fo" }))}`);
-      broke.push(`${ce.universe}.forall(e => ${inU(ce.universe, `${each("e")}.e`)})`);
-      leases = [["i", (q) => `ri.out_${q}`]];
-    } else {
-      mod.line(`  val rs = LEASES.mapBy(x => ${each("gen_ce.get(x)")})`);
-      mod.line(
-        `  val aft = ${after(`LEASES.fold(${fx.zero}, (acc, x) => ${sub(fx.plus, { a: "acc", b: "rs.get(x).f" })})`)}`,
-      );
-      leases = [["x", (q) => `rs.get(x).out_${q}`]];
-    }
-    const set = {
-      ...start,
-      gen_cg: "aft.g",
-      gen_ce: abstract ? "ri.e" : "LEASES.mapBy(x => rs.get(x).e)",
-    };
-    // Lease outputs: checked and recorded per lease (all leases, concrete).
-    const o = outputs(leases, (q) => `aft.glob_${q}`, set);
-    const done = finish(o.set, [], !abstract);
-    const okAll = abstract
-      ? o.ok
-      : o.ok.map((t) => (t.includes("rs.get(x)") ? `LEASES.forall(x => ${t})` : t));
-    done.gen_broke = `(gen_broke or not(${[...broke, ...okAll].join(" and ") || "true"}))`;
-    mod.line(`  ${mod.assign(done)},`);
-    mod.line(`}`);
-    if (param === undefined) actions.push(actionName);
-    if (fairness !== undefined) {
-      fair.push(`${fairness}.forall(v => weakFair(${actionName}(v), vars))`);
-    }
+  /** Concrete: the step maps, for representative `i`, onto abstract step `name` with picks `w`. */
+  function simCheck(name, i, w) {
+    return `{ val pre = gen_proj(gen_pre, ${i}) val w = ${w} in_${name}(pre, w) and ok_${name}(pre, w) and gen_same(next_${name}(pre, w), gen_proj(gen_post, ${i})) }`;
   }
 
-  const finals = [
-    sub(c.final, { g: "gen_cg" }),
-    ...assumptions.map(([port, a]) => sub(a.final, { g: `gen_eg_${port}` })),
-  ];
-  mod.line(`/** Every part may stop here: nothing more happens. */`);
-  mod.line(`action finished = all { ${finals.join(", ")}, ${mod.assign({})} }`);
-  actions.push("finished");
-  mod.line(`action step = any { ${actions.join(", ")} }`);
-  mod.line();
+  // In the steps module, the state is bound to locals renamed `l<field>`:
+  // Quint's TLA+ output can't have a local named like a variable of a
+  // module importing it.
+  const stateBinds = (s) => fields.map(([f]) => `val l${f} = gen_abs(${s}).${f}`).join("\n    ");
+  const fieldNames = new RegExp(`(?<![.\\w])(${fields.map(([f]) => f).join("|")})(?![\\w:])`, "g");
+  const local = (text) => text.replace(fieldNames, "l$1");
+  const absType = `{ ${fields.map(([f, t]) => `${f}: ${t}`).join(", ")} }`;
+  const record = (set) => `{ ${fields.map(([f]) => `${f}: ${set[f] ?? f}`).join(", ")} }`;
 
-  // R: nothing sent that the contract doesn't allow; whenever the environment
-  // may send, the component reads; the contract's fair steps are enabled
-  // while pending; the effects are a commutative monoid; entries stay in
-  // their universes.
-  const accepts = [];
-  for (const [port, p] of entries(c.in)) {
-    const a = m.assumptions[c.assumes[port]];
-    const may = [];
-    if (a.may !== undefined) {
-      may.push(
-        V.abstract
-          ? `${entryOf(a).universe}.exists(ee => ${a.universe}.exists(m => ${sub(a.may, { g: `gen_eg_${port}`, e: "ee", m: "m" })}))`
-          : `LEASES.exists(x => ${a.universe}.exists(m => ${sub(a.may, { g: `gen_eg_${port}`, e: `gen_ee_${port}.get(x)`, m: "m" })}))`,
-      );
-    }
-    if (a.mayGlobal !== undefined) {
-      may.push(
-        `${a.globalUniverse}.exists(m => ${sub(a.mayGlobal, { g: `gen_eg_${port}`, m: "m" })})`,
-      );
-    }
-    if (may.length > 0) accepts.push(`((${may.join(" or ")}) implies ${running})`);
-    void p;
-  }
-  const universes = [
-    V.forall((x) => inU(ce.universe, V.get("gen_ce", x))),
-    V.forall((x) => inU(ke.universe, V.get("gen_ae", x))),
-  ];
-  const r = [
-    "not(gen_broke)",
-    ...accepts,
-    V.forall((x) => wellFormedAbout(k, "gen_ag", V.get("gen_ae", x))),
-    wellFormedGlobal(k, "gen_ag"),
-    monoidLaws(fx),
-    ...universes,
-  ];
-  mod.line(`val R = and { ${r.join(", ")} }`);
-  const local = entries(c.properties?.invariants).map(([, t]) =>
-    V.forall((x) => sub(t, { g: "gen_cg", e: V.get("gen_ce", x) })),
+  // The steps module: the abstract instance's steps, and the monitors' helpers.
+  const absV = variant(true);
+  const absSteps = steps(absV);
+  const sm = new Module(`${base}_steps`, partImports);
+  sm.line(`type GenAbs = ${absType}`);
+  sm.line(
+    `/** Gives an abstract state its type, which Quint can't infer from a field access alone. */`,
   );
-  mod.line(`val L = and { true, ${local.join(", ")} }`);
+  sm.line(`pure def gen_abs(s: GenAbs): GenAbs = s`);
+  sm.line(
+    `/** Starts a body with a name: one starting with a parenthesis would continue the binding before it as a call. */`,
+  );
+  sm.line(`pure def gen_v(x) = x`);
+  for (const q of outPorts) monitorHelpers(sm, k, q);
+  for (const [port, a] of assumptions) {
+    const ae = entryOf(a);
+    for (const [q, t] of entries(a.observes)) {
+      const type = c.out[q].type;
+      sm.line(`pure def e_${port}_${q}_seen(e: ${ae.type}, outs: List[${type}]): ${ae.type} =`);
+      sm.line(
+        `  outs.foldl(e, (x, m) => ${t.about === undefined ? "x" : sub(t.about, { e: "x", m: "m" })})`,
+      );
+      sm.line(
+        `pure def e_${port}_${q}_seenG(g: ${a.shared.type}, outs: List[${type}]): ${a.shared.type} =`,
+      );
+      sm.line(
+        `  outs.foldl(g, (x, m) => ${t.global === undefined ? "x" : sub(t.global, { g: "x", m: "m" })})`,
+      );
+    }
+  }
+  sm.line(`/** Two abstract states agree but on whether a check failed. */`);
+  sm.line(
+    `pure def gen_same(a: GenAbs, b: GenAbs): bool = ${fields
+      .filter(([f]) => f !== "gen_broke")
+      .map(([f]) => `a.${f} == b.${f}`)
+      .join(" and ")}`,
+  );
+  for (const st of absSteps) {
+    sm.line(`pure def dom_${st.name}(s) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  gen_v(${local(enumerate(st.picks, st.cond))})`);
+    sm.line(`}`);
+    sm.line(`pure def in_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks)}`);
+    sm.line(`  gen_v(${local(member(st.picks, st.cond))})`);
+    sm.line(`}`);
+    sm.line(`pure def ok_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks, st.guard)}`);
+    sm.line(`  gen_v(${local(st.guard)})`);
+    sm.line(`}`);
+    sm.line(`pure def next_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks, [...st.binds, record(st.set)].join(" "))}`);
+    for (const b of st.binds) sm.line(`  ${local(b)}`);
+    sm.line(`  gen_v(${local(record(st.set))})`);
+    sm.line(`}`);
+  }
 
-  // P: under the component's own fairness (its fair events), each of the
-  // contract's fair steps is taken.
-  mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
-  const progress = [];
-  if (k.progress?.steps !== undefined) {
-    progress.push(
-      V.forall((x) => {
-        const pending = sub(k.progress.pending, { g: "gen_ag", e: V.get("gen_ae", x), k: "k" });
-        return `${k.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`;
-      }),
+  /** The variables, init, actions and checks common to both instances. */
+  function instance(V, stepsOf, name) {
+    const abstract = V.abstract;
+    const mod = new Module(name, partImports);
+    mod.lines.push(`  import ${base}_steps.* from "./${base}_steps"`);
+    if (!abstract) {
+      for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
+      mod.line(`pure val LEASES = ${m.constants?.N === undefined ? "Set(0)" : "0.to(N - 1)"}`);
+    }
+    for (const [f, t, , indexed] of fields) mod.variable(f, indexed ? V.mapType(t) : t);
+    if (!abstract) mod.variable("gen_sim", "bool");
+    mod.line(`val vars = (${mod.vars.join(", ")})`);
+    const init = Object.fromEntries(fields.map(([f, , i]) => [f, i(V)]));
+    if (!abstract) {
+      // The initial state projects, for every lease, onto the abstract one.
+      const absInit = `{ ${fields.map(([f, , i]) => `${f}: ${i(absV)}`).join(", ")} }`;
+      init.gen_sim = `not(LEASES.forall(i => gen_same(gen_proj(${record(init)}, i), ${absInit})))`;
+    }
+    mod.line(`action init = ${mod.assign(init)}`);
+    mod.line(`val gen_state = ${record({})}`);
+    if (!abstract) {
+      mod.line(`/** The abstract state of representative lease \`i\`. */`);
+      mod.line(
+        `pure def gen_proj(s, i) = { ${fields.map(([f, , , indexed]) => `${f}: ${indexed ? `s.${f}.get(i)` : `s.${f}`}`).join(", ")} }`,
+      );
+    }
+    const actions = [];
+    const fair = ["true"];
+    for (const st of stepsOf) {
+      const body = (filter) => {
+        const lines = [];
+        if (abstract) {
+          lines.push(`nondet p = dom_${st.name}(gen_state)${filter}.oneOf()`);
+          lines.push(
+            `all { ok_${st.name}(gen_state, p), ${mod.assign(Object.fromEntries(fields.map(([f]) => [f, `next_${st.name}(gen_state, p).${f}`])))} }`,
+          );
+        } else {
+          lines.push(`nondet p = ${enumerate(st.picks, st.cond)}${filter}.oneOf()`);
+          lines.push(bindPicks(st.picks));
+          lines.push(`all {`);
+          lines.push(`  ${st.guard},`);
+          for (const b of st.binds) lines.push(`  ${b}`);
+          lines.push(`  val gen_pre = gen_state`);
+          lines.push(`  val gen_post = ${record(st.set)}`);
+          const sim = st.sim === undefined ? "true" : `LEASES.forall(i => ${st.sim("i")})`;
+          lines.push(
+            `  ${mod.assign({ ...Object.fromEntries(fields.map(([f]) => [f, `gen_post.${f}`])), gen_sim: `(gen_sim or not(${sim}))` })},`,
+          );
+          lines.push(`}`);
+        }
+        return lines.join("\n    ");
+      };
+      mod.line(`action ${st.name} = {\n    ${body("")}\n  }`);
+      actions.push(st.name);
+      if (st.keys !== undefined) {
+        const params = st.keys.map(([kk]) => `key_${kk}`).join(", ");
+        const filter = `.filter(p => ${st.keys.map(([kk]) => `p.f_${kk} == key_${kk}`).join(" and ")})`;
+        mod.line(`action ${st.name}_of(${params}) = {\n    ${body(filter)}\n  }`);
+        let f = `weakFair(${st.name}_of(${st.keys.map(([kk]) => kk).join(", ")}), vars)`;
+        for (const [kk, set] of [...st.keys].reverse()) f = `${set}.forall(${kk} => ${f})`;
+        fair.push(f);
+      }
+    }
+    mod.line(`action step = any { ${actions.join(", ")} }`);
+    mod.line();
+    const running = sub(c.running, { g: "gen_cg" });
+    const accepts = [];
+    for (const port of Object.keys(c.in ?? {})) {
+      const a = m.assumptions[c.assumes[port]];
+      const may = [];
+      if (a.may !== undefined) {
+        may.push(
+          abstract
+            ? `${entryOf(a).universe}.exists(ee => ${a.universe}.exists(m => ${sub(a.may, { g: `gen_eg_${port}`, e: "ee", m: "m" })}))`
+            : `LEASES.exists(x => ${a.universe}.exists(m => ${sub(a.may, { g: `gen_eg_${port}`, e: `gen_ee_${port}.get(x)`, m: "m" })}))`,
+        );
+      }
+      if (a.mayGlobal !== undefined) {
+        may.push(
+          `${a.globalUniverse}.exists(m => ${sub(a.mayGlobal, { g: `gen_eg_${port}`, m: "m" })})`,
+        );
+      }
+      if (may.length > 0) accepts.push(`((${may.join(" or ")}) implies ${running})`);
+    }
+    const r = [
+      "not(gen_broke)",
+      ...accepts,
+      V.forall((x) => wellFormedAbout(k, "gen_ag", V.get("gen_ae", x))),
+      wellFormedGlobal(k, "gen_ag"),
+      monoidLaws(fx),
+      V.forall((x) => inU(ce.universe, V.get("gen_ce", x))),
+      V.forall((x) => inU(ke.universe, V.get("gen_ae", x))),
+      ...universeChecks(m, c, k, assumptions),
+    ];
+    mod.line(`val R = and { ${r.join(", ")} }`);
+    const local = entries(c.properties?.invariants).map(([, t]) =>
+      V.forall((x) => sub(t, { g: "gen_cg", e: V.get("gen_ce", x) })),
     );
+    mod.line(`val L = and { true, ${local.join(", ")} }`);
+    if (!abstract) {
+      mod.line(`/** Every step mapped onto an abstract one; the initial state too. */`);
+      mod.line(`val Sim = not(gen_sim)`);
+    }
+    mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
+    const progress = [];
+    if (k.progress?.steps !== undefined) {
+      progress.push(
+        V.forall((x) => {
+          const pending = sub(k.progress.pending, { g: "gen_ag", e: V.get("gen_ae", x), k: "k" });
+          return `${k.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`;
+        }),
+      );
+    }
+    if (k.progress?.globalSteps !== undefined) {
+      const pending = sub(k.progress.globalPending, { g: "gen_ag", k: "k" });
+      progress.push(`${k.progress.globalSteps}.forall(k => (${pending}).leadsTo(not(${pending})))`);
+    }
+    if (progress.length > 0)
+      mod.line(`temporal P = fairness implies and { ${progress.join(", ")} }`);
+    mod.line(`temporal noDeadEnd = always(enabled(step))`);
+    mod.line(`temporal fairnessSatisfiable = not(fairness)`);
+    const witnesses = entries(c.properties?.witnesses);
+    for (const [w, t] of witnesses) {
+      mod.line(
+        `val W_${w} = ${V.forall((x) => sub(t, { g: "gen_cg", e: V.get("gen_ce", x), c: "gen_ag", d: V.get("gen_ae", x) }))}`,
+      );
+    }
+    const id = `${cName}/${aName}`;
+    const checks = [
+      { name: `R:${id}`, invariant: "R" },
+      { name: `L:${cName}`, invariant: "L" },
+      ...(abstract ? [] : [{ name: `Sim:${id}`, invariant: "Sim" }]),
+      ...(progress.length === 0 ? [] : [{ name: `P:${id}`, temporal: "P" }]),
+      { name: `V:${id}:noDeadEnd`, temporal: "noDeadEnd" },
+      { name: `V:${id}:fairness`, temporal: "fairnessSatisfiable", expect: "violation" },
+      ...witnesses.map(([w]) => ({
+        name: `W:${id}:${w}`,
+        invariant: `W_${w}`,
+        expect: "violation",
+      })),
+    ];
+    return { name, text: mod.text(), checks, abstract };
   }
-  if (k.progress?.globalSteps !== undefined) {
-    const pending = sub(k.progress.globalPending, { g: "gen_ag", k: "k" });
-    progress.push(`${k.progress.globalSteps}.forall(k => (${pending}).leadsTo(not(${pending})))`);
-  }
-  if (progress.length > 0) mod.line(`temporal P = fairness implies and { ${progress.join(", ")} }`);
-  mod.line(`temporal noDeadEnd = always(enabled(step))`);
-  mod.line(`temporal fairnessSatisfiable = not(fairness)`);
-  const witnesses = entries(c.properties?.witnesses);
-  for (const [w, t] of witnesses) {
-    mod.line(
-      `val W_${w} = ${V.forall((x) => sub(t, { g: "gen_cg", e: V.get("gen_ce", x), c: "gen_ag", d: V.get("gen_ae", x) }))}`,
-    );
-  }
-  void leaseNames;
 
-  const id = `${cName}/${aName}`;
-  const checks = [
-    { name: `R:${id}`, invariant: "R" },
-    { name: `L:${cName}`, invariant: "L" },
-    ...(progress.length === 0 ? [] : [{ name: `P:${id}`, temporal: "P" }]),
-    { name: `V:${id}:noDeadEnd`, temporal: "noDeadEnd" },
-    { name: `V:${id}:fairness`, temporal: "fairnessSatisfiable", expect: "violation" },
-    ...witnesses.map(([w]) => ({ name: `W:${id}:${w}`, invariant: `W_${w}`, expect: "violation" })),
-  ];
-  return { name, text: mod.text(), checks, abstract };
+  // The initial states: the concrete one projects onto the abstract one (checked in Sim's init).
+  const concrete = instance(variant(false), steps(variant(false)), base);
+  const abstractMod = instance(absV, absSteps, `${base}_abstract`);
+  return [{ name: sm.name, text: sm.text(), checks: [], helper: true }, concrete, abstractMod];
+}
+
+/** Each port's messages about a lease and its global ones are told apart: their universes are disjoint. */
+function universeChecks(m, c, k, assumptions) {
+  const checks = [];
+  const disjoint = (a, b) =>
+    a === undefined || b === undefined ? "true" : `${a}.intersect(${b}) == Set()`;
+  for (const p of Object.values(k.out ?? {})) checks.push(disjoint(p.universe, p.globalUniverse));
+  for (const [, a] of assumptions) checks.push(disjoint(a.universe, a.globalUniverse));
+  return checks;
 }
 
 // ---------------------------------------------------------------------------
 // S: the contracts composed, with the assumptions and observers
+//
+// As for R, three modules: the abstract steps as pure functions, the
+// abstract instance, and the concrete one, which checks that each of its
+// steps maps onto an abstract step for every representative lease: a step
+// about lease `i`, or global, onto the abstract step with the same message;
+// a step about another lease onto a stutter.
 
-export function systemModule(m, prefix, abstract) {
-  const V = variant(abstract);
-  const name = `S_${prefix}${abstract ? "_abstract" : ""}`;
+export function systemModules(m, prefix) {
+  const base = `S_${prefix}`;
   const contracts = entries(m.contracts);
   const observers = entries(m.observers);
-  // Which assumption monitors each link, at its reader: that of the component refining the reader.
   const assumed = new Map();
   for (const c of Object.values(m.components ?? {})) {
     for (const contract of c.contracts) {
@@ -571,282 +731,429 @@ export function systemModule(m, prefix, abstract) {
       }
     }
   }
-  const imports = new Set([
-    ...(m.modules?.vocabulary ?? []),
-    ...contracts.map(([, k]) => k.module),
-    ...[...assumed.values()].map((a) => a.module),
-    ...observers.map(([, o]) => o.module),
-  ]);
-  const mod = new Module(name, imports);
-  if (!abstract) {
-    for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
-    mod.line(`pure val LEASES = ${m.constants?.N === undefined ? "Set(0)" : "0.to(N - 1)"}`);
-  }
-  mod.line(`/** A message on a link: about lease \`to\`, or global (-1). */`);
+  const partImports = [
+    ...new Set([
+      ...(m.modules?.vocabulary ?? []),
+      ...contracts.map(([, k]) => k.module),
+      ...[...assumed.values()].map((a) => a.module),
+      ...observers.map(([, o]) => o.module),
+    ]),
+  ];
   const linkOf = (part, dir, port) =>
     entries(m.links).find(([, l]) => l[dir === "out" ? "from" : "to"] === `${part}.${port}`)[0];
   const typeOf = (link) => {
     const [part, port] = m.links[link].from.split(".");
     return m.contracts[part].out[port].type;
   };
+  // [name, type, init(V), kind]: kind "entry" (indexed), "link", "broke", or shared.
+  const fields = [];
   for (const [k, c] of contracts) {
-    mod.variable(`gen_p_${k}_g`, c.shared.type);
-    mod.variable(`gen_p_${k}_e`, V.mapType(entryOf(c).type));
+    fields.push([`gen_p_${k}_g`, c.shared.type, () => c.shared.init]);
+    fields.push([`gen_p_${k}_e`, entryOf(c).type, (V) => V.init(entryOf(c).init), "entry"]);
   }
   for (const link of Object.keys(m.links ?? {})) {
-    mod.variable(`gen_l_${link}`, `List[{ to: int, m: ${typeOf(link)} }]`);
+    fields.push([`gen_l_${link}`, `List[{ to: int, m: ${typeOf(link)} }]`, () => "List()", "link"]);
   }
   for (const [link, a] of assumed) {
-    mod.variable(`gen_m_${link}_g`, a.shared.type);
-    mod.variable(`gen_m_${link}_e`, V.mapType(entryOf(a).type));
-    mod.variable(`gen_broke_${link}`, "bool");
+    fields.push([`gen_m_${link}_g`, a.shared.type, () => a.shared.init]);
+    fields.push([`gen_m_${link}_e`, entryOf(a).type, (V) => V.init(entryOf(a).init), "entry"]);
+    fields.push([`gen_broke_${link}`, "bool", () => "false", "broke"]);
   }
   for (const [o, ob] of observers) {
-    mod.variable(`gen_o_${o}_g`, ob.shared.type);
-    mod.variable(`gen_o_${o}_e`, V.mapType(entryOf(ob).type));
+    fields.push([`gen_o_${o}_g`, ob.shared.type, () => ob.shared.init]);
+    fields.push([`gen_o_${o}_e`, entryOf(ob).type, (V) => V.init(entryOf(ob).init), "entry"]);
   }
-  mod.line(`val vars = (${mod.vars.join(", ")})`);
-  mod.line();
-  const init = {};
-  for (const [k, c] of contracts) {
-    init[`gen_p_${k}_g`] = c.shared.init;
-    init[`gen_p_${k}_e`] = V.init(entryOf(c).init);
-  }
-  for (const link of Object.keys(m.links ?? {})) init[`gen_l_${link}`] = "List()";
-  for (const [link, a] of assumed) {
-    init[`gen_m_${link}_g`] = a.shared.init;
-    init[`gen_m_${link}_e`] = V.init(entryOf(a).init);
-    init[`gen_broke_${link}`] = "false";
-  }
-  for (const [o, ob] of observers) {
-    init[`gen_o_${o}_g`] = ob.shared.init;
-    init[`gen_o_${o}_e`] = V.init(entryOf(ob).init);
-  }
-  mod.line(`action init = ${mod.assign(init)}`);
 
-  /** Updates of the observers tapping `link` at `event`, for a message about `x` (or global if null). */
-  const taps = (link, event, x, msg) => {
-    const set = {};
-    for (const [o, ob] of observers) {
-      const t = ob.taps?.[link]?.[event];
-      if (t === undefined) continue;
-      if (x === null) {
-        if (t.global !== undefined)
-          set[`gen_o_${o}_g`] = sub(t.global, { g: `gen_o_${o}_g`, m: msg });
-      } else if (t.about !== undefined) {
-        set[`gen_o_${o}_e`] = V.set(
-          `gen_o_${o}_e`,
-          x,
-          sub(t.about, { e: V.get(`gen_o_${o}_e`, x), m: msg }),
-        );
+  /** The steps of a variant; in the concrete one, sends and fair steps name a lease `x`. */
+  function steps(V) {
+    const abstract = V.abstract;
+    const x = abstract ? "0" : "x";
+    const ent = (name, at) => V.get(name, at);
+    const taps = (link, event, at, msg) => {
+      const set = {};
+      for (const [o, ob] of observers) {
+        const t = ob.taps?.[link]?.[event];
+        if (t === undefined) continue;
+        if (at === null) {
+          if (t.global !== undefined)
+            set[`gen_o_${o}_g`] = sub(t.global, { g: `gen_o_${o}_g`, m: msg });
+        } else if (t.about !== undefined) {
+          set[`gen_o_${o}_e`] = V.set(
+            `gen_o_${o}_e`,
+            at,
+            sub(t.about, { e: ent(`gen_o_${o}_e`, at), m: msg }),
+          );
+        }
       }
-    }
-    return set;
-  };
-  /** Updates of assumption monitors on links into contract `kName` that observe its port `port`. */
-  const observes = (kName, port, x, msg) => {
-    const set = {};
-    for (const [into, a] of assumed) {
-      const t = a.observes?.[port];
-      if (t === undefined || m.links[into].to.split(".")[0] !== kName) continue;
-      if (x === null) {
-        if (t.global !== undefined)
-          set[`gen_m_${into}_g`] = sub(t.global, { g: `gen_m_${into}_g`, m: msg });
-      } else if (t.about !== undefined) {
-        set[`gen_m_${into}_e`] = V.set(
-          `gen_m_${into}_e`,
-          x,
-          sub(t.about, { e: V.get(`gen_m_${into}_e`, x), m: msg }),
-        );
+      return set;
+    };
+    const observes = (kName, port, at, msg) => {
+      const set = {};
+      for (const [into, a] of assumed) {
+        const t = a.observes?.[port];
+        if (t === undefined || m.links[into].to.split(".")[0] !== kName) continue;
+        if (at === null) {
+          if (t.global !== undefined)
+            set[`gen_m_${into}_g`] = sub(t.global, { g: `gen_m_${into}_g`, m: msg });
+        } else if (t.about !== undefined) {
+          set[`gen_m_${into}_e`] = V.set(
+            `gen_m_${into}_e`,
+            at,
+            sub(t.about, { e: ent(`gen_m_${into}_e`, at), m: msg }),
+          );
+        }
       }
-    }
-    return set;
-  };
-
-  const actions = [];
-  const fair = ["true"];
-  const x = abstract ? "0" : "x";
-  const ent = (name, at) => V.get(name, at);
-  for (const [kName, k] of contracts) {
-    const g = `gen_p_${kName}_g`;
-    const e = `gen_p_${kName}_e`;
-    // Reading.
-    for (const [port, p] of entries(k.in)) {
-      const link = linkOf(kName, "in", port);
-      const l = `gen_l_${link}`;
-      const a = assumed.get(link);
-      // About a lease.
-      const about = {
-        [l]: `${l}.tail()`,
-        ...(p.about === undefined
-          ? {}
-          : { [e]: V.set(e, "f.to", sub(p.about, { e: ent(e, "f.to"), m: "f.m" })) }),
-        ...taps(link, "read", "f.to", "f.m"),
-      };
-      if (a !== undefined) {
-        about[`gen_m_${link}_e`] = V.set(
-          `gen_m_${link}_e`,
-          "f.to",
-          a.sent === undefined
-            ? ent(`gen_m_${link}_e`, "f.to")
-            : sub(a.sent, { e: ent(`gen_m_${link}_e`, "f.to"), m: "f.m" }),
-        );
-        about[`gen_broke_${link}`] =
-          `(gen_broke_${link} or not(${a.may === undefined ? "false" : sub(a.may, { g: `gen_m_${link}_g`, e: ent(`gen_m_${link}_e`, "f.to"), m: "f.m" })}))`;
-      }
-      const global = {
-        [l]: `${l}.tail()`,
-        ...(p.global === undefined ? {} : { [g]: sub(p.global, { g, m: "f.m" }) }),
-        ...taps(link, "read", null, "f.m"),
-      };
-      if (a !== undefined) {
-        global[`gen_m_${link}_g`] =
-          a.sentGlobal === undefined
-            ? `gen_m_${link}_g`
-            : sub(a.sentGlobal, { g: `gen_m_${link}_g`, m: "f.m" });
-        global[`gen_broke_${link}`] =
-          `(gen_broke_${link} or not(${a.mayGlobal === undefined ? "false" : sub(a.mayGlobal, { g: `gen_m_${link}_g`, m: "f.m" })}))`;
-      }
-      const fix = (s) => (abstract ? s.replaceAll("(f.to)", "") : s);
-      void fix;
-      mod.line(`action ${kName}_${port}_read = all {`);
-      mod.line(`  ${l}.length() > 0,`);
-      mod.line(`  val f = ${l}.head()`);
-      mod.line(`  if (f.to == -1) ${mod.assign(global)} else ${mod.assign(about)},`);
-      mod.line(`}`);
-      actions.push(`${kName}_${port}_read`);
-      fair.push(`weakFair(${kName}_${port}_read, vars)`);
-    }
-    // Sending.
-    for (const [port, p] of entries(k.out)) {
-      const link = linkOf(kName, "out", port);
-      const l = `gen_l_${link}`;
-      if (p.may !== undefined) {
-        const set = {
-          [e]: V.set(e, x, sub(p.sent, { e: ent(e, x), m: "m" })),
-          [l]: `${l}.append({ to: ${x}, m: m })`,
-          ...taps(link, "send", x, "m"),
-          ...observes(kName, port, x, "m"),
+      return set;
+    };
+    const out = [];
+    for (const [kName, k] of contracts) {
+      const g = `gen_p_${kName}_g`;
+      const e = `gen_p_${kName}_e`;
+      for (const [port, p] of entries(k.in)) {
+        const link = linkOf(kName, "in", port);
+        const l = `gen_l_${link}`;
+        const a = assumed.get(link);
+        const at = "f.to";
+        const about = {
+          [l]: `${l}.tail()`,
+          ...(p.about === undefined
+            ? {}
+            : { [e]: V.set(e, at, sub(p.about, { e: ent(e, at), m: "f.m" })) }),
+          ...taps(link, "read", at, "f.m"),
         };
-        const params = abstract ? "m" : "x, m";
-        mod.line(`action ${kName}_${port}_send_of(${params}) = all {`);
-        mod.line(`  ${sub(p.may, { g, e: ent(e, x), m: "m" })},`);
-        mod.line(`  ${mod.assign(set)},`);
-        mod.line(`}`);
-        mod.line(
-          abstract
-            ? `action ${kName}_${port}_send = { nondet m = ${p.universe}.oneOf() ${kName}_${port}_send_of(m) }`
-            : `action ${kName}_${port}_send = { nondet x = LEASES.oneOf() nondet m = ${p.universe}.oneOf() ${kName}_${port}_send_of(x, m) }`,
-        );
-        actions.push(`${kName}_${port}_send`);
-      }
-      if (p.mayGlobal !== undefined) {
-        const set = {
-          [g]: sub(p.sentGlobal, { g, m: "m" }),
-          [l]: `${l}.append({ to: -1, m: m })`,
-          ...taps(link, "send", null, "m"),
-          ...observes(kName, port, null, "m"),
+        if (a !== undefined) {
+          if (a.sent !== undefined) {
+            about[`gen_m_${link}_e`] = V.set(
+              `gen_m_${link}_e`,
+              at,
+              sub(a.sent, { e: ent(`gen_m_${link}_e`, at), m: "f.m" }),
+            );
+          }
+          about[`gen_broke_${link}`] =
+            `(gen_broke_${link} or not(${a.may === undefined ? "false" : sub(a.may, { g: `gen_m_${link}_g`, e: ent(`gen_m_${link}_e`, at), m: "f.m" })}))`;
+        }
+        const global = {
+          [l]: `${l}.tail()`,
+          ...(p.global === undefined ? {} : { [g]: sub(p.global, { g, m: "f.m" }) }),
+          ...taps(link, "read", null, "f.m"),
         };
-        mod.line(`action ${kName}_${port}_sendG_of(m) = all {`);
-        mod.line(`  ${sub(p.mayGlobal, { g, m: "m" })},`);
-        mod.line(`  ${mod.assign(set)},`);
-        mod.line(`}`);
-        mod.line(
-          `action ${kName}_${port}_sendG = { nondet m = ${p.globalUniverse}.oneOf() ${kName}_${port}_sendG_of(m) }`,
-        );
-        actions.push(`${kName}_${port}_sendG`);
+        if (a !== undefined) {
+          if (a.sentGlobal !== undefined)
+            global[`gen_m_${link}_g`] = sub(a.sentGlobal, { g: `gen_m_${link}_g`, m: "f.m" });
+          global[`gen_broke_${link}`] =
+            `(gen_broke_${link} or not(${a.mayGlobal === undefined ? "false" : sub(a.mayGlobal, { g: `gen_m_${link}_g`, m: "f.m" })}))`;
+        }
+        const set = {};
+        for (const v of new Set([...Object.keys(about), ...Object.keys(global)])) {
+          set[v] = `if (f.to == -1) ${global[v] ?? v} else ${about[v] ?? v}`;
+        }
+        out.push({
+          name: `${kName}_${port}_read`,
+          picks: [["gen_u", "Set(0)"]],
+          guard: `${l}.length() > 0`,
+          binds: [`val f = ${l}.head()`],
+          set,
+          fair: [],
+          sim: abstract
+            ? undefined
+            : (i) =>
+                `if (${l}.head().to == -1 or ${l}.head().to == ${i}) ${simCheck(`${kName}_${port}_read`, i, "{ f_gen_u: 0 }")} else ${stutter(i)}`,
+        });
+      }
+      for (const [port, p] of entries(k.out)) {
+        const link = linkOf(kName, "out", port);
+        const l = `gen_l_${link}`;
+        if (p.may !== undefined) {
+          out.push({
+            name: `${kName}_${port}_send`,
+            picks: [...(abstract ? [] : [["x", "LEASES"]]), ["m", p.universe]],
+            guard: sub(p.may, { g, e: ent(e, x), m: "m" }),
+            binds: [],
+            set: {
+              [e]: V.set(e, x, sub(p.sent, { e: ent(e, x), m: "m" })),
+              [l]: `${l}.append({ to: ${x}, m: m })`,
+              ...taps(link, "send", x, "m"),
+              ...observes(kName, port, x, "m"),
+            },
+            sim: abstract
+              ? undefined
+              : (i) =>
+                  `if (x == ${i}) ${simCheck(`${kName}_${port}_send`, i, "{ f_m: m }")} else ${stutter(i)}`,
+          });
+        }
+        if (p.mayGlobal !== undefined) {
+          out.push({
+            name: `${kName}_${port}_sendG`,
+            picks: [["m", p.globalUniverse]],
+            guard: sub(p.mayGlobal, { g, m: "m" }),
+            binds: [],
+            set: {
+              [g]: sub(p.sentGlobal, { g, m: "m" }),
+              [l]: `${l}.append({ to: -1, m: m })`,
+              ...taps(link, "send", null, "m"),
+              ...observes(kName, port, null, "m"),
+            },
+            sim: abstract ? undefined : (i) => simCheck(`${kName}_${port}_sendG`, i, "{ f_m: m }"),
+          });
+        }
       }
     }
-    // Fair steps.
-    const pr = k.progress;
-    if (pr?.steps !== undefined) {
-      const params = abstract ? "k" : "x, k";
-      const sends = Object.entries(pr.answers ?? {}).map(
-        ([port, t]) =>
-          `{ nondet m = ${sub(t, { g, e: ent(e, x), k: "k" })}.oneOf() ${kName}_${port}_send_of(${abstract ? "m" : "x, m"}) }`,
-      );
-      mod.line(
-        `action ${kName}_step_of(${params}) = all { ${sub(pr.pending, { g, e: ent(e, x), k: "k" })}, any { ${sends.join(", ")} } }`,
-      );
-      fair.push(
-        abstract
-          ? `${pr.steps}.forall(k => weakFair(${kName}_step_of(k), vars))`
-          : `LEASES.forall(x => ${pr.steps}.forall(k => weakFair(${kName}_step_of(x, k), vars)))`,
-      );
-    }
-    if (pr?.globalSteps !== undefined) {
-      const sends = Object.entries(pr.globalAnswers ?? {}).map(
-        ([port, t]) =>
-          `{ nondet m = ${sub(t, { g, k: "k" })}.oneOf() ${kName}_${port}_sendG_of(m) }`,
-      );
-      mod.line(
-        `action ${kName}_gstep_of(k) = all { ${sub(pr.globalPending, { g, k: "k" })}, any { ${sends.join(", ")} } }`,
-      );
-      fair.push(`${pr.globalSteps}.forall(k => weakFair(${kName}_gstep_of(k), vars))`);
-    }
-  }
-  const finals = contracts.map(([kName, k]) => sub(k.final, { g: `gen_p_${kName}_g` }));
-  mod.line(`/** Every part may stop here: nothing more happens. */`);
-  mod.line(`action finished = all { ${finals.join(", ")}, ${mod.assign({})} }`);
-  actions.push("finished");
-  mod.line(`action step = any { ${actions.join(", ")} }`);
-  mod.line();
-
-  mod.line(
-    `val A = and { true, ${[...assumed.keys()].map((link) => `not(gen_broke_${link})`).join(", ")} }`,
-  );
-  const invariants = observers.flatMap(([o, ob]) =>
-    entries(ob.invariants).map(([, t]) =>
-      V.forall((y) => sub(t, { g: `gen_o_${o}_g`, e: V.get(`gen_o_${o}_e`, y) })),
-    ),
-  );
-  const formed = contracts.flatMap(([kName, k]) => [
-    V.forall((y) => wellFormedAbout(k, `gen_p_${kName}_g`, V.get(`gen_p_${kName}_e`, y))),
-    wellFormedGlobal(k, `gen_p_${kName}_g`),
-  ]);
-  mod.line(`val S = and { true, ${[...invariants, ...formed].join(", ")} }`);
-  mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
-  const progress = observers
-    .filter(([, ob]) => ob.progress !== undefined)
-    .flatMap(([o, ob]) => {
-      const out = [];
-      if (ob.progress.steps !== undefined) {
-        out.push(
-          V.forall((y) => {
-            const pending = sub(ob.progress.pending, {
-              g: `gen_o_${o}_g`,
-              e: V.get(`gen_o_${o}_e`, y),
-              k: "k",
-            });
-            return `${ob.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`;
-          }),
-        );
-      }
-      if (ob.progress.globalSteps !== undefined) {
-        const pending = sub(ob.progress.globalPending, { g: `gen_o_${o}_g`, k: "k" });
-        out.push(`${ob.progress.globalSteps}.forall(k => (${pending}).leadsTo(not(${pending})))`);
-      }
-      return out;
+    const finals = contracts
+      .map(([kName, k]) => sub(k.final, { g: `gen_p_${kName}_g` }))
+      .join(" and ");
+    out.push({
+      name: "finished",
+      picks: [["gen_u", "Set(0)"]],
+      guard: finals,
+      binds: [],
+      set: {},
+      sim: abstract ? undefined : (i) => simCheck("finished", i, "{ f_gen_u: 0 }"),
     });
-  mod.line(`temporal progress = fairness implies and { true, ${progress.join(", ")} }`);
-  mod.line(`temporal noDeadEnd = always(enabled(step))`);
-  mod.line(`temporal fairnessSatisfiable = not(fairness)`);
-  const witnesses = observers.flatMap(([o, ob]) =>
-    entries(ob.witnesses).map(([w, t]) => [
-      `${o}:${w}`,
-      `W_${o}_${w}`,
-      V.forall((y) => sub(t, { g: `gen_o_${o}_g`, e: V.get(`gen_o_${o}_e`, y) })),
-    ]),
-  );
-  for (const [, def, text] of witnesses) mod.line(`val ${def} = ${text}`);
+    return out;
+  }
 
-  const checks = [
-    { name: "A", invariant: "A" },
-    { name: "S", invariant: "S" },
-    { name: "S:progress", temporal: "progress" },
-    { name: "V:S:noDeadEnd", temporal: "noDeadEnd" },
-    { name: "V:S:fairness", temporal: "fairnessSatisfiable", expect: "violation" },
-    ...witnesses.map(([w, def]) => ({ name: `W:S:${w}`, invariant: def, expect: "violation" })),
-  ];
-  return { name, text: mod.text(), checks, abstract };
+  /** The fair steps of every contract: a guarded send of one of its answers. */
+  function fairSteps(V, mod) {
+    const abstract = V.abstract;
+    const fair = ["true"];
+    const actions = [];
+    for (const [kName, k] of contracts) {
+      const g = `gen_p_${kName}_g`;
+      const e = `gen_p_${kName}_e`;
+      const pr = k.progress;
+      if (pr?.steps !== undefined) {
+        const at = abstract ? "0" : "x";
+        const params = abstract ? "k" : "x, k";
+        const sends = Object.entries(pr.answers ?? {}).map(([port, t]) => {
+          const name = `${kName}_${port}_send`;
+          const w = abstract ? "{ f_m: m }" : "{ f_x: x, f_m: m }";
+          return `{ nondet m = ${sub(t, { g, e: V.get(e, at), k: "k" })}.oneOf() ${run(name, w, abstract)} }`;
+        });
+        mod.line(
+          `action ${kName}_step_of(${params}) = all { ${sub(pr.pending, { g, e: V.get(e, at), k: "k" })}, any { ${sends.join(", ")} } }`,
+        );
+        fair.push(
+          abstract
+            ? `${pr.steps}.forall(k => weakFair(${kName}_step_of(k), vars))`
+            : `LEASES.forall(x => ${pr.steps}.forall(k => weakFair(${kName}_step_of(x, k), vars)))`,
+        );
+        actions.push(
+          abstract
+            ? `{ nondet k = ${pr.steps}.oneOf() ${kName}_step_of(k) }`
+            : `{ nondet x = LEASES.oneOf() nondet k = ${pr.steps}.oneOf() ${kName}_step_of(x, k) }`,
+        );
+      }
+      if (pr?.globalSteps !== undefined) {
+        const sends = Object.entries(pr.globalAnswers ?? {}).map(
+          ([port, t]) =>
+            `{ nondet m = ${sub(t, { g, k: "k" })}.oneOf() ${run(`${kName}_${port}_sendG`, "{ f_m: m }", abstract)} }`,
+        );
+        mod.line(
+          `action ${kName}_gstep_of(k) = all { ${sub(pr.globalPending, { g, k: "k" })}, any { ${sends.join(", ")} } }`,
+        );
+        fair.push(`${pr.globalSteps}.forall(k => weakFair(${kName}_gstep_of(k), vars))`);
+      }
+    }
+    return fair;
+  }
+
+  /** A step `name` with picks `w`, as an action of the instance. */
+  let run = () => "";
+
+  function simCheck(name, i, w) {
+    return `{ val pre = gen_proj(gen_pre, ${i}) val w = ${w} in_${name}(pre, w) and ok_${name}(pre, w) and gen_same(next_${name}(pre, w), gen_proj(gen_post, ${i})) }`;
+  }
+  function stutter(i) {
+    return `gen_same(gen_proj(gen_pre, ${i}), gen_proj(gen_post, ${i}))`;
+  }
+
+  const absType = `{ ${fields.map(([f, t]) => `${f}: ${t}`).join(", ")} }`;
+  const record = (set) => `{ ${fields.map(([f]) => `${f}: ${set[f] ?? f}`).join(", ")} }`;
+  const stateBinds = (s) => fields.map(([f]) => `val l${f} = gen_abs(${s}).${f}`).join("\n    ");
+  const fieldNames = new RegExp(`(?<![.\\w])(${fields.map(([f]) => f).join("|")})(?![\\w:])`, "g");
+  const local = (text) => text.replace(fieldNames, "l$1");
+
+  const absV = variant(true);
+  const absSteps = steps(absV);
+  const sm = new Module(`${base}_steps`, partImports);
+  sm.line(`type GenAbs = ${absType}`);
+  sm.line(
+    `/** Gives an abstract state its type, which Quint can't infer from a field access alone. */`,
+  );
+  sm.line(`pure def gen_abs(s: GenAbs): GenAbs = s`);
+  sm.line(
+    `/** Starts a body with a name: one starting with a parenthesis would continue the binding before it as a call. */`,
+  );
+  sm.line(`pure def gen_v(x) = x`);
+  sm.line(`/** Two abstract states agree but on whether a check failed. */`);
+  sm.line(
+    `pure def gen_same(a: GenAbs, b: GenAbs): bool = ${fields
+      .filter(([, , , kind]) => kind !== "broke")
+      .map(([f]) => `a.${f} == b.${f}`)
+      .join(" and ")}`,
+  );
+  for (const st of absSteps) {
+    sm.line(`pure def dom_${st.name}(s) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  gen_v(${local(enumerate(st.picks, "true"))})`);
+    sm.line(`}`);
+    sm.line(`pure def in_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks)}`);
+    sm.line(`  gen_v(${local(member(st.picks, "true"))})`);
+    sm.line(`}`);
+    sm.line(`pure def ok_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks, st.guard)}`);
+    sm.line(`  gen_v(${local(st.guard)})`);
+    sm.line(`}`);
+    sm.line(`pure def next_${st.name}(s, p) = {`);
+    sm.line(`  ${stateBinds("s")}`);
+    sm.line(`  ${bindPicks(st.picks, [...st.binds, record(st.set)].join(" "))}`);
+    for (const b of st.binds) sm.line(`  ${local(b)}`);
+    sm.line(`  gen_v(${local(record(st.set))})`);
+    sm.line(`}`);
+  }
+
+  function instance(V, stepsOf, name) {
+    const abstract = V.abstract;
+    const mod = new Module(name, partImports);
+    mod.lines.push(`  import ${base}_steps.* from "./${base}_steps"`);
+    if (!abstract) {
+      for (const [constant, type] of entries(m.constants)) mod.line(`const ${constant}: ${type}`);
+      mod.line(`pure val LEASES = ${m.constants?.N === undefined ? "Set(0)" : "0.to(N - 1)"}`);
+    }
+    for (const [f, t, , kind] of fields) mod.variable(f, kind === "entry" ? V.mapType(t) : t);
+    if (!abstract) mod.variable("gen_sim", "bool");
+    mod.line(`val vars = (${mod.vars.join(", ")})`);
+    const init = Object.fromEntries(fields.map(([f, , i]) => [f, i(V)]));
+    if (!abstract) {
+      const absInit = `{ ${fields.map(([f, , i]) => `${f}: ${i(absV)}`).join(", ")} }`;
+      init.gen_sim = `not(LEASES.forall(i => gen_same(gen_proj(${record(init)}, i), ${absInit})))`;
+    }
+    mod.line(`action init = ${mod.assign(init)}`);
+    mod.line(`val gen_state = ${record({})}`);
+    if (!abstract) {
+      mod.line(
+        `/** The abstract state of representative lease \`i\`: its entries, and the messages about it or global, renumbered. */`,
+      );
+      const proj = fields.map(([f, , , kind]) => {
+        if (kind === "entry") return `${f}: s.${f}.get(i)`;
+        if (kind === "link") {
+          return `${f}: s.${f}.select(gen_fr => gen_fr.to == -1 or gen_fr.to == i).foldl(List(), (gen_acc, gen_fr) => gen_acc.append({ to: if (gen_fr.to == -1) -1 else 0, m: gen_fr.m }))`;
+        }
+        return `${f}: s.${f}`;
+      });
+      mod.line(`pure def gen_proj(s, i) = { ${proj.join(", ")} }`);
+    }
+    const byName = Object.fromEntries(stepsOf.map((st) => [st.name, st]));
+    run = (stepName, w, isAbstract) => {
+      const st = byName[stepName];
+      if (isAbstract) {
+        return `all { in_${stepName}(gen_state, ${w}), ok_${stepName}(gen_state, ${w}), ${mod.assign(Object.fromEntries(fields.map(([f]) => [f, `next_${stepName}(gen_state, ${w}).${f}`])))} }`;
+      }
+      // Concrete: bind the picks from `w`, then the step's guard, and the check.
+      return `{ val p = ${w} ${bindPicks(st.picks)} ${concreteBody(st)} }`;
+    };
+    const concreteBody = (st) => {
+      const lines = [`all {`, `  ${st.guard},`];
+      for (const b of st.binds) lines.push(`  ${b}`);
+      lines.push(`  val gen_pre = gen_state`);
+      lines.push(`  val gen_post = ${record(st.set)}`);
+      const sim = st.sim === undefined ? "true" : `LEASES.forall(i => ${st.sim("i")})`;
+      lines.push(
+        `  ${mod.assign({ ...Object.fromEntries(fields.map(([f]) => [f, `gen_post.${f}`])), gen_sim: `(gen_sim or not(${sim}))` })},`,
+      );
+      lines.push(`}`);
+      return lines.join("\n    ");
+    };
+    const actions = [];
+    for (const st of stepsOf) {
+      if (abstract) {
+        mod.line(
+          `action ${st.name} = { nondet p = dom_${st.name}(gen_state).oneOf() ${run(st.name, "p", true)} }`,
+        );
+      } else {
+        mod.line(
+          `action ${st.name} = {\n    nondet p = ${enumerate(st.picks, "true")}.oneOf()\n    ${bindPicks(st.picks)}\n    ${concreteBody(st)}\n  }`,
+        );
+      }
+      actions.push(st.name);
+    }
+    // Reads are fair: the reader reads each message.
+    const fair = fairSteps(V, mod);
+    for (const st of stepsOf.filter((s) => s.name.endsWith("_read")))
+      fair.push(`weakFair(${st.name}, vars)`);
+    mod.line(`action step = any { ${actions.join(", ")} }`);
+    mod.line();
+    mod.line(
+      `val A = and { true, ${[...assumed.keys()].map((link) => `not(gen_broke_${link})`).join(", ")} }`,
+    );
+    const invariants = observers.flatMap(([o, ob]) =>
+      entries(ob.invariants).map(([, t]) =>
+        V.forall((y) => sub(t, { g: `gen_o_${o}_g`, e: V.get(`gen_o_${o}_e`, y) })),
+      ),
+    );
+    const formed = contracts.flatMap(([kName, k]) => [
+      V.forall((y) => wellFormedAbout(k, `gen_p_${kName}_g`, V.get(`gen_p_${kName}_e`, y))),
+      wellFormedGlobal(k, `gen_p_${kName}_g`),
+    ]);
+    const disjoint = contracts.flatMap(([, k]) =>
+      Object.values(k.out ?? {}).map((p) =>
+        p.universe === undefined || p.globalUniverse === undefined
+          ? "true"
+          : `${p.universe}.intersect(${p.globalUniverse}) == Set()`,
+      ),
+    );
+    mod.line(`val S = and { true, ${[...invariants, ...formed, ...disjoint].join(", ")} }`);
+    if (!abstract) mod.line(`val Sim = not(gen_sim)`);
+    mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
+    const progress = observers
+      .filter(([, ob]) => ob.progress !== undefined)
+      .flatMap(([o, ob]) => {
+        const res = [];
+        if (ob.progress.steps !== undefined) {
+          res.push(
+            V.forall((y) => {
+              const pending = sub(ob.progress.pending, {
+                g: `gen_o_${o}_g`,
+                e: V.get(`gen_o_${o}_e`, y),
+                k: "k",
+              });
+              return `${ob.progress.steps}.forall(k => (${pending}).leadsTo(not(${pending})))`;
+            }),
+          );
+        }
+        if (ob.progress.globalSteps !== undefined) {
+          const pending = sub(ob.progress.globalPending, { g: `gen_o_${o}_g`, k: "k" });
+          res.push(`${ob.progress.globalSteps}.forall(k => (${pending}).leadsTo(not(${pending})))`);
+        }
+        return res;
+      });
+    mod.line(`temporal progress = fairness implies and { true, ${progress.join(", ")} }`);
+    mod.line(`temporal noDeadEnd = always(enabled(step))`);
+    mod.line(`temporal fairnessSatisfiable = not(fairness)`);
+    const witnesses = observers.flatMap(([o, ob]) =>
+      entries(ob.witnesses).map(([w, t]) => [
+        `${o}:${w}`,
+        `W_${o}_${w}`,
+        V.forall((y) => sub(t, { g: `gen_o_${o}_g`, e: V.get(`gen_o_${o}_e`, y) })),
+      ]),
+    );
+    for (const [, def, text] of witnesses) mod.line(`val ${def} = ${text}`);
+    const checks = [
+      { name: "A", invariant: "A" },
+      { name: "S", invariant: "S" },
+      ...(abstract ? [] : [{ name: "Sim:S", invariant: "Sim" }]),
+      { name: "S:progress", temporal: "progress" },
+      { name: "V:S:noDeadEnd", temporal: "noDeadEnd" },
+      { name: "V:S:fairness", temporal: "fairnessSatisfiable", expect: "violation" },
+      ...witnesses.map(([w, def]) => ({ name: `W:S:${w}`, invariant: def, expect: "violation" })),
+    ];
+    return { name, text: mod.text(), checks, abstract };
+  }
+
+  const concreteMod = instance(variant(false), steps(variant(false)), base);
+  const abstractMod = instance(absV, absSteps, `${base}_abstract`);
+  return [{ name: sm.name, text: sm.text(), checks: [], helper: true }, concreteMod, abstractMod];
 }
