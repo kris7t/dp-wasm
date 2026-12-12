@@ -17,8 +17,8 @@ variable {κ ν : Type} [Ord κ] [Std.TransCmp (compare : κ → κ → Ordering
 
 end Quint.Map
 
-/-! A fold over, or an append of, a list chosen by an `if` (what a step sends, when it may send nothing)
-is the `if` of the folds: `simp` then computes each branch's, and `split` decides the `if` once. -/
+/-! A fold over, or an append of, a list chosen by an `if` (what a step sends, when it may send nothing),
+and membership in a set chosen by one (the ids a step confirms), is the `if` of the folds: `simp` then computes each branch's, and `split` decides the `if` once. -/
 
 @[simp] theorem List.foldl_ite {α β : Type} (f : β → α → β) (b : β) (c : Prop) [Decidable c]
     (l₁ l₂ : List α) : List.foldl f b (if c then l₁ else l₂) = if c then List.foldl f b l₁ else List.foldl f b l₂ := by
@@ -30,6 +30,11 @@ is the `if` of the folds: `simp` then computes each branch's, and `split` decide
 
 @[simp] theorem List.ite_append {α : Type} (l : List α) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
     (if c then l₁ else l₂) ++ l = if c then l₁ ++ l else l₂ ++ l := by
+  split <;> rfl
+
+@[simp] theorem Std.ExtTreeSet.mem_ite {α : Type} {cmp : α → α → Ordering} [Std.TransCmp cmp] (x : α)
+    (c : Prop) [Decidable c] (s t : Std.ExtTreeSet α cmp) :
+    x ∈ (if c then s else t) ↔ if c then x ∈ s else x ∈ t := by
   split <;> rfl
 
 open Lean Elab Command in
@@ -100,8 +105,8 @@ elab "parts_instantiate" : tactic => do
   setGoals out
 
 open Lean Meta Elab Tactic in
-/-- Instantiates each hypothesis about every view at the view `v` alone, and drops the hypotheses about
-every view: a component's invariant at its own view is what most steps need, and every other instance
+/-- Instantiates each hypothesis about every view at the view `v` alone (and at the hypothesis that `v`
+is one), and drops the hypotheses about every view: a component's invariant at its own view is what most steps need, and every other instance
 only slows `grind` down. -/
 elab "parts_at_view " v:term : tactic => do
   let mut out := []
@@ -116,7 +121,12 @@ elab "parts_at_view " v:term : tactic => do
         let .forallE _ dom _ _ := (← instantiateMVars d.type) | continue
         if !(← isDefEq dom vt) then continue
         views := views.push d.fvarId
-        let p := mkApp d.toExpr ve
+        let mut p := mkApp d.toExpr ve
+        -- And to a hypothesis that `v` is a view, if the instance asks for one.
+        if let .forallE _ dom _ _ := (← whnfR (← inferType p)) then
+          if let some h ← (← getLCtx).findDeclM? fun e => do
+              if !e.isImplementationDetail && (← isDefEq e.type dom) then return some e else return none then
+            p := mkApp p h.toExpr
         let (_, g2) ← (← g.assert `inst (← inferType p) p).intro1P
         g := g2
       for f in views do g ← g.clear f
@@ -146,7 +156,13 @@ elab "parts_frame " v:ident : tactic => do
           let pos' ← match ← observing? (substCore pos.mvarId pos.fvarId (symm := true)) with
             | some (_, m) => pure m
             | none => pure pos.mvarId
-          next := next ++ [pos', neg.mvarId]
+          -- Both ways round: `simp` uses `¬ i = v` to rewrite `i = v`, not `v = i`.
+          let neg' ← neg.mvarId.withContext do
+            let h := mkFVar neg.fvarId
+            let p ← mkAppM ``Ne.symm #[h]
+            let (_, m) ← (← neg.mvarId.assert `hne (← inferType p) p).intro1P
+            pure m
+          next := next ++ [pos', neg']
         gs := next
       return gs
     out := out ++ gs
@@ -154,11 +170,12 @@ elab "parts_frame " v:ident : tactic => do
 
 /-- What is left of a goal once the hypotheses it needs are in context: takes the goal's implication
 and conjunction apart before anything else (unfolded, they would read as a disjunction), unfolds every
-definition, splits the sums and records of namespace `ns` still mentioned, and the goal's
-conjunction, then splits each conjunct on every `if` and `match`, and closes it with `grind`. `simp_all`
-closes the goal, then each conjunct, where it can (a step about another VM leaves the view as it was), but
-is kept only where it does: it rewrites the hypotheses with one another, and can leave only a fragment of
-the invariant's instance, without the facts `grind` then needs. -/
+definition, splits the sums and records of namespace `ns` still mentioned, simplifies the goal with the
+hypotheses (`simp [*]`: a step about another VM leaves the view as it was, and what it tells the view is
+decided), and closes the case with one `grind`; where that fails, splits the goal's conjunction, each
+conjunct on every `if` and `match`, and closes each with `grind`. The hypotheses themselves are only ever
+simplified on their own: `simp_all` rewrites them with one another, and can leave only a fragment of the
+invariant's instance, without the facts `grind` then needs. -/
 macro "parts_finish " ns:ident : tactic =>
   `(tactic| (
     try simp only [Quint.implies_eq_true, Bool.and_eq_true]
@@ -167,11 +184,13 @@ macro "parts_finish " ns:ident : tactic =>
     all_goals parts_cases $ns
     all_goals (try simp [Quint.List.foldl, Quint.implies_eq_true] at *)
     all_goals intros
-    all_goals (try (simp_all [Quint.List.foldl]; done))
-    all_goals (repeat' apply And.intro)
-    all_goals (try (simp_all [Quint.List.foldl]; done))
-    all_goals (repeat' split) <;> (try simp [Quint.List.foldl] at *)
-    all_goals grind))
+    all_goals (try simp [Quint.List.foldl, *])
+    all_goals (first
+      | grind
+      | (repeat' apply And.intro
+         all_goals (try simp [Quint.List.foldl, *])
+         all_goals (repeat' split) <;> (try simp [Quint.List.foldl] at *)
+         all_goals grind))))
 
 /-- The proof from the invariant at the goal's view `v` alone. -/
 macro "parts_prove_view " ns:ident v:ident : tactic =>
