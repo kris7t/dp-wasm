@@ -54,20 +54,20 @@ function readTypes(modules) {
 }
 
 /**
- * Builds Quint expressions of a type's values within bounds: `ints`, the
- * integers to range over (ids, counters); lists and sets of up to two
- * elements; maps from integers, over any subset of `ints`. `qualify(module)`
- * is the prefix of a name defined in `module`, where it is imported.
+ * Builds Quint expressions of a type's values. `universe(t)`, every value,
+ * its integers from `intSet` (a set expression), its lists and sets of up
+ * to two elements. `arbitrary(t, nd, int)`, one value, symbolically: each
+ * integer any (`int()` picks one), each set, list and map of up to `size`
+ * entries, its elements and keys such picks. `qualify(module)` is the prefix
+ * of a name defined in `module`, where it is imported.
  */
-function values(types, ints, qualify) {
+function values(types, intSet, qualify, size = 0) {
   const resolve = (t) => {
     if (t.kind !== "const") return t;
     const d = types.typedefs.get(t.name);
     if (d === undefined) throw new Error(`no type ${t.name}`);
     return { ...d.type, module: d.module };
   };
-  const unit = (t) => t.kind === "tup" && t.fields.fields.length === 0;
-  const intSet = `Set(${ints.join(", ")})`;
   /** Every value: a set expression. */
   const universe = (t0) => {
     const t = resolve(t0);
@@ -75,6 +75,8 @@ function values(types, ints, qualify) {
       case "bool":
         return "Set(false, true)";
       case "int":
+        if (intSet === undefined)
+          throw new Error("an integer in a type whose values are enumerated");
         return intSet;
       case "rec": {
         const fs = t.fields.fields;
@@ -86,7 +88,7 @@ function values(types, ints, qualify) {
       case "sum": {
         const q = qualify(t.module);
         const parts = t.fields.fields.map((f) =>
-          unit(f.fieldType)
+          isUnit(f.fieldType)
             ? `Set(${q}${f.fieldName})`
             : `${universe(f.fieldType)}.map(gen_y => ${q}${f.fieldName}(gen_y))`,
         );
@@ -107,39 +109,62 @@ function values(types, ints, qualify) {
         throw new Error(`no universe of a ${t.kind}`);
     }
   };
-  /** An arbitrary value: an expression over nondets added through `nd`. */
-  const arbitrary = (t0, nd) => {
+  const upTo = (f) => Array.from({ length: size }, f);
+  /**
+   * An arbitrary value: an expression over nondets added through `nd`, its
+   * integers through `int`, constrained by what it passes to `cond`.
+   * Integers that are elements of a set or keys of a map are picked distinct
+   * and in increasing order: an unordered collection loses nothing by it,
+   * and the solver searches no permutations.
+   */
+  const arbitrary = (t0, nd, int, cond) => {
     const t = resolve(t0);
+    const any = (tt) => arbitrary(tt, nd, int, cond);
+    /** `size` integers, increasing. */
+    const ordered = () => {
+      const ks = upTo(() => int());
+      for (let i = 1; i < ks.length; i++) cond(`${ks[i - 1]} < ${ks[i]}`);
+      return ks;
+    };
     switch (t.kind) {
       case "bool":
+        return nd("Set(false, true)");
       case "int":
-        return nd(universe(t));
+        return int();
       case "rec":
-        return `{ ${t.fields.fields.map((f) => `${f.fieldName}: ${arbitrary(f.fieldType, nd)}`).join(", ")} }`;
+        return `{ ${t.fields.fields.map((f) => `${f.fieldName}: ${any(f.fieldType)}`).join(", ")} }`;
       case "sum": {
         const q = qualify(t.module);
         return nd(
-          `Set(${t.fields.fields.map((f) => (unit(f.fieldType) ? `${q}${f.fieldName}` : `${q}${f.fieldName}(${arbitrary(f.fieldType, nd)})`)).join(", ")})`,
+          `Set(${t.fields.fields.map((f) => (isUnit(f.fieldType) ? `${q}${f.fieldName}` : `${q}${f.fieldName}(${any(f.fieldType)})`)).join(", ")})`,
         );
       }
-      case "set":
-        return nd(`${universe(t.elem)}.powerset()`);
+      case "set": {
+        // Each of `size` elements, in or out.
+        const elems = resolve(t.elem).kind === "int" ? ordered() : upTo(() => any(t.elem));
+        const els = elems.map((e) => [e, nd("Set(false, true)")]);
+        if (els.length === 0) return `Set()`;
+        return `Set(${els.map(([e]) => e).join(", ")}).filter(gen_x => ${els.map(([e, b]) => `(gen_x == ${e} and ${b})`).join(" or ")})`;
+      }
       case "list": {
-        const a = arbitrary(t.elem, nd);
-        const b = arbitrary(t.elem, nd);
-        return nd(`Set(List(), List(${a}), List(${a}, ${b}))`);
+        const els = upTo(() => any(t.elem));
+        const prefixes = [
+          `List()`,
+          ...els.map((_, i) => `List(${els.slice(0, i + 1).join(", ")})`),
+        ];
+        return nd(`Set(${prefixes.join(", ")})`);
       }
       case "fun": {
         if (resolve(t.arg).kind !== "int") throw new Error("a map not from integers");
-        const present = ints.map(() => nd("Set(false, true)"));
-        const vals = ints.map(() => arbitrary(t.res, nd));
-        const has = ints.map((k, i) => `(gen_k == ${String(k)} and ${present[i]})`).join(" or ");
-        const at = ints.reduceRight(
-          (acc, k, i) =>
-            acc === null ? vals[i] : `if (gen_k == ${String(k)}) ${vals[i]} else ${acc}`,
+        // Each of `size` keys, present or not; the first of equal keys gives the value.
+        const ents = ordered().map((k) => [k, nd("Set(false, true)"), any(t.res)]);
+        if (ents.length === 0) return `Map()`;
+        const has = ents.map(([k, b]) => `(gen_k == ${k} and ${b})`).join(" or ");
+        const at = ents.reduceRight(
+          (acc, [k, , val]) => (acc === null ? val : `if (gen_k == ${k}) ${val} else ${acc}`),
           null,
         );
-        return `${intSet}.filter(gen_k => ${has}).mapBy(gen_k => ${at})`;
+        return `Set(${ents.map(([k]) => k).join(", ")}).filter(gen_k => ${has}).mapBy(gen_k => ${at})`;
       }
       default:
         throw new Error(`no arbitrary ${t.kind}`);
@@ -195,30 +220,106 @@ function imports(mod, m, x, qualified) {
   for (const [q, module] of qualified) mod.line(`import ${module} as ${q} from "../../${module}"`);
 }
 
-/** The bounds, the view, and an `init` of arbitrary values for `vars`, [name, type IR, qualifier]. */
+/** The IR of abstraction `x`'s view type: `int`, or a type it defines. */
+const viewType = (x) => (x.view === "int" ? { kind: "int" } : { kind: "const", name: x.view });
+
+/**
+ * Declares `vars` ([name, type IR]) and the view `gen_v`, and an `init` of
+ * arbitrary values of each, symbolically: integers any, collections of up
+ * to the abstraction's `size` entries, the view one `isView` holds of.
+ * Returns `views()`, the views made of the integers of every variable: those
+ * of which a goal assumes the invariant, as Apalache can't assume it of
+ * every integer (assuming fewer instances is sound).
+ */
 function arbitraryInit(mod, types, x, vars, qualify) {
-  const ints = [-1, ...Array.from({ length: x.ids ?? 2 }, (_, i) => i)];
-  const ids = ints.filter((i) => i >= 0);
-  mod.line(`pure val IDS = Set(${ids.join(", ")})`);
+  const all = [...vars, ["gen_v", viewType(x)]];
+  for (const [n, t] of all) mod.line(`var ${n}: ${typeText(t, types, qualify)}`);
   const nondets = [];
   const nd = (set) => {
     const n = `gen_n${String(nondets.length)}`;
     nondets.push(`nondet ${n} = ${set}.oneOf()`);
     return n;
   };
-  const { arbitrary } = values(types, ints, qualify);
-  const assigned = vars.map(([name, t]) => [name, arbitrary(t, nd)]);
+  const { arbitrary } = values(types, undefined, qualify, x.size);
+  const conds = [];
+  const assigned = all.map(([name, t]) => [
+    name,
+    arbitrary(
+      t,
+      nd,
+      () => nd("Int"),
+      (c) => conds.push(c),
+    ),
+  ]);
   mod.line(`action init = {`);
   for (const n of nondets) mod.line(`  ${n}`);
-  mod.line(`  nondet gen_v0 = IDS.oneOf()`);
+  const isView = assigned.find(([n]) => n === "gen_v")[1];
   mod.line(
-    `  all { ${[...assigned.map(([n, v]) => `${n}' = ${v}`), "gen_v' = gen_v0"].join(", ")} }`,
+    `  all { ${[`${x.isView}(${isView})`, ...conds, ...assigned.map(([n, v]) => `${n}' = ${v}`)].join(", ")} }`,
   );
   mod.line(`}`);
-  mod.line(
-    `action step = all { ${[...vars.map(([n]) => `${n}' = ${n}`), "gen_v' = gen_v"].join(", ")} }`,
-  );
-  return { ints, universe: values(types, ints, qualify).universe };
+  mod.line(`action step = all { ${all.map(([n]) => `${n}' = ${n}`).join(", ")} }`);
+  return {
+    views: () => {
+      const names = all.map(([n]) => n);
+      const sets = names
+        .map((n) => intsOf(types, all.find(([v]) => v === n)[1], n, qualify))
+        .filter((e) => e !== null);
+      const ints = sets.length === 0 ? "Set()" : sets.join(".union(") + ")".repeat(sets.length - 1);
+      return `${values(types, ints, qualify).universe(viewType(x))}.filter(w => ${x.isView}(w))`;
+    },
+  };
+}
+
+const isUnit = (t) => t.kind === "tup" && t.fields.fields.length === 0;
+
+/** The set of the integers in `e`, a value of type `t`, or null if it can have none. */
+function intsOf(types, t0, e, qualify, depth = 0) {
+  const d = t0.kind === "const" ? types.typedefs.get(t0.name) : undefined;
+  const t = d === undefined ? t0 : { ...d.type, module: d.module };
+  const a = `gen_i${String(depth)}`;
+  const x = `gen_j${String(depth)}`;
+  const inner = (tt, ee) => intsOf(types, tt, ee, qualify, depth + 1);
+  const union = (parts) => {
+    const ps = parts.filter((p) => p !== null);
+    if (ps.length === 0) return null;
+    return ps.slice(1).reduce((acc, p) => `${acc}.union(${p})`, ps[0]);
+  };
+  switch (t.kind) {
+    case "bool":
+      return null;
+    case "int":
+      return `Set(${e})`;
+    case "rec":
+      return union(t.fields.fields.map((f) => inner(f.fieldType, `${e}.${f.fieldName}`)));
+    case "sum": {
+      const q = qualify(t.module);
+      const arms = t.fields.fields
+        .map((f) => [f.fieldName, isUnit(f.fieldType) ? null : inner(f.fieldType, x)])
+        .filter(([, i]) => i !== null);
+      if (arms.length === 0) return null;
+      const rest = arms.length < t.fields.fields.length ? " | _ => Set()" : "";
+      return `match ${e} { ${arms.map(([n, i]) => `| ${q}${n}(${x}) => ${i}`).join(" ")}${rest} }`;
+    }
+    case "set": {
+      const i = inner(t.elem, x);
+      return i === null ? null : `${e}.fold(Set(), (${a}, ${x}) => ${a}.union(${i}))`;
+    }
+    case "list": {
+      const i = inner(t.elem, x);
+      return i === null ? null : `${e}.foldl(Set(), (${a}, ${x}) => ${a}.union(${i}))`;
+    }
+    case "fun": {
+      const i = inner(t.res, `${e}.get(${x})`);
+      const keys = inner(t.arg, x) === null ? null : `${e}.keys()`;
+      return union([
+        keys,
+        i === null ? null : `${e}.keys().fold(Set(), (${a}, ${x}) => ${a}.union(${i}))`,
+      ]);
+    }
+    default:
+      throw new Error(`no integers of a ${t.kind}`);
+  }
 }
 
 /** R: component `cName` refines its contract in abstraction `xName`. */
@@ -252,14 +353,16 @@ function refinement(m, types, cName, xName) {
   const vars = [
     ["gen_s", types.inits.get(c.module)],
     ...asms.map(([port, , am]) => [`gen_e_${port}`, types.inits.get(am.module)]),
+    ...asms.map(([port, , am]) => [
+      `gen_m_${port}`,
+      typeOfPort(types, am.module, `receive_${port}`),
+    ]),
   ];
-  for (const [n, t] of vars) mod.line(`var ${n}: ${typeText(t, types, qualify)}`);
-  mod.line(`var gen_v: ${x.view}`);
-  const { universe } = arbitraryInit(mod, types, x, vars, qualify);
+  const { views } = arbitraryInit(mod, types, x, vars, qualify);
   const env = (s, es) => [s, ...asms.map(([port]) => es[port] ?? `gen_e_${port}`)].join(", ");
-  mod.line(`/** The invariant of every view. */`);
+  mod.line(`/** The invariant of each view in \`ws\`. */`);
   mod.line(
-    `pure def gen_inv_all(${["s", ...asms.map(([port]) => `e_${port}`)].join(", ")}) = IDS.forall(w => ${k.invariant}(${["s", ...asms.map(([port]) => `e_${port}`)].join(", ")}, w))`,
+    `pure def gen_inv_all(${["s", ...asms.map(([port]) => `e_${port}`)].join(", ")}, ws) = ws.forall(w => ${k.invariant}(${["s", ...asms.map(([port]) => `e_${port}`)].join(", ")}, w))`,
   );
   // The contract reads `m`'s abstraction, and accepts the outputs' in turn.
   mod.line(`pure def gen_accepts(k0, out, v) = {`);
@@ -282,15 +385,14 @@ function refinement(m, types, cName, xName) {
     `{ val gen_k2 = gen_accepts(${k1}.k, ${r}.out, gen_v) ${k.invariant}(${env(`${r}.s`, es)}, gen_v) and ${k1}.ok and gen_k2.ok and gen_k2.k == ${k.mapping}(${r}.s, gen_v) }`;
   for (const [i, { link, port }] of ins.entries()) {
     const a = asms[i][1];
-    const ctype = typeOfPort(types, m.assumptions[a].module, `receive_${port}`);
     check(
       `R_${port}`,
-      `gen_inv_all(${env("gen_s", {})}) implies ${universe(ctype)}.forall(gen_m => C_${a}::accepts_${port}(gen_e_${port}, gen_m) implies (${C}::accepts_${port}(gen_s, gen_m) and { val gen_r = ${C}::receive_${port}(gen_s, gen_m) val gen_k1 = ${x.links[link]}(gen_m, gen_v).foldl({ k: ${k.mapping}(gen_s, gen_v), ok: true }, (gen_a, gen_x) => { k: ${A}::receive_${port}(gen_a.k, gen_x).s, ok: gen_a.ok }) ${conclude("gen_r", { [port]: `C_${a}::receive_${port}(gen_e_${port}, gen_m)` }, "gen_k1")} }))`,
+      `gen_inv_all(${env("gen_s", {})}, ${views()}) implies { val gen_m = gen_m_${port} C_${a}::accepts_${port}(gen_e_${port}, gen_m) implies (${C}::accepts_${port}(gen_s, gen_m) and { val gen_r = ${C}::receive_${port}(gen_s, gen_m) val gen_k1 = ${x.links[link]}(gen_m, gen_v).foldl({ k: ${k.mapping}(gen_s, gen_v), ok: true }, (gen_a, gen_x) => { k: ${A}::receive_${port}(gen_a.k, gen_x).s, ok: gen_a.ok }) ${conclude("gen_r", { [port]: `C_${a}::receive_${port}(gen_e_${port}, gen_m)` }, "gen_k1")} }) }`,
     );
   }
   check(
     "R_steps",
-    `gen_inv_all(${env("gen_s", {})}) implies ${C}::picks(gen_s).forall(gen_p => ${C}::can(gen_s, gen_p) implies { val gen_r = ${C}::step(gen_s, gen_p) ${conclude("gen_r", {}, `{ k: ${k.mapping}(gen_s, gen_v), ok: true }`)} })`,
+    `gen_inv_all(${env("gen_s", {})}, ${views()}) implies ${C}::picks(gen_s).forall(gen_p => ${C}::can(gen_s, gen_p) implies { val gen_r = ${C}::step(gen_s, gen_p) ${conclude("gen_r", {}, `{ k: ${k.mapping}(gen_s, gen_v), ok: true }`)} })`,
   );
   return { name, text: mod.text(), goals };
 }
@@ -318,33 +420,34 @@ function assumptionMapping(m, types, aName, xName) {
   );
   const C = `C_${aName}`;
   const A = `A_${aName}`;
-  mod.line(`var gen_e: ${typeText(types.inits.get(a.module), types, qualify)}`);
-  mod.line(`var gen_v: ${x.view}`);
-  const { universe } = arbitraryInit(
+  const { views } = arbitraryInit(
     mod,
     types,
     x,
-    [["gen_e", types.inits.get(a.module)]],
+    [
+      ["gen_e", types.inits.get(a.module)],
+      ["gen_m", typeOfPort(types, a.module, `receive_${port}`)],
+    ],
     qualify,
   );
-  const msgs = universe(typeOfPort(types, a.module, `receive_${port}`));
   const goals = [];
   const check = (gname, text) => {
     mod.line(`val ${gname} = ${text}`);
     goals.push(gname);
   };
-  const all = `IDS.forall(w => ${ab.invariant}(gen_e, w))`;
+  const ws = views();
+  const all = `${ws}.forall(w => ${ab.invariant}(gen_e, w))`;
   check(
     "M_init",
     `${ab.mapping}(${C}::init, gen_v) == ${A}::init and ${ab.invariant}(${C}::init, gen_v)`,
   );
   check(
     "M_follows",
-    `${all} implies ${msgs}.forall(gen_m => ${C}::accepts_${port}(gen_e, gen_m) implies { val gen_e2 = ${C}::receive_${port}(gen_e, gen_m) val gen_xs = ${alpha}(gen_m, gen_v) ${ab.invariant}(gen_e2, gen_v) and (if (gen_xs.length() == 0) ${ab.mapping}(gen_e2, gen_v) == ${ab.mapping}(gen_e, gen_v) else (${A}::accepts_${port}(${ab.mapping}(gen_e, gen_v), gen_xs[0]) and ${A}::receive_${port}(${ab.mapping}(gen_e, gen_v), gen_xs[0]) == ${ab.mapping}(gen_e2, gen_v))) })`,
+    `${all} implies (${C}::accepts_${port}(gen_e, gen_m) implies { val gen_e2 = ${C}::receive_${port}(gen_e, gen_m) val gen_xs = ${alpha}(gen_m, gen_v) ${ab.invariant}(gen_e2, gen_v) and (if (gen_xs.length() == 0) ${ab.mapping}(gen_e2, gen_v) == ${ab.mapping}(gen_e, gen_v) else (${A}::accepts_${port}(${ab.mapping}(gen_e, gen_v), gen_xs[0]) and ${A}::receive_${port}(${ab.mapping}(gen_e, gen_v), gen_xs[0]) == ${ab.mapping}(gen_e2, gen_v))) })`,
   );
   check(
     "M_implies",
-    `${all} implies ${msgs}.forall(gen_m => IDS.forall(w => ${alpha}(gen_m, w).length() == 0 or ${A}::accepts_${port}(${ab.mapping}(gen_e, w), ${alpha}(gen_m, w)[0])) implies ${C}::accepts_${port}(gen_e, gen_m))`,
+    `${all} implies (${ws}.forall(w => ${alpha}(gen_m, w).length() == 0 or ${A}::accepts_${port}(${ab.mapping}(gen_e, w), ${alpha}(gen_m, w)[0])) implies ${C}::accepts_${port}(gen_e, gen_m))`,
   );
   return { name, text: mod.text(), goals };
 }
@@ -369,13 +472,17 @@ function observerMapping(m, types, oName, xName) {
   );
   const C = `C_${oName}`;
   const A = `A_${oName}`;
-  mod.line(`var gen_e: ${typeText(types.inits.get(o.module), types, qualify)}`);
-  mod.line(`var gen_v: ${x.view}`);
-  const { universe } = arbitraryInit(
+  const taps = entries(o.taps).flatMap(([link, events]) =>
+    events.map((ev) => [link, `${ev}_${link}`]),
+  );
+  const { views } = arbitraryInit(
     mod,
     types,
     x,
-    [["gen_e", types.inits.get(o.module)]],
+    [
+      ["gen_e", types.inits.get(o.module)],
+      ...taps.map(([, fn]) => [`gen_m_${fn}`, typeOfPort(types, o.module, fn)]),
+    ],
     qualify,
   );
   const goals = [];
@@ -383,18 +490,14 @@ function observerMapping(m, types, oName, xName) {
     mod.line(`val ${gname} = ${text}`);
     goals.push(gname);
   };
-  const all = `IDS.forall(w => ${ab.invariant}(gen_e, w))`;
+  const all = `${views()}.forall(w => ${ab.invariant}(gen_e, w))`;
   const h = (e) => `${ab.mapping}(${e}, gen_v)`;
   check("O_init", `${h(`${C}::init`)} == ${A}::init and ${ab.invariant}(${C}::init, gen_v)`);
-  for (const [link, events] of entries(o.taps)) {
-    for (const ev of events) {
-      const fn = `${ev}_${link}`;
-      const msgs = universe(typeOfPort(types, o.module, fn));
-      check(
-        `O_${fn}`,
-        `${all} implies ${msgs}.forall(gen_m => { val gen_e2 = ${C}::${fn}(gen_e, gen_m) val gen_xs = ${x.links[link]}(gen_m, gen_v) ${ab.invariant}(gen_e2, gen_v) and (if (gen_xs.length() == 0) ${h("gen_e2")} == ${h("gen_e")} else ${A}::${fn}(${h("gen_e")}, gen_xs[0]) == ${h("gen_e2")}) })`,
-      );
-    }
+  for (const [link, fn] of taps) {
+    check(
+      `O_${fn}`,
+      `${all} implies { val gen_m = gen_m_${fn} val gen_e2 = ${C}::${fn}(gen_e, gen_m) val gen_xs = ${x.links[link]}(gen_m, gen_v) ${ab.invariant}(gen_e2, gen_v) and (if (gen_xs.length() == 0) ${h("gen_e2")} == ${h("gen_e")} else ${A}::${fn}(${h("gen_e")}, gen_xs[0]) == ${h("gen_e2")}) }`,
+    );
   }
   for (const p of o.invariants ?? [])
     check(`O_${p}`, `${all} implies (${A}::${p}(${h("gen_e")}) implies ${C}::${p}(gen_e, gen_v))`);
@@ -447,7 +550,6 @@ function compositionsOf(m, xName) {
  */
 function composition(m, types, xName, comp) {
   const x = m.abstractions[xName];
-  const ints = [-1, ...Array.from({ length: x.ids ?? 2 }, (_, i) => i)];
   const inC = new Set(comp.parts);
   const q = new Map();
   for (const p of comp.parts) q.set(x.parts[p].module, `A_${p}`);
@@ -472,7 +574,7 @@ function composition(m, types, xName, comp) {
   for (const a of usedAsms) q.set(x.parts[a].module, `A_${a}`);
   for (const o of comp.observers) q.set(x.parts[o].module, `A_${o}`);
   const qualify = (module) => (q.has(module) ? `${q.get(module)}::` : "");
-  const { universe } = values(types, ints, qualify);
+  const { universe } = values(types, undefined, qualify);
   const name = `S_${xName}_${comp.parts.join("_")}`;
   /** What observers tapping `link` on `event` see of `msg`. */
   const tap = (link, event, msg, set) => {

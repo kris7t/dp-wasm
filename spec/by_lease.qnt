@@ -25,6 +25,9 @@ module by_lease {
   import job_port_observer as C_JobPort from "./job_port_observer"
   import by_lease_job_port as A_JobPort from "./by_lease_job_port"
 
+  /** A view is a lease, by its number: never negative, as a negative one names none. */
+  pure def isView(v: int): bool = v >= 0
+
   // ---------------------------------------------------------------------
   // Links
 

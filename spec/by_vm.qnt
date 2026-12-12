@@ -27,6 +27,9 @@ module by_vm {
   import port_observer as C_HostPort from "./port_observer"
   import by_vm_host_port as A_HostPort from "./by_vm_host_port"
 
+  /** A view is a VM, by its id on the wire: never negative, as a negative one names none. */
+  pure def isView(v: int): bool = v >= 0
+
   // ---------------------------------------------------------------------
   // Links
 

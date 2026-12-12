@@ -62,7 +62,8 @@
       "module": "by_vm",
       "vocabulary": ["by_vm_messages"],
       "view": "int",
-      "ids": 2,
+      "isView": "isView",
+      "size": 2,
       "links": {
         "c2h": "alpha_c2h",
         "h2c": "alpha_h2c",
@@ -113,7 +114,8 @@
       "module": "by_lease",
       "vocabulary": ["by_lease_messages"],
       "view": "int",
-      "ids": 2,
+      "isView": "isView",
+      "size": 2,
       "links": {
         "c2h": "alpha_c2h",
         "h2c": "alpha_h2c",
