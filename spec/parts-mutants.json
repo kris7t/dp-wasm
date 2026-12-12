@@ -117,5 +117,12 @@
     "old": "(gen_acc, _) => gen_acc.union(",
     "new": "(gen_acc, _) => gen_acc.intersect(",
     "check": "Cover:HostSession/Session"
+  },
+  {
+    "name": "breach-not-lost",
+    "file": "session.qnt",
+    "old": "stopPeer(end({ ...st, g: { ...st.g, breached: true } }, SLost))",
+    "new": "stopPeer({ ...st, g: { ...st.g, breached: true } })",
+    "check": "L:HostSession"
   }
 ]

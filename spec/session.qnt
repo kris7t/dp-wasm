@@ -44,6 +44,8 @@ module session {
     settlePending: bool,
     /** Some request failed and waits for its `settle`. */
     rejecting: bool,
+    /** Ghost: it read a message that breaks the protocol. */
+    breached: bool,
   }
 
   type SessionVm = {
@@ -70,6 +72,7 @@ module session {
     chanClosed: false,
     settlePending: false,
     rejecting: false,
+    breached: false,
   }
 
   pure val noSessionVm: SessionVm = {
@@ -146,7 +149,9 @@ module session {
 
   pure def closePeer(st: SessionAbout): SessionAbout = close(stopPeer(st))
 
-  pure def breach(st: SessionAbout): SessionAbout = stopPeer(end(st, SLost))
+  /** `#breach`: the host broke the protocol, so it is lost. */
+  pure def breach(st: SessionAbout): SessionAbout =
+    stopPeer(end({ ...st, g: { ...st.g, breached: true } }, SLost))
 
   /** `#markExited`, reporting the end unless the caller does. */
   pure def markExited(st: SessionAbout, r: Reason, report: bool): SessionAbout =
@@ -262,8 +267,10 @@ module session {
     else match m {
       | HostEnd =>
         { g: { ...g, chanClosed: true }, glob_toJob: List(), glob_toHost: List(CoordinatorEnd) }
-      | HostOversized => afterOf(end(noVmAbout(g), SLost))
-      | HostRequest => if (g.closed) afterOf(noVmAbout(g)) else peerStopped(afterOf(end(noVmAbout(g), SLost)), f)
+      | HostOversized => afterOf(end(noVmAbout({ ...g, breached: true }), SLost))
+      | HostRequest =>
+        if (g.closed) afterOf(noVmAbout(g))
+        else peerStopped(afterOf(end(noVmAbout({ ...g, breached: true }), SLost)), f)
       | _ => afterOf(noVmAbout(g))
     }
 
@@ -326,6 +333,12 @@ module session {
 
   /** It reads each frame, and takes its own events, fairly. */
   pure def sessionFair(v: SessionEvent): bool = true
+
+  // ---------------------------------------------------------------------
+  // Local properties
+
+  /** A message that breaks the protocol makes the host lost, and closes the channel. */
+  pure def breachMakesLost(g: SessionShared): bool = g.breached implies (g.ending == SLost and g.chanClosed)
 
   // ---------------------------------------------------------------------
   // Effects: whether some request failed now.

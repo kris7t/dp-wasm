@@ -7,16 +7,12 @@
  * - `FromJob`: the job asks for each lease once; it gives up only a lease
  *   asked, once; it disposes of a lease asked at most twice; it stops the
  *   host at most once.
- * - `WellFormedHost`, which also sees what the session sends the host: the
- *   host answers each lease asked of it at most once, reports the exit of a
- *   VM it was asked for at most once, confirms each disposal asked at most
- *   once, sends nothing else, and ends its stream once, last. This is what
- *   an honest host's contract implies, not what a compromised host does.
- * - `HonestProcess`, which also sees what the session sends the host: the
- *   host's process exits at most once, and only once the session ended its
- *   stream (an honest host exits only then).
- * - `HonestPool`: the pool stops the host at most once, at any time; no
- *   bound runs out (an honest host is timely).
+ * - `AnyHost`: the host sends anything, about any lease or globally, until
+ *   it ends its stream: it may be compromised. Only the channel's end is
+ *   promised, by the channel.
+ * - `AnyProcess`: the host's process exits once, at any time; it may be
+ *   killed at any time.
+ * - `PoolStops`: the pool stops the host at most once, at any time.
  *
  * Stand-ins (outside contracts) for `JobVms` and the pool: they send what
  * the job and the pool may, and ignore what the session tells them.
@@ -54,56 +50,26 @@ module session_env {
 
   pure def mayStop(stopped: bool, m: JobToSession): bool = m == JsStop and not(stopped)
 
-  // WellFormedHost
+  // AnyHost: whatever a host sends, compromised or not, up to the end of
+  // its stream, which the channel makes the last thing read (a close ends
+  // it both ways).
 
-  type HostAnswers = { leased: bool, disposed: bool, answered: bool, exited: bool, confirmed: bool }
+  pure def anyHostMay(ended: bool, m: FromHostP): bool = not(ended)
 
-  pure val hostAnswersInit: HostAnswers = { leased: false, disposed: false, answered: false, exited: false, confirmed: false }
+  pure def anyHostSent(ended: bool, m: FromHostP): bool = ended or m == HostEnd
 
-  /** A representative of the other leases' entries: one that may be sent anything about a lease. */
-  pure val HOST_ANSWERS_REPS: Set[HostAnswers] = Set({ ...hostAnswersInit, leased: true, disposed: true })
+  // AnyProcess: the host's process exits once, at any time, and may be
+  // killed at any time (by the watchdogs, which a host triggers at will by
+  // not answering pings, or by not ending a VM disposed of).
 
-  pure def wellFormed(ended: bool, h: HostAnswers, m: FromHostP): bool =
-    not(ended) and match m {
-      | VmLeaseOk => h.leased and not(h.answered)
-      | VmLeaseErr => h.leased and not(h.answered)
-      | VmExited(r) => h.leased and not(h.exited) and OWN_ENDS.union(Set(Disposed)).contains(r)
-      | VmDisposeOk => h.disposed and not(h.confirmed)
-      | _ => false
-    }
+  pure def anyProcessMay(exited: bool, e: ProcessEvent): bool =
+    e == PKill or (e == PExited and not(exited))
 
-  pure def hostAnswered(h: HostAnswers, m: FromHostP): HostAnswers = match m {
-    | VmLeaseOk => { ...h, answered: true }
-    | VmLeaseErr => { ...h, answered: true }
-    | VmExited(_) => { ...h, exited: true }
-    | VmDisposeOk => { ...h, confirmed: true }
-    | _ => h
-  }
-
-  pure def mayHostEnd(ended: bool, m: FromHostP): bool = m == HostEnd and not(ended)
-
-  pure def hostAsked(h: HostAnswers, m: ToHostP): HostAnswers = match m {
-    | VmLease => { ...h, leased: true }
-    | VmDispose => { ...h, disposed: true }
-    | CoordinatorEnd => h
-  }
-
-  // HonestProcess
-
-  type ProcessSeen = { exited: bool, sessionEnded: bool }
-
-  pure val processSeenInit: ProcessSeen = { exited: false, sessionEnded: false }
-
-  pure def honestMay(p: ProcessSeen, e: ProcessEvent): bool = e == PExited and not(p.exited) and p.sessionEnded
-
-  pure def processExited(p: ProcessSeen, e: ProcessEvent): ProcessSeen = { ...p, exited: true }
-
-  pure def processSawEnd(p: ProcessSeen, m: ToHostP): ProcessSeen =
-    if (m == CoordinatorEnd) { ...p, sessionEnded: true } else p
+  pure def anyProcessSent(exited: bool, e: ProcessEvent): bool = exited or e == PExited
 
   pure val PROCESS_EVENTS: Set[ProcessEvent] = Set(PExited, PKill, PStop)
 
-  // HonestPool, and the pool's stand-in: it stops the host at most once.
+  // PoolStops, and the pool's stand-in: it stops the host at most once.
 
   pure def poolMay(stopped: bool, e: ProcessEvent): bool = e == PStop and not(stopped)
 

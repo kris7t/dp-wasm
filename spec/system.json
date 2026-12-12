@@ -124,11 +124,20 @@
       },
       "assumes": {
         "jobIn": "FromJob",
-        "wire": "WellFormedHost",
-        "process": "HonestProcess",
-        "pool": "HonestPool"
+        "wire": "AnyHost",
+        "process": "AnyProcess",
+        "pool": "PoolStops"
       },
-      "contracts": ["Session"]
+      "contracts": ["Session"],
+      "properties": {
+        "invariants": {
+          "breachMakesLost": "breachMakesLost($g)"
+        },
+        "witnesses": {
+          "noBreach": "not($g.breached)",
+          "noLostReported": "not($g.lostReported)"
+        }
+      }
     }
   },
   "contracts": {
@@ -325,49 +334,34 @@
       "sentGlobal": "true",
       "globalUniverse": "JOB_TO_SESSION_GLOBAL"
     },
-    "WellFormedHost": {
+    "AnyHost": {
       "module": "session_env",
       "shared": {
         "type": "bool",
         "init": "false"
       },
-      "entry": {
-        "type": "HostAnswers",
-        "init": "hostAnswersInit",
-        "representatives": "HOST_ANSWERS_REPS"
-      },
       "final": "true",
       "type": "FromHostP",
-      "may": "wellFormed($g, $e, $m)",
-      "sent": "hostAnswered($e, $m)",
+      "may": "anyHostMay($g, $m)",
+      "sent": "$e",
       "universe": "FROM_HOST_ABOUT",
-      "mayGlobal": "mayHostEnd($g, $m)",
-      "sentGlobal": "true",
-      "globalUniverse": "FROM_HOST_GLOBAL",
-      "observes": {
-        "toHost": {
-          "about": "hostAsked($e, $m)"
-        }
-      }
+      "mayGlobal": "anyHostMay($g, $m)",
+      "sentGlobal": "anyHostSent($g, $m)",
+      "globalUniverse": "FROM_HOST_GLOBAL"
     },
-    "HonestProcess": {
+    "AnyProcess": {
       "module": "session_env",
       "shared": {
-        "type": "ProcessSeen",
-        "init": "processSeenInit"
+        "type": "bool",
+        "init": "false"
       },
       "final": "true",
       "type": "ProcessEvent",
-      "mayGlobal": "honestMay($g, $m)",
-      "sentGlobal": "processExited($g, $m)",
-      "globalUniverse": "PROCESS_EVENTS",
-      "observes": {
-        "toHost": {
-          "global": "processSawEnd($g, $m)"
-        }
-      }
+      "mayGlobal": "anyProcessMay($g, $m)",
+      "sentGlobal": "anyProcessSent($g, $m)",
+      "globalUniverse": "PROCESS_EVENTS"
     },
-    "HonestPool": {
+    "PoolStops": {
       "module": "session_env",
       "shared": {
         "type": "bool",

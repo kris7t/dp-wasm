@@ -57,11 +57,14 @@ module session_contract {
     | _ => v
   }
 
-  pure def viewHost(v: SessionView, m: FromHostP): SessionView = match m {
-    | VmLeaseOk => { ...v, granted: true }
-    | VmLeaseErr => { ...v, refused: true }
-    | _ => v
-  }
+  /** The host's answer to the lease it was asked for: the first one counts; any other, from a compromised host, nothing. */
+  pure def viewHost(v: SessionView, m: FromHostP): SessionView =
+    if (not(v.leaseSent) or v.granted or v.refused) v
+    else match m {
+      | VmLeaseOk => { ...v, granted: true }
+      | VmLeaseErr => { ...v, refused: true }
+      | _ => v
+    }
 
   pure def viewHostGlobal(g: SessionViewShared, m: FromHostP): SessionViewShared =
     if (m == HostEnd) { ...g, hostEnded: true } else g
