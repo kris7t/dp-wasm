@@ -238,23 +238,12 @@ module host {
   /** It is timely: it creates and boots VMs, and stops those it disposes of. A VM's own end is up to the code it runs. */
   pure def vmEventFair(v: VmEvent): bool = match v { | VmEnds(_) => false | _ => true }
 
-  /** Every record a VM may have (the entries' universe). */
-  pure val ALL_RECS: Set[HRec] = {
-    val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(REASONS.map(r => HEnded(r)))
-    val bools = Set(false, true)
-    tuples(Set(HNone, HPending, HResolved, HRejected), vms, bools, bools)
-      .map(((phase, vm, aborted, waiting)) => (phase, vm, aborted, waiting))
-      .map(((phase, vm, aborted, waiting)) => tuples(bools, bools, bools).map(((removed, sentExit, early)) => {
-        phase: phase,
-        vm: vm,
-        aborted: aborted,
-        disposeWaiting: waiting,
-        removed: removed,
-        sentExit: sentExit,
-        confirmedEarly: early,
-      }))
-      .flatten()
-  }
+  /**
+   * Representatives of the other VMs' records: a step about one never
+   * changes the shared state nor sends globally, so one that reads requests
+   * and one that takes events suffice.
+   */
+  pure val HOST_RECS_REPS: Set[HRec] = Set(noRec, { ...noRec, phase: HPending })
 
   /**
    * The channel closed: every lease is given up, every VM disposed of, and

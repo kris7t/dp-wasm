@@ -39,14 +39,14 @@
     "file": "honest_host.qnt",
     "old": "(v.lease == LAsked or v.lease == LGranted) and not(v.exitReported)",
     "new": "not(v.exitReported)",
-    "check": "S"
+    "check": "S:HostPort"
   },
   {
     "name": "contract-progress-too-weak",
     "file": "honest_host.qnt",
     "old": "pure val HONEST_STEPS: Set[HonestStep] = Set(AnswerLease, AnswerDisposal)",
     "new": "pure val HONEST_STEPS: Set[HonestStep] = Set(AnswerDisposal)",
-    "check": "S:progress"
+    "check": "S:HostPort:progress"
   },
   {
     "name": "assumption-too-weak",
@@ -60,7 +60,7 @@
     "file": "to_host.qnt",
     "old": "| VmDispose => e.leased and not(e.disposed)",
     "new": "| VmDispose => false",
-    "check": "A"
+    "check": "A:c2h"
   },
   {
     "name": "contract-step-not-persistent",
@@ -88,7 +88,7 @@
     "file": "generate.mjs",
     "old": "const x = abstract ? \"0\" : \"x\";",
     "new": "const x = abstract ? \"-1\" : \"x\";",
-    "check": "Sim:S"
+    "check": "Sim:HonestHost+Session"
   },
   {
     "name": "effects-not-commutative",
@@ -98,10 +98,24 @@
     "check": "R:HostServer/HonestHost"
   },
   {
-    "name": "entry-universe-too-small",
-    "file": "host.qnt",
-    "old": "val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(REASONS.map(r => HEnded(r)))",
-    "new": "val vms = Set(HNoVm, HBooting, HRunning, HStopping).union(Set(Disposed).map(r => HEnded(r)))",
-    "check": "R:HostServer/HonestHost"
+    "name": "representatives-too-few",
+    "file": "session.qnt",
+    "old": "Set(noSessionVm, handedOut, { ...handedOut, lease: LPending, pendingLease: true })",
+    "new": "Set(noSessionVm, handedOut)",
+    "check": "Cover:HostSession/Session"
+  },
+  {
+    "name": "abstract-other-lease-keeps-shared",
+    "file": "generate.mjs",
+    "old": "const set = { gen_cg: \"o.g\" };",
+    "new": "const set = { gen_cg: \"gen_cg\" };",
+    "check": "Sim:HostSession/Session"
+  },
+  {
+    "name": "closure-misses-effects",
+    "file": "generate.mjs",
+    "old": "(gen_acc, _) => gen_acc.union(",
+    "new": "(gen_acc, _) => gen_acc.intersect(",
+    "check": "Cover:HostSession/Session"
   }
 ]

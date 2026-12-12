@@ -9,7 +9,7 @@
  */
 module circular {
   /** A signal carries nothing. */
-  type Signal = int
+  type Signal = bool
 
   type Side = { got: bool, sent: bool }
 
@@ -19,7 +19,7 @@ module circular {
   pure def maySignal(s: Side): bool = s.got and not(s.sent)
   pure def signalled(s: Side): Side = { ...s, sent: true }
   pure def waiting(s: Side): bool = maySignal(s)
-  pure def signals(s: Side): Set[Signal] = if (maySignal(s)) Set(0) else Set()
+  pure def signals(s: Side): Set[Signal] = if (maySignal(s)) Set(true) else Set()
 
   /** Observer: which sides sent. */
   type Both = { x: bool, y: bool }

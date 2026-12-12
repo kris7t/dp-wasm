@@ -1,12 +1,4 @@
 {
-  "constants": {
-    "N": "int"
-  },
-  "instances": {
-    "two": {
-      "N": 2
-    }
-  },
   "modules": {
     "vocabulary": ["vm", "wire", "messages"],
     "method": ["circular"],
@@ -19,7 +11,7 @@
       "host_session"
     ]
   },
-  "unmodelled": ["JobVms", "HostSession", "Pool"],
+  "unmodelled": ["JobVms", "Pool"],
   "components": {
     "HostServer": {
       "module": "host",
@@ -31,11 +23,12 @@
       "entry": {
         "type": "HRec",
         "init": "noRec",
-        "universe": "ALL_RECS"
+        "representatives": "HOST_RECS_REPS"
       },
       "running": "running($g)",
       "final": "not(running($g))",
       "events": {
+        "type": "VmEvent",
         "all": "VM_EVENTS",
         "step": "vmEvent($g, $e, $v)",
         "fair": "vmEventFair($v)"
@@ -74,6 +67,68 @@
           "noExitWithVms": "noExitWithVms($g, $e)"
         }
       }
+    },
+    "HostSession": {
+      "module": "session",
+      "code": "HostSession",
+      "shared": {
+        "type": "SessionShared",
+        "init": "sessionSharedInit"
+      },
+      "entry": {
+        "type": "SessionVm",
+        "init": "noSessionVm",
+        "representatives": "SESSION_VM_REPS"
+      },
+      "running": "true",
+      "final": "$g.ended and not($g.settlePending)",
+      "in": {
+        "jobIn": {
+          "type": "JobToSession",
+          "about": "sessionJob($g, $e, $m)",
+          "each": "jobEach($g, $e, $m)",
+          "after": "jobAfter($g, $m, $f)"
+        },
+        "wire": {
+          "type": "FromHostP",
+          "about": "sessionWire($g, $e, $m)",
+          "each": "wireEach($g, $e, $m)",
+          "after": "wireAfter($g, $m, $f)"
+        },
+        "process": {
+          "type": "ProcessEvent",
+          "each": "processEach($g, $e, $m)",
+          "after": "processAfter($g, $m, $f)"
+        },
+        "pool": {
+          "type": "ProcessEvent",
+          "each": "processEach($g, $e, $m)",
+          "after": "processAfter($g, $m, $f)"
+        }
+      },
+      "out": {
+        "toJob": {
+          "type": "SessionToJob"
+        },
+        "toHost": {
+          "type": "ToHostP"
+        }
+      },
+      "globalEvents": {
+        "type": "SessionEvent",
+        "all": "SESSION_EVENTS",
+        "guard": "sessionGuard($g, $v)",
+        "each": "sessionEach($g, $e, $v)",
+        "after": "sessionAfter($g, $v, $f)",
+        "fair": "sessionFair($v)"
+      },
+      "assumes": {
+        "jobIn": "FromJob",
+        "wire": "WellFormedHost",
+        "process": "HonestProcess",
+        "pool": "HonestPool"
+      },
+      "contracts": ["Session"]
     }
   },
   "contracts": {
@@ -85,8 +140,7 @@
       },
       "entry": {
         "type": "HView",
-        "init": "noView",
-        "universe": "ALL_VIEWS"
+        "init": "noView"
       },
       "final": "$g.ended and $g.exited",
       "in": {
@@ -127,36 +181,105 @@
         }
       }
     },
-    "Coordinator": {
+    "Session": {
+      "module": "session_contract",
+      "shared": {
+        "type": "SessionViewShared",
+        "init": "sessionViewSharedInit"
+      },
+      "entry": {
+        "type": "SessionView",
+        "init": "sessionViewInit"
+      },
+      "final": "$g.closed",
+      "in": {
+        "jobIn": {
+          "type": "JobToSession",
+          "about": "viewJob($e, $m)"
+        },
+        "wire": {
+          "type": "FromHostP",
+          "about": "viewHost($e, $m)",
+          "global": "viewHostGlobal($g, $m)"
+        },
+        "process": {
+          "type": "ProcessEvent"
+        },
+        "pool": {
+          "type": "ProcessEvent"
+        }
+      },
+      "out": {
+        "toJob": {
+          "type": "SessionToJob",
+          "may": "mayTell($g, $e, $m)",
+          "sent": "told($e, $m)",
+          "universe": "SESSION_TO_JOB_ABOUT",
+          "mayGlobal": "mayTellGlobal($g, $m)",
+          "sentGlobal": "toldGlobal($g, $m)",
+          "globalUniverse": "SESSION_TO_JOB_GLOBAL"
+        },
+        "toHost": {
+          "type": "ToHostP",
+          "may": "mayAsk($g, $e, $m)",
+          "sent": "askedHost($e, $m)",
+          "universe": "TO_HOST_ABOUT",
+          "mayGlobal": "mayEndStream($g, $m)",
+          "sentGlobal": "streamEnded($g, $m)",
+          "globalUniverse": "TO_HOST_GLOBAL"
+        }
+      },
+      "progress": {
+        "steps": "SESSION_STEPS",
+        "pending": "sessionPending($g, $e, $k)",
+        "answers": {
+          "toJob": "sessionAnswers($g, $e, $k)"
+        }
+      }
+    },
+    "JobStandIn": {
       "outside": true,
-      "module": "coordinator_stand_in",
+      "module": "session_env",
       "shared": {
         "type": "bool",
         "init": "false"
       },
       "entry": {
-        "type": "AskedVm",
-        "init": "askedVmInit",
-        "universe": "ALL_ASKED_VMS"
+        "type": "JobStandIn",
+        "init": "jobStandInInit"
       },
-      "final": "$g",
+      "final": "true",
       "in": {
-        "replies": {
-          "type": "FromHostP"
-        },
-        "exit": {
-          "type": "ProcessEvent"
+        "fromSession": {
+          "type": "SessionToJob"
         }
       },
       "out": {
-        "requests": {
-          "type": "ToHostP",
-          "may": "mayAsk($g, $e, $m)",
-          "sent": "askedOf($e, $m)",
-          "universe": "TO_HOST_ABOUT",
-          "mayGlobal": "mayClose($g, $m)",
+        "toSession": {
+          "type": "JobToSession",
+          "may": "jobMay($g, $e, $m)",
+          "sent": "jobSent($e, $m)",
+          "universe": "JOB_TO_SESSION_ABOUT",
+          "mayGlobal": "jobMayStop($g, $m)",
           "sentGlobal": "true",
-          "globalUniverse": "TO_HOST_GLOBAL"
+          "globalUniverse": "JOB_TO_SESSION_GLOBAL"
+        }
+      }
+    },
+    "PoolStandIn": {
+      "outside": true,
+      "module": "session_env",
+      "shared": {
+        "type": "bool",
+        "init": "false"
+      },
+      "final": "true",
+      "out": {
+        "events": {
+          "type": "ProcessEvent",
+          "mayGlobal": "poolMay($g, $m)",
+          "sentGlobal": "true",
+          "globalUniverse": "PROCESS_EVENTS"
         }
       }
     }
@@ -171,7 +294,7 @@
       "entry": {
         "type": "ToHostEntry",
         "init": "toHostEntryInit",
-        "universe": "ALL_TO_HOST_ENTRIES"
+        "representatives": "TO_HOST_REPS"
       },
       "final": "$g.closed",
       "type": "ToHostP",
@@ -181,20 +304,106 @@
       "mayGlobal": "mayEnd($g, $m)",
       "sentGlobal": "ended($g, $m)",
       "globalUniverse": "TO_HOST_GLOBAL"
+    },
+    "FromJob": {
+      "module": "session_env",
+      "shared": {
+        "type": "bool",
+        "init": "false"
+      },
+      "entry": {
+        "type": "JobAsks",
+        "init": "jobAsksInit",
+        "representatives": "JOB_ASKS_REPS"
+      },
+      "final": "true",
+      "type": "JobToSession",
+      "may": "mayPost($g, $e, $m)",
+      "sent": "posted($e, $m)",
+      "universe": "JOB_TO_SESSION_ABOUT",
+      "mayGlobal": "mayStop($g, $m)",
+      "sentGlobal": "true",
+      "globalUniverse": "JOB_TO_SESSION_GLOBAL"
+    },
+    "WellFormedHost": {
+      "module": "session_env",
+      "shared": {
+        "type": "bool",
+        "init": "false"
+      },
+      "entry": {
+        "type": "HostAnswers",
+        "init": "hostAnswersInit",
+        "representatives": "HOST_ANSWERS_REPS"
+      },
+      "final": "true",
+      "type": "FromHostP",
+      "may": "wellFormed($g, $e, $m)",
+      "sent": "hostAnswered($e, $m)",
+      "universe": "FROM_HOST_ABOUT",
+      "mayGlobal": "mayHostEnd($g, $m)",
+      "sentGlobal": "true",
+      "globalUniverse": "FROM_HOST_GLOBAL",
+      "observes": {
+        "toHost": {
+          "about": "hostAsked($e, $m)"
+        }
+      }
+    },
+    "HonestProcess": {
+      "module": "session_env",
+      "shared": {
+        "type": "ProcessSeen",
+        "init": "processSeenInit"
+      },
+      "final": "true",
+      "type": "ProcessEvent",
+      "mayGlobal": "honestMay($g, $m)",
+      "sentGlobal": "processExited($g, $m)",
+      "globalUniverse": "PROCESS_EVENTS",
+      "observes": {
+        "toHost": {
+          "global": "processSawEnd($g, $m)"
+        }
+      }
+    },
+    "HonestPool": {
+      "module": "session_env",
+      "shared": {
+        "type": "bool",
+        "init": "false"
+      },
+      "final": "true",
+      "type": "ProcessEvent",
+      "mayGlobal": "poolMay($g, $m)",
+      "sentGlobal": "true",
+      "globalUniverse": "PROCESS_EVENTS"
     }
   },
   "links": {
+    "jobToSession": {
+      "from": "JobStandIn.toSession",
+      "to": "Session.jobIn"
+    },
+    "sessionToJob": {
+      "from": "Session.toJob",
+      "to": "JobStandIn.fromSession"
+    },
+    "pool": {
+      "from": "PoolStandIn.events",
+      "to": "Session.pool"
+    },
     "c2h": {
-      "from": "Coordinator.requests",
+      "from": "Session.toHost",
       "to": "HonestHost.requests"
     },
     "h2c": {
       "from": "HonestHost.replies",
-      "to": "Coordinator.replies"
+      "to": "Session.wire"
     },
     "exit": {
       "from": "HonestHost.exit",
-      "to": "Coordinator.exit"
+      "to": "Session.process"
     }
   },
   "observers": {

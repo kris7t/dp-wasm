@@ -47,12 +47,6 @@ module honest_host {
 
   pure val honestSharedInit: HonestShared = { closed: false, ended: false, exited: false }
 
-  pure val ALL_VIEWS: Set[HView] = {
-    val bools = Set(false, true)
-    tuples(Set(LNotAsked, LAsked, LGranted, LRefused), bools, Set(DNotAsked, DAsked, DConfirmed), bools)
-      .map(((lease, reported, disposal, gone)) => { lease: lease, exitReported: reported, disposal: disposal, gone: gone })
-  }
-
   // ---------------------------------------------------------------------
   // Inputs
 

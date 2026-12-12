@@ -1,8 +1,8 @@
 // Derives the obligations of verifying the system by parts (see "Verifying
 // the system by parts" in docs/formal-verification.md) from a manifest
 // (system.json): it checks that the manifest covers the system, generates
-// a Quint module per obligation into generated/parts/, and lists the checks
-// that TLC must run on them.
+// Quint modules for the obligations into generated/parts/, and lists the
+// checks to run on them.
 //
 // A manifest declares:
 // - components: state machines as the code has them, with their ports, the
@@ -17,30 +17,34 @@
 // - observers: the system's properties, as monitors of links, with their
 //   invariants and progress (pending steps), and witnesses.
 //
-// Expressions are Quint templates: $s is the part's state, $m a message, $e
-// an event, $k a fair step, $a (in a component's witnesses) its contract.
+// Expressions are Quint templates (see "The manifest" in the document).
 //
-// Obligations, per instance (see the document's table):
+// Obligations (see the document's table), each on an abstract instance (a
+// lease i, the others summarised), with Sim checking the abstraction:
 // - for each component and contract: R (it sends only what the contract
 //   allows, reads every message its assumption allows, and the contract's
-//   fair steps are enabled while pending), L (its local properties), P
-//   (under its own fairness, each fair step of the contract is taken), V (no
-//   dead ends, fairness satisfiable) and its witnesses;
-// - for the contracts composed: A (each assumption holds of what its
-//   component's contract reads), S (the observers' invariants; under the
-//   contracts' fairness, the observers' progress), V and witnesses.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+//   fair steps are enabled while pending), Cover (the representatives stand
+//   for every lease), L (its local properties), P (under its own fairness,
+//   each fair step of the contract is taken), V (no dead ends, fairness
+//   satisfiable) and its witnesses;
+// - for each composition of contracts some check needs: A (each assumption
+//   holds of what its component's contract reads), S (the observers'
+//   invariants; under the contracts' fairness, the observers' progress), V
+//   and witnesses.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, relative } from "node:path";
 
 import { componentModules, systemModules } from "./generate.mjs";
 
 export const spec = import.meta.dirname;
 const root = join(spec, "..");
+/** Quint: the repository's, or $QUINT's (for a copy of spec/ elsewhere). */
+export const quint = process.env.QUINT ?? join(root, "node_modules", ".bin", "quint");
 
 const KEYS = {
   manifest: [
-    "constants",
-    "instances",
     "modules",
     "unmodelled",
     "components",
@@ -82,6 +86,8 @@ const KEYS = {
     "observes",
   ],
   observer: ["module", "shared", "entry", "taps", "invariants", "progress", "witnesses"],
+  events: ["type", "all", "step", "fair"],
+  globalEvents: ["type", "all", "guard", "each", "after", "fair"],
   componentIn: ["type", "about", "each", "after"],
   componentOut: ["type"],
   contractIn: ["type", "about", "global"],
@@ -107,6 +113,11 @@ export function checkManifest(m, { coverage = true } = {}) {
   const refined = new Map();
   for (const [name, c] of entries(components)) {
     keys(`component ${name}`, c, KEYS.component);
+    for (const what of ["events", "globalEvents"]) {
+      if (c[what] === undefined) continue;
+      keys(`${name}.${what}`, c[what], KEYS[what]);
+      if (c[what].type === undefined) errors.push(`${name}.${what}: no type`);
+    }
     for (const [port, p] of entries(c.in)) keys(`${name}.${port}`, p, KEYS.componentIn);
     for (const [port, p] of entries(c.out)) keys(`${name}.${port}`, p, KEYS.componentOut);
     if ((c.contracts ?? []).length === 0) errors.push(`component ${name}: refines no contract`);
@@ -273,8 +284,9 @@ function stateMachines() {
 /**
  * Generates the obligations of `manifest` (a file name in spec/) into
  * generated/parts/<prefix>/, and returns their checks: each with its module
- * file, its instance's main module, the invariant or temporal property, and
- * what TLC must find (`ok` unless the manifest expects a violation).
+ * file, the invariant or temporal property, and what TLC (or, for a
+ * symbolic check, Apalache) must find (`ok` unless the manifest expects a
+ * violation).
  */
 export function derive(manifest, { coverage = true } = {}) {
   const m = JSON.parse(readFileSync(join(spec, manifest), "utf8"));
@@ -284,34 +296,76 @@ export function derive(manifest, { coverage = true } = {}) {
   const dir = join(spec, "generated", "parts", prefix);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  const types = typeDefinitions(m);
   const modules = [];
   for (const [cName, c] of entries(m.components)) {
-    for (const aName of c.contracts) modules.push(...componentModules(m, cName, aName));
-  }
-  modules.push(...systemModules(m, prefix));
-  const checks = [];
-  for (const mod of modules) {
-    let text = mod.text;
-    const instances = mod.helper ? {} : mod.abstract ? { abstract: {} } : m.instances;
-    for (const [instance, constants] of entries(instances)) {
-      const values = Object.entries(constants)
-        .map(([k, v]) => `${k} = ${String(v)}`)
-        .join(", ");
-      const instantiated = values === "" ? mod.name : `${mod.name}(${values})`;
-      text += `\nmodule ${mod.name}_${instance} {\n  import ${instantiated}.* from "./${mod.name}"\n}\n`;
-      for (const check of mod.checks) {
-        const expect = m.expect?.[check.name] ?? check.expect ?? "ok";
-        checks.push({
-          ...check,
-          name: `${check.name}#${instance}`,
-          expect,
-          dir: join("generated", "parts", prefix),
-          file: `${mod.name}.qnt`,
-          main: `${mod.name}_${instance}`,
-        });
+    for (const aName of c.contracts) {
+      try {
+        modules.push(...componentModules(m, cName, aName, types));
+      } catch (error) {
+        errors.push(error.message);
       }
     }
-    writeFileSync(join(dir, `${mod.name}.qnt`), text);
+  }
+  try {
+    modules.push(...systemModules(m, prefix, types));
+  } catch (error) {
+    errors.push(error.message);
+  }
+  const checks = [];
+  for (const mod of modules) {
+    for (const check of mod.checks) {
+      const expect = m.expect?.[check.name] ?? check.expect ?? "ok";
+      checks.push({
+        ...check,
+        expect,
+        dir: join("generated", "parts", prefix),
+        file: `${mod.name}.qnt`,
+        main: mod.name,
+      });
+    }
+    writeFileSync(join(dir, `${mod.name}.qnt`), mod.text);
   }
   return { errors, checks };
+}
+
+/**
+ * The type definitions of the manifest's modules, by name, as Quint's IR
+ * has them (a name defined differently in two modules maps to null).
+ */
+function typeDefinitions(m) {
+  const modules = new Set([
+    ...(m.modules?.vocabulary ?? []),
+    ...[
+      ...Object.values(m.components ?? {}),
+      ...Object.values(m.contracts ?? {}),
+      ...Object.values(m.assumptions ?? {}),
+      ...Object.values(m.observers ?? {}),
+    ].map((p) => p.module),
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), "dp-wasm-types-"));
+  try {
+    // Quint takes relative paths only.
+    const imports = [...modules].map(
+      (n) => `  import ${n} as T_${n} from "${relative(dir, join(spec, n))}"`,
+    );
+    writeFileSync(join(dir, "types.qnt"), `module types {\n${imports.join("\n")}\n}\n`);
+    const run = spawnSync(quint, ["parse", join(dir, "types.qnt"), "--out", join(dir, "ir.json")], {
+      encoding: "utf8",
+    });
+    if (run.status !== 0) throw new Error(`quint parse: ${run.stdout}${run.stderr}`);
+    const ir = JSON.parse(readFileSync(join(dir, "ir.json"), "utf8"));
+    const types = new Map();
+    const strip = (t) => JSON.stringify(t, (k, v) => (k === "id" ? undefined : v));
+    for (const mod of ir.modules) {
+      for (const d of mod.declarations) {
+        if (d.kind !== "typedef" || d.type === undefined) continue;
+        const known = types.get(d.name);
+        types.set(d.name, known === undefined || strip(known) === strip(d.type) ? d.type : null);
+      }
+    }
+    return types;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

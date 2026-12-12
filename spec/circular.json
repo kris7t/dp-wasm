@@ -1,6 +1,4 @@
 {
-  "constants": {},
-  "instances": { "once": {} },
   "modules": { "vocabulary": [] },
   "contracts": {
     "X": {
@@ -14,7 +12,7 @@
           "type": "Signal",
           "mayGlobal": "maySignal($g)",
           "sentGlobal": "signalled($g)",
-          "globalUniverse": "Set(0)"
+          "globalUniverse": "Set(true)"
         }
       },
       "progress": {
@@ -34,7 +32,7 @@
           "type": "Signal",
           "mayGlobal": "maySignal($g)",
           "sentGlobal": "signalled($g)",
-          "globalUniverse": "Set(0)"
+          "globalUniverse": "Set(true)"
         }
       },
       "progress": {
@@ -59,5 +57,5 @@
       "progress": { "globalSteps": "Set(0)", "globalPending": "notBoth($g)" }
     }
   },
-  "expect": { "S:progress": "violation", "V:S:noDeadEnd": "violation" }
+  "expect": { "S:Both:progress": "violation", "V:X+Y:noDeadEnd": "violation" }
 }

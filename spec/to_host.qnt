@@ -19,8 +19,8 @@ module to_host {
 
   pure val toHostEntryInit: ToHostEntry = { leased: false, disposed: false }
 
-  pure val ALL_TO_HOST_ENTRIES: Set[ToHostEntry] =
-    tuples(Set(false, true), Set(false, true)).map(((l, d)) => { leased: l, disposed: d })
+  /** Representatives of the other leases' entries: some lease may be leased, or disposed of. */
+  pure val TO_HOST_REPS: Set[ToHostEntry] = Set(toHostEntryInit, { leased: true, disposed: false })
 
   /** Whether the coordinator may send `m` about a VM. */
   pure def mayRequest(g: ToHostShared, e: ToHostEntry, m: ToHostP): bool =

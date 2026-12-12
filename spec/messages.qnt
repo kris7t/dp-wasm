@@ -46,6 +46,37 @@ module messages {
   /** What a session hears of its host process and its pool: it exited, a bound ran out, or the pool stops it. */
   type ProcessEvent = PExited | PKill | PStop
 
+  /**
+   * What the job tells a session, for parts indexed by lease (see "Reducing
+   * over leases" in docs/formal-verification.md): about a lease, to ask for
+   * its VM, give it up, or dispose of it; globally, to stop the host.
+   */
+  type JobToSession = JsLease | JsGiveUp | JsDispose | JsStop
+
+  pure val JOB_TO_SESSION_ABOUT: Set[JobToSession] = Set(JsLease, JsGiveUp, JsDispose)
+  pure val JOB_TO_SESSION_GLOBAL: Set[JobToSession] = Set(JsStop)
+
+  /**
+   * What a session tells the job. About a lease: its VM handed out, its
+   * lease failed, its VM ended, or, among the requests that failed as the
+   * channel closed, its lease or its VM's disposal. Globally: the host lost.
+   */
+  type SessionToJob =
+    | SjLeased
+    | SjLeaseFailed(Failure)
+    | SjExited(Reason)
+    | SjRejectedLease(Failure)
+    | SjRejectedExit(Reason)
+    | SjHostLost
+
+  pure val SESSION_TO_JOB_ABOUT: Set[SessionToJob] =
+    Set(SjLeased)
+      .union(Set(FGivenUp, FLost, FStopped, FRefused).map(f => SjLeaseFailed(f)))
+      .union(REASONS.map(r => SjExited(r)))
+      .union(Set(FLost, FStopped).map(f => SjRejectedLease(f)))
+      .union(Set(HostLost, Disposed).map(r => SjRejectedExit(r)))
+  pure val SESSION_TO_JOB_GLOBAL: Set[SessionToJob] = Set(SjHostLost)
+
   /** A message in the mailbox, for its core. */
   type Msg = ToJob(JMsg) | ToSession(SMsg)
 }

@@ -27,6 +27,7 @@
     "check": "npm run format:check && npm run lint && npm run build && npm test",
     "check:spec": "node spec/check.mjs",
     "check:obligations": "node spec/obligations.mjs",
+    "check:obligation-mutants": "node spec/obligations.mjs --mutants",
     "test:image": "node --conditions=source --test --test-timeout=600000 \"packages/*/test/image/*.test.ts\""
   },
   "devDependencies": {
