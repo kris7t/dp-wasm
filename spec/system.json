@@ -11,6 +11,12 @@
       "host_session"
     ],
     "refine": [
+      "by_lease",
+      "by_lease_host_frames",
+      "by_lease_job_port",
+      "by_lease_job_requests",
+      "by_lease_messages",
+      "by_lease_session",
       "by_vm",
       "by_vm_honest_host",
       "by_vm_host_frames",
@@ -23,6 +29,7 @@
       "host_frames",
       "host_requests",
       "host_server",
+      "job_port_observer",
       "job_requests",
       "pool_events",
       "port_observer",

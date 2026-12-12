@@ -112,6 +112,52 @@
           "invariant": "inv_HostPort"
         }
       }
+    },
+    "by_lease": {
+      "module": "by_lease",
+      "vocabulary": ["by_lease_messages"],
+      "view": "int",
+      "ids": 2,
+      "links": {
+        "c2h": "alpha_c2h",
+        "h2c": "alpha_h2c",
+        "exit": "alpha_exit",
+        "jobToSession": "alpha_jobToSession",
+        "sessionToJob": "alpha_sessionToJob",
+        "pool": "alpha_pool"
+      },
+      "parts": {
+        "HostSession": {
+          "module": "by_lease_session",
+          "mapping": "f_HostSession",
+          "invariant": "inv_HostSession"
+        },
+        "FromJob": {
+          "module": "by_lease_job_requests",
+          "mapping": "f_FromJob",
+          "invariant": "inv_FromJob"
+        },
+        "AnyHost": {
+          "module": "by_lease_host_frames",
+          "mapping": "f_AnyHost",
+          "invariant": "inv_AnyHost"
+        },
+        "AnyProcess": {
+          "module": "by_vm_process_events",
+          "mapping": "f_AnyProcess",
+          "invariant": "inv_AnyProcess"
+        },
+        "PoolStops": {
+          "module": "by_vm_pool_events",
+          "mapping": "f_PoolStops",
+          "invariant": "inv_PoolStops"
+        },
+        "JobPort": {
+          "module": "by_lease_job_port",
+          "mapping": "f_JobPort",
+          "invariant": "inv_JobPort"
+        }
+      }
     }
   },
   "observers": {
@@ -124,6 +170,18 @@
       "invariants": ["noBreach", "exitFirst"],
       "progress": ["unanswered"],
       "witnesses": ["noDisposalRead", "noExitRead"]
+    },
+    "JobPort": {
+      "module": "job_port_observer",
+      "taps": {
+        "jobToSession": ["sent"],
+        "sessionToJob": ["sent"],
+        "c2h": ["sent"],
+        "h2c": ["read"]
+      },
+      "invariants": ["noBreach", "lostOnce"],
+      "progress": ["unanswered", "unended"],
+      "witnesses": ["noAnswer", "noRejection", "notLost"]
     }
   }
 }

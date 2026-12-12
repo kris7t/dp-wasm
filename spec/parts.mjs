@@ -808,10 +808,10 @@ try {
   );
   // Then TLC's checks of the compositions, one at a time: TLC uses every core.
   for (const mod of modules) {
-    let gated = false;
+    let gated;
     for (const c of mod.tlc ?? []) {
-      if (gated) {
-        console.log(`skip ${mod.name}:${c.name}: a queue grows without bound`);
+      if (gated !== undefined) {
+        console.log(`skip ${mod.name}:${c.name}: ${gated}`);
         continue;
       }
       if (!c.gate && only.length > 0 && !only.some((o) => `${mod.name}:${c.name}`.startsWith(o)))
@@ -846,8 +846,11 @@ try {
       );
       if (!good) {
         failed++;
-        console.log(r.output.slice(-4000));
-        if (c.gate) gated = true;
+        // An error is told first, its trace after.
+        const at = result === "error" ? r.output.search(/^Error:/m) : -1;
+        console.log(at >= 0 ? r.output.slice(at, at + 4000) : r.output.slice(-4000));
+        if (c.gate)
+          gated = result === "violation" ? "a queue grows without bound" : "its gate check failed";
       }
     }
   }

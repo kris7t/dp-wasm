@@ -1,4 +1,4 @@
-/** What `HostSession` assumes the job asks of it: each lease once; a give-up only of a lease asked, once; a disposal of a lease asked, at most twice; to stop the host, once. */
+/** What `HostSession` assumes the job asks of it: each lease once, by its number (not negative); a give-up only of a lease asked, once; a disposal of a lease asked, at most twice; to stop the host, once. */
 module job_requests {
   import messages.* from "./messages"
 
@@ -7,7 +7,7 @@ module job_requests {
   pure val init: JobRequestsState = { asked: Set(), gaveUp: Set(), disposedOnce: Set(), disposedTwice: Set(), stopped: false }
 
   pure def accepts_jobIn(e: JobRequestsState, m: SMsg): bool = match m {
-    | SLease(r) => not(e.asked.contains(r))
+    | SLease(r) => r >= 0 and not(e.asked.contains(r))
     | SGiveUp(r) => e.asked.contains(r) and not(e.gaveUp.contains(r))
     | SDispose(r) => e.asked.contains(r) and not(e.disposedTwice.contains(r))
     | SStop => not(e.stopped)

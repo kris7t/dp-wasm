@@ -4,7 +4,8 @@
  * `host_session.qnt`'s steps, which the replay checks the code against,
  * behind the ports the code has. What it posts to itself is a queue of its
  * own, read by a step of its own; so are the channel's close handlers, once
- * it closed. With ghosts of what it sent the host.
+ * it closed. With ghosts of what it sent the host, and of the leases the
+ * job gave up.
  */
 module session_component {
   import vm.* from "./vm"
@@ -23,6 +24,8 @@ module session_component {
     disposed: Set[int],
     lastLeased: int,
     endSent: bool,
+    /** Ghost: the leases the job gave up. */
+    gaveUp: Set[int],
   }
 
   type SessionOut = { toHost: List[ToHostFrame], toJob: List[JMsg] }
@@ -52,6 +55,7 @@ module session_component {
     disposed: Set(),
     lastLeased: -1,
     endSent: false,
+    gaveUp: Set(),
   }
 
   /** The session with a record for VM `nextId`, as `host_session.qnt`'s `sLease` expects. */
@@ -78,6 +82,7 @@ module session_component {
         disposed: disposals,
         lastLeased: last,
         endSent: st.endSent or closing,
+        gaveUp: st.gaveUp,
       },
       out: { toHost: if (closing) frames.append(ToHostEnd) else frames, toJob: toJob },
     }
@@ -87,7 +92,10 @@ module session_component {
   // Reading
 
   /** What the job asks. */
-  pure def receive_jobIn(st: SessionState, m: SMsg): SessionResult = stepOn(st, m)
+  pure def receive_jobIn(st: SessionState, m: SMsg): SessionResult = {
+    val r = stepOn(st, m)
+    match m { | SGiveUp(ref) => { ...r, s: { ...r.s, gaveUp: r.s.gaveUp.union(Set(ref)) } } | _ => r }
+  }
 
   pure def accepts_jobIn(st: SessionState, m: SMsg): bool = true
 
