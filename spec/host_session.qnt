@@ -99,9 +99,9 @@ module host_session {
     post(updVm(st, id, x => { ...x, lease: LFailed(f) }),
       ToJob(JLeaseFailed({ id: vmOf(st.s, id).ref, failure: f })))
 
-  /** `#markExited`, reporting the end unless the caller does (`report`). */
+  /** `#markExited`, reporting the end unless the caller does (`report`); of a VM it has, not yet ended. */
   pure def markExited(st: SS, id: int, r: Reason, report: bool): SS =
-    if (vmOf(st.s, id).exit != NoExit) st
+    if (not(vmIds(st.s).contains(id)) or vmOf(st.s, id).exit != NoExit) st
     else {
       val st1 = updVm(st, id, x => { ...x, exit: Ended(r) })
       if (report) post(st1, ToJob(JExited({ id: vmOf(st.s, id).ref, reason: r }))) else st1
