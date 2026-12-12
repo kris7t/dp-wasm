@@ -186,5 +186,5 @@ theorem O_sent_sessionToJob_holds : âˆ€ x0 x1 x2 x3 x4 x5, gen_view x5 = true â†
       rw [alpha_rejected l v hn, read_part, fold_abstract, readPart_empty,
         fold_concrete' v l e (none_negative l hn), fold_inv' v l e (none_negative l hn) hi]
       simp
-  all_goals parts_prove O_JobPort_by_lease
+  all_goals parts_prove O_JobPort_by_lease v
 

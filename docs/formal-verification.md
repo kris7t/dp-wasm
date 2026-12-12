@@ -391,7 +391,7 @@ With the code frozen (see _Verifying the system by parts_). Stop and revise the 
 - [ ] A fixed set of seeded bugs in the generator, one per kind of check.
 - [ ] Switch over: `parts.mjs` replaces `compose.mjs`, `generate.mjs` and `obligations.mjs`; the indexed modules go.
 - [x] M and O for any size, in Lean: the parts' definitions through Quint's Lean embedding, the goals by a generic tactic, and by hand where a list of any length needs induction.
-- [ ] R for any size, in Lean: the components' states hold lists (requests waiting, posts to themselves) that their steps fold over.
+- [ ] R for any size, in Lean (`parts.mjs --lean-r`): each step's result is computed in a hypothesis of its own before the goal is unfolded, the invariant instantiated at the view alone, and each model has lemmas (`spec/proofs/<model>.lean`) stating its accessors after each kind of update. `HostServer`'s `R_init` and `R_requests` are proved; its `R_steps` runs out of time, on folds over the outputs of `settleRec`; then the sessions.
 - [ ] Run the checks in CI on each push, selected by what the push changed, and the seeded bugs when the method changed.
 
 **The state machines, each against its environment's assumptions:**

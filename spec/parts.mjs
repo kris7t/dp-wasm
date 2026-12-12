@@ -6,7 +6,7 @@
 // abstract parts with TLC. Generates a module per check into
 // generated/refine/, and runs the goals in parallel, then TLC's checks.
 //
-//     node spec/parts.mjs [--jobs=N] [goal name prefix...]
+//     node spec/parts.mjs [--jobs=N] [--lean-r] [goal name prefix...]
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -28,6 +28,8 @@ const jobs = Number(
   option("jobs") ?? Math.max(1, Math.min(8, Math.floor(totalmem() / 2 ** 30 / 12))),
 );
 const only = args.filter((a) => !a.startsWith("--"));
+/** Prove R in Lean too, as it is being moved there, instead of checking it with Apalache. */
+const leanR = args.includes("--lean-r");
 
 const entries = (o) => Object.entries(o ?? {});
 
@@ -358,8 +360,9 @@ function goalModule(name, m, types, x, q, vars, lean) {
   const goals = [];
   return {
     mod,
-    goal(gname, hyps, concl) {
-      goals.push({ name: gname, hyps: hyps.length });
+    /** `handler`, for Lean: the step the goal is about, `{ fn, arg }` (`arg` the index of its message), or `{ fn, pick: true }`. */
+    goal(gname, hyps, concl, handler) {
+      goals.push({ name: gname, hyps: hyps.length, handler });
       if (lean) {
         for (const [i, h] of hyps.entries())
           mod.line(`pure def ${gname}_h${String(i)}(${params}, w: ${viewText}): bool = ${h("w")}`);
@@ -376,7 +379,7 @@ function goalModule(name, m, types, x, q, vars, lean) {
         name,
         text: mod.text(),
         goals: goals.map((g) => g.name),
-        lean: lean ? leanProof(name, all.length, goals) : undefined,
+        lean: lean ? leanProof(name, all.length, goals, [...q.keys()]) : undefined,
       };
     },
   };
@@ -386,13 +389,19 @@ function goalModule(name, m, types, x, q, vars, lean) {
  * The Lean file of a goal module's proofs: the module loaded as a library,
  * and for each goal a theorem, over `arity` arguments (the view last), that
  * the goal holds wherever the view is one and its hypotheses hold of every
- * view, proved by `parts_prove` (Parts.lean). A proof by hand, in
- * proofs/<module>.lean, follows the definitions, and a theorem it proves
- * is not generated. `QNT` stands for the module's file.
+ * view, proved by `parts_prove` (Parts.lean). Lemmas about each of the
+ * `models` it reads, in proofs/<model>.lean, follow the definitions, then a
+ * proof by hand, in proofs/<module>.lean, and a theorem it proves is not
+ * generated. `QNT` stands for the module's file.
  */
-function leanProof(name, arity, goals) {
-  const handFile = join(spec, "proofs", `${name}.lean`);
-  const hand = existsSync(handFile) ? readFileSync(handFile, "utf8") : "";
+function leanProof(name, arity, goals, models) {
+  const read = (n) => {
+    const f = join(spec, "proofs", `${n}.lean`);
+    return existsSync(f) ? readFileSync(f, "utf8") : "";
+  };
+  // Lemmas about each model the module reads, then the module's own proofs.
+  const lemmas = models.map(read).filter((t) => t !== "");
+  const hand = read(name);
   const xs = Array.from({ length: arity }, (_, i) => `x${String(i)}`);
   const args = xs.join(" ");
   const lines = [
@@ -404,6 +413,7 @@ function leanProof(name, arity, goals) {
     `namespace ${name}`,
     "",
     `parts_simp_defs ${name}`,
+    ...lemmas.flatMap((t) => ["", t]),
     ...(hand === "" ? [] : ["", hand]),
   ];
   for (const g of goals) {
@@ -415,10 +425,32 @@ function leanProof(name, arity, goals) {
       { length: g.hyps },
       (_, i) => `(∀ w, gen_view w = true → ${g.name}_h${String(i)} ${args} w = true) → `,
     ).join("");
+    const v = xs.at(-1);
+    const intro = `  intro ${args} hv${Array.from({ length: g.hyps }, (_, i) => ` h${String(i)}`).join("")}`;
+    // A goal about a step: its result named and computed apart, before the goal is unfolded.
+    const proof =
+      g.handler === undefined
+        ? [intro, `  parts_prove ${name} ${v}`]
+        : [
+            intro,
+            `  parts_at_view ${v}`,
+            `  simp only [${g.name}]`,
+            ...(g.handler.pick
+              ? [
+                  "  simp only [Quint.Set.forall_eq_true, Quint.implies_eq_true]",
+                  "  intro gen_p gen_hp gen_hc",
+                ]
+              : []),
+            `  generalize gen_hr : ${g.handler.fn} x0 ${g.handler.pick ? "gen_p" : xs[g.handler.arg]} = gen_r`,
+            `  parts_handler ${name} gen_hr`,
+            `  all_goals parts_frame ${v}`,
+            `  all_goals parts_finish ${name}`,
+          ];
     lines.push(
       "",
-      `theorem ${g.name}_holds : ∀ ${args}, gen_view ${xs.at(-1)} = true → ${hyps}${g.name} ${args} = true := by`,
-      `  parts_prove ${name}`,
+      "set_option maxHeartbeats 10000000 in",
+      `theorem ${g.name}_holds : ∀ ${args}, gen_view ${v} = true → ${hyps}${g.name} ${args} = true := by`,
+      ...proof,
       "",
       `#print axioms ${g.name}_holds`,
     );
@@ -475,37 +507,42 @@ function refinement(m, types, cName, xName) {
     ]),
   ];
   // Apalache, within `size`, until the components' folds over lists are proved in Lean.
-  const g = goalModule(`R_${cName}_${xName}`, m, types, x, q, vars, false);
-  const mod = g.mod;
+  const g = goalModule(`R_${cName}_${xName}`, m, types, x, q, vars, leanR);
   const env = (s, es) => [s, ...asms.map(([port]) => es[port] ?? `gen_e_${port}`)].join(", ");
   const inv = (w) => `${k.invariant}(${env("gen_s", {})}, ${w})`;
-  // The contract reads `m`'s abstraction, and accepts the outputs' in turn.
-  mod.line(`pure def gen_accepts(k0, out, v) = {`);
-  let acc = "{ k: k0, ok: true }";
-  for (const { link, port } of outs) {
-    acc = `out.${port}.foldl(${acc}, (gen_a, gen_m) => ${x.links[link]}(gen_m, v).foldl(gen_a, (gen_b, gen_x) => { k: ${A}::send_${port}(gen_b.k, gen_x), ok: gen_b.ok and ${A}::may_${port}(gen_b.k, gen_x) }))`;
-  }
-  mod.line(`  ${acc}`);
-  mod.line(`}`);
+  /**
+   * The contract, from `k0`, accepts the outputs `out` in turn, as view `v`
+   * sees them. Written out where it is used: a helper of untyped parameters
+   * would be polymorphic, which Quint's Lean embedding leaves out.
+   */
+  const accepts = (k0, out, v) => {
+    let acc = `{ k: ${k0}, ok: true }`;
+    for (const { link, port } of outs) {
+      acc = `${out}.${port}.foldl(${acc}, (gen_a, gen_m) => ${x.links[link]}(gen_m, ${v}).foldl(gen_a, (gen_b, gen_x) => { k: ${A}::send_${port}(gen_b.k, gen_x), ok: gen_b.ok and ${A}::may_${port}(gen_b.k, gen_x) }))`;
+    }
+    return acc;
+  };
   g.goal(
     "R_init",
     [],
     `${k.mapping}(${C}::init, gen_v) == ${A}::init and ${k.invariant}(${env(`${C}::init`, Object.fromEntries(asms.map(([port, a]) => [port, `C_${a}::init`])))}, gen_v)`,
   );
   const conclude = (r, es, k1) =>
-    `{ val gen_k2 = gen_accepts(${k1}.k, ${r}.out, gen_v) ${k.invariant}(${env(`${r}.s`, es)}, gen_v) and ${k1}.ok and gen_k2.ok and gen_k2.k == ${k.mapping}(${r}.s, gen_v) }`;
+    `{ val gen_k2 = ${accepts(`${k1}.k`, `${r}.out`, "gen_v")} ${k.invariant}(${env(`${r}.s`, es)}, gen_v) and ${k1}.ok and gen_k2.ok and gen_k2.k == ${k.mapping}(${r}.s, gen_v) }`;
   for (const [i, { link, port }] of ins.entries()) {
     const a = asms[i][1];
     g.goal(
       `R_${port}`,
       [inv],
       `{ val gen_m = gen_m_${port} C_${a}::accepts_${port}(gen_e_${port}, gen_m) implies (${C}::accepts_${port}(gen_s, gen_m) and { val gen_r = ${C}::receive_${port}(gen_s, gen_m) val gen_k1 = ${x.links[link]}(gen_m, gen_v).foldl({ k: ${k.mapping}(gen_s, gen_v), ok: true }, (gen_a, gen_x) => { k: ${A}::receive_${port}(gen_a.k, gen_x).s, ok: gen_a.ok }) ${conclude("gen_r", { [port]: `C_${a}::receive_${port}(gen_e_${port}, gen_m)` }, "gen_k1")} }) }`,
+      { fn: `«${c.module}::receive_${port}»`, arg: 1 + asms.length + i },
     );
   }
   g.goal(
     "R_steps",
     [inv],
     `${C}::picks(gen_s).forall(gen_p => ${C}::can(gen_s, gen_p) implies { val gen_r = ${C}::step(gen_s, gen_p) ${conclude("gen_r", {}, `{ k: ${k.mapping}(gen_s, gen_v), ok: true }`)} })`,
+    { fn: `«${c.module}::step»`, pick: true },
   );
   return g.finish();
 }
