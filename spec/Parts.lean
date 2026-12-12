@@ -32,6 +32,18 @@ and membership in a set chosen by one (the ids a step confirms), is the `if` of 
     (if c then l₁ else l₂) ++ l = if c then l₁ ++ l else l₂ ++ l := by
   split <;> rfl
 
+@[simp] theorem List.map_ite {α β : Type} (f : α → β) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
+    List.map f (if c then l₁ else l₂) = if c then List.map f l₁ else List.map f l₂ := by
+  split <;> rfl
+
+@[simp] theorem List.cons_ite {α : Type} (x : α) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
+    x :: (if c then l₁ else l₂) = if c then x :: l₁ else x :: l₂ := by
+  split <;> rfl
+
+@[simp] theorem List.mem_ite {α : Type} (x : α) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
+    x ∈ (if c then l₁ else l₂) ↔ if c then x ∈ l₁ else x ∈ l₂ := by
+  split <;> rfl
+
 @[simp] theorem Std.ExtTreeSet.mem_ite {α : Type} {cmp : α → α → Ordering} [Std.TransCmp cmp] (x : α)
     (c : Prop) [Decidable c] (s t : Std.ExtTreeSet α cmp) :
     x ∈ (if c then s else t) ↔ if c then x ∈ s else x ∈ t := by
@@ -57,8 +69,6 @@ partial def partsCases (ns : Name) (g : MVarId) : MetaM (List MVarId) := g.withC
   let target ← instantiateMVars (← g.getType)
   for d in lctx do
     if d.isImplementationDetail then continue
-    -- A step's result, named apart (`parts_handler`), is computed, not split.
-    if d.userName == `gen_r then continue
     let used := target.containsFVar d.fvarId || lctx.any fun e =>
       e.fvarId != d.fvarId && !e.isImplementationDetail && e.type.containsFVar d.fvarId
     if !used then continue
@@ -134,40 +144,6 @@ elab "parts_at_view " v:term : tactic => do
     out := out ++ [g']
   setGoals out
 
-open Lean Meta Elab Tactic in
-/-- Splits on whether each integer the goal uses as a key of a map update (`setBy`, `put`) is the view
-`v`: a step about another VM leaves `v`'s record as it was, which `simp` then sees at once. In the case
-where it is `v`, the key is replaced by `v`. -/
-elab "parts_frame " v:ident : tactic => do
-  let mut out := []
-  for g in ← getGoals do
-    let gs ← g.withContext do
-      let some vd := (← getLCtx).findFromUserName? v.getId | return [g]
-      let target ← instantiateMVars (← g.getType)
-      let isKey (i : Expr) : Bool := (target.find? fun e =>
-        (e.isAppOf ``Quint.Map.setBy || e.isAppOf ``Quint.Map.put) && e.getAppArgs.any (· == i)).isSome
-      let mut gs := [g]
-      for d in ← getLCtx do
-        if d.isImplementationDetail || d.fvarId == vd.fvarId || !d.type.isConstOf ``Int then continue
-        if !isKey d.toExpr then continue
-        let mut next := []
-        for g' in gs do
-          let (pos, neg) ← g'.byCases (← mkEq d.toExpr vd.toExpr)
-          let pos' ← match ← observing? (substCore pos.mvarId pos.fvarId (symm := true)) with
-            | some (_, m) => pure m
-            | none => pure pos.mvarId
-          -- Both ways round: `simp` uses `¬ i = v` to rewrite `i = v`, not `v = i`.
-          let neg' ← neg.mvarId.withContext do
-            let h := mkFVar neg.fvarId
-            let p ← mkAppM ``Ne.symm #[h]
-            let (_, m) ← (← neg.mvarId.assert `hne (← inferType p) p).intro1P
-            pure m
-          next := next ++ [pos', neg']
-        gs := next
-      return gs
-    out := out ++ gs
-  setGoals out
-
 /-- What is left of a goal once the hypotheses it needs are in context: takes the goal's implication
 and conjunction apart before anything else (unfolded, they would read as a disjunction), unfolds every
 definition, splits the sums and records of namespace `ns` still mentioned, simplifies the goal with the
@@ -197,20 +173,6 @@ macro "parts_prove_view " ns:ident v:ident : tactic =>
   `(tactic| (
     parts_at_view $v
     parts_finish $ns))
-
-/-- Computes a step's result in `h : step … = r`, apart from the goal, and puts it in place of `r`: one
-case per message and branch the step takes, the message split first so that the step's `match` on it
-reduces. The hypotheses `inst` and `hv` are unfolded first, so that the messages of other ports, which
-they name but don't read, are not split. Unfolding the step in the goal instead would copy each of its `if`s into
-every place that reads the result, which `simp` then takes minutes over. -/
-macro "parts_handler " ns:ident h:ident : tactic =>
-  `(tactic| (
-    try simp [Quint.List.foldl] at inst hv
-    parts_cases $ns
-    all_goals (try simp [Quint.List.foldl] at $h:ident)
-    repeat' (split at $h:ident)
-    all_goals (try simp [Quint.List.foldl] at $h:ident)
-    all_goals (try subst $h:ident)))
 
 /-- The proof from the invariant at every integer in sight: unfolds every definition, splits the sums and
 records of namespace `ns` that are still mentioned, instantiates the hypotheses of every view at each

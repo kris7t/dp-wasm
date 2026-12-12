@@ -360,9 +360,8 @@ function goalModule(name, m, types, x, q, vars, lean) {
   const goals = [];
   return {
     mod,
-    /** `handler`, for Lean: the step the goal is about, `{ fn, arg }` (`arg` the index of its message), or `{ fn, pick: true }`. */
-    goal(gname, hyps, concl, handler) {
-      goals.push({ name: gname, hyps: hyps.length, handler });
+    goal(gname, hyps, concl) {
+      goals.push({ name: gname, hyps: hyps.length });
       if (lean) {
         for (const [i, h] of hyps.entries())
           mod.line(`pure def ${gname}_h${String(i)}(${params}, w: ${viewText}): bool = ${h("w")}`);
@@ -426,26 +425,10 @@ function leanProof(name, arity, goals, models) {
       (_, i) => `(∀ w, gen_view w = true → ${g.name}_h${String(i)} ${args} w = true) → `,
     ).join("");
     const v = xs.at(-1);
-    const intro = `  intro ${args} hv${Array.from({ length: g.hyps }, (_, i) => ` h${String(i)}`).join("")}`;
-    // A goal about a step: its result named and computed apart, before the goal is unfolded.
-    const proof =
-      g.handler === undefined
-        ? [intro, `  parts_prove ${name} ${v}`]
-        : [
-            intro,
-            `  parts_at_view ${v}`,
-            `  simp only [${g.name}]`,
-            ...(g.handler.pick
-              ? [
-                  "  simp only [Quint.Set.forall_eq_true, Quint.implies_eq_true]",
-                  "  intro gen_p gen_hp gen_hc",
-                ]
-              : []),
-            `  generalize gen_hr : ${g.handler.fn} x0 ${g.handler.pick ? "gen_p" : xs[g.handler.arg]} = gen_r`,
-            `  parts_handler ${name} gen_hr`,
-            `  all_goals parts_frame ${v}`,
-            `  all_goals parts_finish ${name}`,
-          ];
+    const proof = [
+      `  intro ${args} hv${Array.from({ length: g.hyps }, (_, i) => ` h${String(i)}`).join("")}`,
+      `  parts_prove ${name} ${v}`,
+    ];
     lines.push(
       "",
       "set_option maxHeartbeats 10000000 in",
@@ -535,14 +518,12 @@ function refinement(m, types, cName, xName) {
       `R_${port}`,
       [inv],
       `{ val gen_m = gen_m_${port} C_${a}::accepts_${port}(gen_e_${port}, gen_m) implies (${C}::accepts_${port}(gen_s, gen_m) and { val gen_r = ${C}::receive_${port}(gen_s, gen_m) val gen_k1 = ${x.links[link]}(gen_m, gen_v).foldl({ k: ${k.mapping}(gen_s, gen_v), ok: true }, (gen_a, gen_x) => { k: ${A}::receive_${port}(gen_a.k, gen_x).s, ok: gen_a.ok }) ${conclude("gen_r", { [port]: `C_${a}::receive_${port}(gen_e_${port}, gen_m)` }, "gen_k1")} }) }`,
-      { fn: `«${c.module}::receive_${port}»`, arg: 1 + asms.length + i },
     );
   }
   g.goal(
     "R_steps",
     [inv],
     `${C}::picks(gen_s).forall(gen_p => ${C}::can(gen_s, gen_p) implies { val gen_r = ${C}::step(gen_s, gen_p) ${conclude("gen_r", {}, `{ k: ${k.mapping}(gen_s, gen_v), ok: true }`)} })`,
-    { fn: `«${c.module}::step»`, pick: true },
   );
   return g.finish();
 }
