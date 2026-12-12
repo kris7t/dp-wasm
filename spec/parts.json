@@ -1,10 +1,14 @@
 {
-  "modules": { "vocabulary": ["vm", "wire", "messages", "host", "host_session"] },
+  "modules": {
+    "vocabulary": ["vm", "wire", "messages", "host", "host_session"]
+  },
   "components": {
     "HostServer": {
       "module": "host_server",
       "code": "HostServer",
-      "assumes": { "requests": "ToHost" }
+      "assumes": {
+        "requests": "ToHost"
+      }
     },
     "HostSession": {
       "module": "session_component",
@@ -18,19 +22,44 @@
     }
   },
   "assumptions": {
-    "ToHost": { "module": "host_requests" },
-    "FromJob": { "module": "job_requests" },
-    "AnyHost": { "module": "host_frames" },
-    "AnyProcess": { "module": "process_events" },
-    "PoolStops": { "module": "pool_events" }
+    "ToHost": {
+      "module": "host_requests"
+    },
+    "FromJob": {
+      "module": "job_requests"
+    },
+    "AnyHost": {
+      "module": "host_frames"
+    },
+    "AnyProcess": {
+      "module": "process_events"
+    },
+    "PoolStops": {
+      "module": "pool_events"
+    }
   },
   "links": {
-    "c2h": { "from": "HostSession.toHost", "to": "HostServer.requests" },
-    "h2c": { "from": "HostServer.replies", "to": "HostSession.wire" },
-    "exit": { "from": "HostServer.exit", "to": "HostSession.process" },
-    "jobToSession": { "to": "HostSession.jobIn" },
-    "sessionToJob": { "from": "HostSession.toJob" },
-    "pool": { "to": "HostSession.pool" }
+    "c2h": {
+      "from": "HostSession.toHost",
+      "to": "HostServer.requests"
+    },
+    "h2c": {
+      "from": "HostServer.replies",
+      "to": "HostSession.wire"
+    },
+    "exit": {
+      "from": "HostServer.exit",
+      "to": "HostSession.process"
+    },
+    "jobToSession": {
+      "to": "HostSession.jobIn"
+    },
+    "sessionToJob": {
+      "from": "HostSession.toJob"
+    },
+    "pool": {
+      "to": "HostSession.pool"
+    }
   },
   "abstractions": {
     "by_vm": {
@@ -76,8 +105,25 @@
           "module": "by_vm_pool_events",
           "mapping": "f_PoolStops",
           "invariant": "inv_PoolStops"
+        },
+        "HostPort": {
+          "module": "by_vm_host_port",
+          "mapping": "f_HostPort",
+          "invariant": "inv_HostPort"
         }
       }
+    }
+  },
+  "observers": {
+    "HostPort": {
+      "module": "port_observer",
+      "taps": {
+        "c2h": ["sent"],
+        "h2c": ["read"]
+      },
+      "invariants": ["noBreach", "exitFirst"],
+      "progress": ["unanswered"],
+      "witnesses": ["noDisposalRead", "noExitRead"]
     }
   }
 }

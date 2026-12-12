@@ -62,7 +62,6 @@ module by_vm_honest_host {
       | ALease => { ...k, lease: LAsked }
       | ADispose => { ...k, disposal: DAsked }
       | AEnd => { ...k, closed: true }
-      | ALeaseAbove => k
       | AInvalid => k
     },
     out: { replies: List(), exit: List() },

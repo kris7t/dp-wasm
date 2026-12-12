@@ -99,6 +99,10 @@ function values(types, ints, qualify) {
       }
       case "set":
         return `${universe(t.elem)}.powerset()`;
+      case "list": {
+        const u = universe(t.elem);
+        return `Set(List()).union(${u}.map(gen_z => List(gen_z))).union(tuples(${u}, ${u}).map(((gen_z1, gen_z2)) => List(gen_z1, gen_z2)))`;
+      }
       default:
         throw new Error(`no universe of a ${t.kind}`);
     }
@@ -344,6 +348,300 @@ function assumptionMapping(m, types, aName, xName) {
   return { name, text: mod.text(), goals };
 }
 
+/** O: an observer's abstract counterpart follows it, its invariants imply the concrete ones, and its pending predicates are the concrete ones. */
+function observerMapping(m, types, oName, xName) {
+  const o = m.observers[oName];
+  const x = m.abstractions[xName];
+  const ab = x.parts[oName];
+  const q = new Map([
+    [o.module, `C_${oName}`],
+    [ab.module, `A_${oName}`],
+  ]);
+  const qualify = (module) => (q.has(module) ? `${q.get(module)}::` : "");
+  const name = `O_${oName}_${xName}`;
+  const mod = new Module(name);
+  imports(
+    mod,
+    m,
+    x,
+    [...q.entries()].map(([module, qq]) => [qq, module]),
+  );
+  const C = `C_${oName}`;
+  const A = `A_${oName}`;
+  mod.line(`var gen_e: ${typeText(types.inits.get(o.module), types, qualify)}`);
+  mod.line(`var gen_v: ${x.view}`);
+  const { universe } = arbitraryInit(
+    mod,
+    types,
+    x,
+    [["gen_e", types.inits.get(o.module)]],
+    qualify,
+  );
+  const goals = [];
+  const check = (gname, text) => {
+    mod.line(`val ${gname} = ${text}`);
+    goals.push(gname);
+  };
+  const all = `IDS.forall(w => ${ab.invariant}(gen_e, w))`;
+  const h = (e) => `${ab.mapping}(${e}, gen_v)`;
+  check("O_init", `${h(`${C}::init`)} == ${A}::init and ${ab.invariant}(${C}::init, gen_v)`);
+  for (const [link, events] of entries(o.taps)) {
+    for (const ev of events) {
+      const fn = `${ev}_${link}`;
+      const msgs = universe(typeOfPort(types, o.module, fn));
+      check(
+        `O_${fn}`,
+        `${all} implies ${msgs}.forall(gen_m => { val gen_e2 = ${C}::${fn}(gen_e, gen_m) val gen_xs = ${x.links[link]}(gen_m, gen_v) ${ab.invariant}(gen_e2, gen_v) and (if (gen_xs.length() == 0) ${h("gen_e2")} == ${h("gen_e")} else ${A}::${fn}(${h("gen_e")}, gen_xs[0]) == ${h("gen_e2")}) })`,
+      );
+    }
+  }
+  for (const p of o.invariants ?? [])
+    check(`O_${p}`, `${all} implies (${A}::${p}(${h("gen_e")}) implies ${C}::${p}(gen_e, gen_v))`);
+  for (const p of o.progress ?? [])
+    check(`O_${p}`, `${all} implies (${A}::${p}(${h("gen_e")}) iff ${C}::${p}(gen_e, gen_v))`);
+  return { name, text: mod.text(), goals };
+}
+
+/**
+ * The compositions the checks need, in abstraction `xName`: per assumption
+ * it covers, the contract sending into its link, and the one it observes,
+ * if any.
+ */
+function compositionsOf(m, xName) {
+  const x = m.abstractions[xName];
+  const found = new Map();
+  for (const [cName, c] of entries(m.components)) {
+    for (const [port, aName] of entries(c.assumes)) {
+      if (x.parts[aName] === undefined) continue;
+      const link = entries(m.links).find(([, l]) => l.to === `${cName}.${port}`)?.[0];
+      const from = m.links[link]?.from?.split(".")[0];
+      if (from === undefined || x.parts[from] === undefined) continue;
+      const parts = [from].sort();
+      const key = parts.join("+");
+      if (!found.has(key)) found.set(key, { key, parts, assumptions: [], observers: [] });
+      found.get(key).assumptions.push({ link, aName, reader: cName, port });
+    }
+  }
+  // An observer: the parts sending into the links it taps, and those reading those it taps on reading.
+  for (const [oName, o] of entries(m.observers)) {
+    if (x.parts[oName] === undefined) continue;
+    const parts = new Set();
+    for (const [link, events] of entries(o.taps)) {
+      const from = m.links[link].from?.split(".")[0];
+      const to = m.links[link].to?.split(".")[0];
+      if (from !== undefined && x.parts[from] !== undefined) parts.add(from);
+      if (events.includes("read") && to !== undefined && x.parts[to] !== undefined) parts.add(to);
+    }
+    const sorted = [...parts].sort();
+    const key = sorted.join("+");
+    if (!found.has(key)) found.set(key, { key, parts: sorted, assumptions: [], observers: [] });
+    found.get(key).observers.push(oName);
+  }
+  return [...found.values()];
+}
+
+/**
+ * A and S on a composition of abstract parts, for TLC: the links between
+ * them are queues; one into them from a part left out is a free source,
+ * sending what the reader's abstract assumption accepts (any abstract
+ * message, if it has none); one out of them to a part left out takes what
+ * is sent, through the assumptions monitored on it.
+ */
+function composition(m, types, xName, comp) {
+  const x = m.abstractions[xName];
+  const ints = [-1, ...Array.from({ length: x.ids ?? 2 }, (_, i) => i)];
+  const inC = new Set(comp.parts);
+  const q = new Map();
+  for (const p of comp.parts) q.set(x.parts[p].module, `A_${p}`);
+  // The abstract assumptions of the composition's readers: free sources, or monitored.
+  const asmOf = (part, port) => {
+    const a = m.components[part]?.assumes?.[port];
+    return a !== undefined && x.parts[a] !== undefined ? a : undefined;
+  };
+  const links = entries(m.links).filter(([, l]) => {
+    const f = l.from?.split(".")[0];
+    const t = l.to?.split(".")[0];
+    return inC.has(f) || inC.has(t);
+  });
+  const monitored = new Set(comp.assumptions.map((a) => a.link));
+  const usedAsms = new Set();
+  for (const [link, l] of links) {
+    const [t, tp] = l.to?.split(".") ?? [];
+    const f = l.from?.split(".")[0];
+    const a = t === undefined ? undefined : asmOf(t, tp);
+    if (a !== undefined && (monitored.has(link) || (inC.has(t) && !inC.has(f)))) usedAsms.add(a);
+  }
+  for (const a of usedAsms) q.set(x.parts[a].module, `A_${a}`);
+  for (const o of comp.observers) q.set(x.parts[o].module, `A_${o}`);
+  const qualify = (module) => (q.has(module) ? `${q.get(module)}::` : "");
+  const { universe } = values(types, ints, qualify);
+  const name = `S_${xName}_${comp.parts.join("_")}`;
+  /** What observers tapping `link` on `event` see of `msg`. */
+  const tap = (link, event, msg, set) => {
+    for (const o of comp.observers) {
+      if (!(m.observers[o].taps[link] ?? []).includes(event)) continue;
+      const cur = set[`gen_o_${o}`] ?? `gen_o_${o}`;
+      set[`gen_o_${o}`] = `A_${o}::${event}_${link}(${cur}, ${msg})`;
+    }
+  };
+  const mod = new Module(name);
+  imports(
+    mod,
+    m,
+    x,
+    [...q.entries()].map(([module, qq]) => [qq, module]),
+  );
+  const typeOf = (part, fn) => typeOfPort(types, x.parts[part].module, fn);
+  const vars = [];
+  const variable = (n, t) => {
+    vars.push(n);
+    mod.line(`var ${n}: ${t}`);
+  };
+  for (const p of comp.parts)
+    variable(`gen_k_${p}`, typeText(types.inits.get(x.parts[p].module), types, qualify));
+  for (const a of usedAsms)
+    variable(`gen_a_${a}`, typeText(types.inits.get(x.parts[a].module), types, qualify));
+  const queues = links.filter(
+    ([, l]) => inC.has(l.from?.split(".")[0]) && inC.has(l.to?.split(".")[0]),
+  );
+  for (const [link, l] of queues) {
+    const [f, fp] = l.from.split(".");
+    variable(`gen_q_${link}`, `List[${typeText(typeOf(f, `may_${fp}`), types, qualify)}]`);
+  }
+  for (const link of monitored) variable(`gen_broke_${link}`, "bool");
+  for (const o of comp.observers)
+    variable(`gen_o_${o}`, typeText(types.inits.get(x.parts[o].module), types, qualify));
+  mod.line(`val vars = (${vars.join(", ")})`);
+  const init = [
+    ...comp.parts.map((p) => `gen_k_${p}' = A_${p}::init`),
+    ...[...usedAsms].map((a) => `gen_a_${a}' = A_${a}::init`),
+    ...queues.map(([link]) => `gen_q_${link}' = List()`),
+    ...[...monitored].map((link) => `gen_broke_${link}' = false`),
+    ...comp.observers.map((o) => `gen_o_${o}' = A_${o}::init`),
+  ];
+  mod.line(`action init = all { ${init.join(", ")} }`);
+  const assign = (set) => `all { ${vars.map((v) => `${v}' = ${set[v] ?? v}`).join(", ")} }`;
+  /** What sending `msg` on `part`'s output `port` changes, besides the sender. */
+  const emit = (part, port, msg, set) => {
+    const [link, l] = entries(m.links).find(([, ll]) => ll.from === `${part}.${port}`) ?? [];
+    if (link === undefined) return;
+    tap(link, "sent", msg, set);
+    const [t, tp] = l.to?.split(".") ?? [];
+    if (inC.has(t)) {
+      set[`gen_q_${link}`] = `${set[`gen_q_${link}`] ?? `gen_q_${link}`}.append(${msg})`;
+      return;
+    }
+    // A sink: the assumption monitored on it judges the message as it is sent.
+    const a = monitored.has(link) ? asmOf(t, tp) : undefined;
+    if (a !== undefined) {
+      const e = set[`gen_a_${a}`] ?? `gen_a_${a}`;
+      set[`gen_broke_${link}`] = `(gen_broke_${link} or not(A_${a}::accepts_${tp}(${e}, ${msg})))`;
+      set[`gen_a_${a}`] = `A_${a}::receive_${tp}(${e}, ${msg})`;
+    }
+  };
+  const actions = [];
+  const fair = ["true"];
+  const action = (n, body) => {
+    mod.line(`action ${n} = ${body}`);
+    actions.push(n);
+  };
+  for (const p of comp.parts) {
+    const k = `gen_k_${p}`;
+    const ins = portsOf(m, p, "to");
+    const outs = portsOf(m, p, "from");
+    /** The part reads `msg` on `port`. (A contract sends only by steps of its own: `R` checks its readings send nothing.) */
+    const reads = (port, msg, set) => {
+      set[k] = `A_${p}::receive_${port}(${k}, ${msg}).s`;
+    };
+    for (const { link, port } of ins) {
+      const l = m.links[link];
+      const from = l.from?.split(".")[0];
+      const set = {};
+      if (from !== undefined && inC.has(from)) {
+        reads(port, `gen_q_${link}.head()`, set);
+        tap(link, "read", `gen_q_${link}.head()`, set);
+        set[`gen_q_${link}`] = `gen_q_${link}.tail()`;
+        const a = monitored.has(link) ? asmOf(p, port) : undefined;
+        if (a !== undefined) {
+          set[`gen_broke_${link}`] =
+            `(gen_broke_${link} or not(A_${a}::accepts_${port}(gen_a_${a}, gen_q_${link}.head())))`;
+          set[`gen_a_${a}`] = `A_${a}::receive_${port}(gen_a_${a}, gen_q_${link}.head())`;
+        }
+        action(`read_${p}_${port}`, `all { gen_q_${link}.length() > 0, ${assign(set)} }`);
+        fair.push(`weakFair(read_${p}_${port}, vars)`);
+      } else {
+        // A free source.
+        const a = asmOf(p, port);
+        const msgs = universe(typeOf(p, `receive_${port}`));
+        reads(port, "gen_m", set);
+        tap(link, "sent", "gen_m", set);
+        tap(link, "read", "gen_m", set);
+        if (a !== undefined) set[`gen_a_${a}`] = `A_${a}::receive_${port}(gen_a_${a}, gen_m)`;
+        const guard = a === undefined ? "true" : `A_${a}::accepts_${port}(gen_a_${a}, gen_m)`;
+        action(
+          `free_${p}_${port}`,
+          `{ nondet gen_m = ${msgs}.oneOf() all { ${guard}, ${assign(set)} } }`,
+        );
+      }
+    }
+    for (const { port } of outs) {
+      const msgs = universe(typeOf(p, `may_${port}`));
+      const set = { [k]: `A_${p}::send_${port}(${k}, gen_m)` };
+      emit(p, port, "gen_m", set);
+      const body = (extra) =>
+        `{ nondet gen_m = ${msgs}.oneOf() all { A_${p}::may_${port}(${k}, gen_m)${extra}, ${assign(set)} } }`;
+      action(`send_${p}_${port}`, body(""));
+      mod.line(
+        `action send_${p}_${port}_of(gen_l) = ${body(`, A_${p}::label_${port}(${k}, gen_m) == gen_l`)}`,
+      );
+      fair.push(`A_${p}::FAIR.forall(gen_l => weakFair(send_${p}_${port}_of(gen_l), vars))`);
+    }
+  }
+  const finals = comp.parts.map((p) => `A_${p}::final(gen_k_${p})`).join(" and ");
+  action("finished", `all { ${finals}, ${assign({})} }`);
+  mod.line(`action step = any { ${actions.join(", ")} }`);
+  mod.line(`temporal fairness = and { ${fair.join(", ")} }`);
+  mod.line(`temporal noDeadEnd = always(enabled(step))`);
+  // Every queue stays short: a contract that sends without bound makes the
+  // composition infinite, which TLC would explore for ever. Checked first.
+  mod.line(
+    `val bounded = and { true, ${queues.map(([link]) => `gen_q_${link}.length() <= 6`).join(", ")} }`,
+  );
+  const checks = [{ name: `V:${comp.key}:bounded`, invariant: "bounded", gate: true }];
+  for (const { link } of comp.assumptions) {
+    mod.line(`val A_${link} = not(gen_broke_${link})`);
+    checks.push({ name: `A:${link}`, invariant: `A_${link}` });
+  }
+  for (const o of comp.observers) {
+    const ob = m.observers[o];
+    const g = `gen_o_${o}`;
+    mod.line(
+      `val S_${o} = and { true, ${(ob.invariants ?? []).map((p) => `A_${o}::${p}(${g})`).join(", ")} }`,
+    );
+    checks.push({ name: `S:${o}`, invariant: `S_${o}` });
+    if ((ob.progress ?? []).length > 0) {
+      mod.line(
+        `temporal progress_${o} = fairness implies and { true, ${ob.progress.map((p) => `A_${o}::${p}(${g}).leadsTo(not(A_${o}::${p}(${g})))`).join(", ")} }`,
+      );
+      checks.push({ name: `S:${o}:progress`, temporal: `progress_${o}` });
+    }
+    for (const w of ob.witnesses ?? []) {
+      mod.line(`val W_${o}_${w} = A_${o}::${w}(${g})`);
+      checks.push({ name: `W:${o}:${w}`, invariant: `W_${o}_${w}`, expect: "violation" });
+    }
+  }
+  checks.push({ name: `V:${comp.key}:noDeadEnd`, temporal: "noDeadEnd" });
+  if (comp.observers.some((o) => (m.observers[o].progress ?? []).length > 0)) {
+    mod.line(`temporal fairnessSatisfiable = not(fairness)`);
+    checks.push({
+      name: `V:${comp.key}:fairness`,
+      temporal: "fairnessSatisfiable",
+      expect: "violation",
+    });
+  }
+  return { name, text: mod.text(), goals: [], tlc: checks };
+}
+
 /** The type of a function's second parameter (the message), from the IR. */
 function typeOfPort(types, module, fn) {
   const t = types.params?.get(`${module}::${fn}`);
@@ -380,6 +678,7 @@ const partModules = [
   ...new Set([
     ...Object.values(m.components).map((c) => c.module),
     ...Object.values(m.assumptions).map((a) => a.module),
+    ...Object.values(m.observers ?? {}).map((o) => o.module),
     ...Object.values(m.abstractions).flatMap((x) => [
       x.module,
       ...Object.values(x.parts).map((p) => p.module),
@@ -421,6 +720,9 @@ for (const [xName, x] of entries(m.abstractions)) {
     if (x.parts[cName] !== undefined) modules.push(refinement(m, types, cName, xName));
   for (const aName of Object.keys(m.assumptions))
     if (x.parts[aName] !== undefined) modules.push(assumptionMapping(m, types, aName, xName));
+  for (const oName of Object.keys(m.observers ?? {}))
+    if (x.parts[oName] !== undefined) modules.push(observerMapping(m, types, oName, xName));
+  for (const comp of compositionsOf(m, xName)) modules.push(composition(m, types, xName, comp));
 }
 const out = join(spec, "generated", "refine");
 rmSync(out, { recursive: true, force: true });
@@ -504,6 +806,51 @@ try {
       for (let t = queue.shift(); t !== undefined; t = queue.shift()) await t();
     }),
   );
+  // Then TLC's checks of the compositions, one at a time: TLC uses every core.
+  for (const mod of modules) {
+    let gated = false;
+    for (const c of mod.tlc ?? []) {
+      if (gated) {
+        console.log(`skip ${mod.name}:${c.name}: a queue grows without bound`);
+        continue;
+      }
+      if (!c.gate && only.length > 0 && !only.some((o) => `${mod.name}:${c.name}`.startsWith(o)))
+        continue;
+      if (c.gate && only.length > 0 && !only.some((o) => mod.name.startsWith(o.split(":")[0])))
+        continue;
+      const property =
+        c.invariant !== undefined ? `--invariant=${c.invariant}` : `--temporal=${c.temporal}`;
+      const started = Date.now();
+      const r = await run(
+        quint,
+        [
+          "verify",
+          `${mod.name}.qnt`,
+          `--main=${mod.name}`,
+          "--backend=tlc",
+          property,
+          "--verbosity=3",
+        ],
+        out,
+      );
+      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      const result = /^\[violation\]/m.test(r.output)
+        ? "violation"
+        : /^\[ok\]/m.test(r.output)
+          ? "ok"
+          : "error";
+      const states = [...r.output.matchAll(/([\d,]+) distinct states found/g)].at(-1)?.[1] ?? "?";
+      const good = result === (c.expect ?? "ok");
+      console.log(
+        `${good ? "ok  " : "FAIL"} ${mod.name}:${c.name}: ${result} (${states} states, ${seconds} s)`,
+      );
+      if (!good) {
+        failed++;
+        console.log(r.output.slice(-4000));
+        if (c.gate) gated = true;
+      }
+    }
+  }
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

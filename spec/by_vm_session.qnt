@@ -1,8 +1,8 @@
 /**
  * The contract of `HostSession` toward its host, in the `by_vm`
- * abstraction: of one VM, it asks the host to lease it once, and not once
- * it asked for a VM numbered above it; to dispose of it only once leased,
- * once; it ends its stream once, and sends nothing after. What the job
+ * abstraction: of one VM, it asks the host to lease it once; to dispose of
+ * it only once leased, once; it ends its stream once, and sends nothing
+ * after. What the job
  * asks, and what it tells the job, are of leases, not VMs: nothing to a
  * VM's view.
  */
@@ -12,19 +12,19 @@ module by_vm_session {
   import messages.* from "./messages"
   import by_vm_messages.* from "./by_vm_messages"
 
-  type ByVmSessionState = { leased: bool, passed: bool, disposed: bool, closed: bool }
+  type ByVmSessionState = { leased: bool, disposed: bool, closed: bool }
 
   type ByVmSessionLabel = Requesting | Idle
 
   pure val FAIR: Set[ByVmSessionLabel] = Set()
 
-  pure val init: ByVmSessionState = { leased: false, passed: false, disposed: false, closed: false }
+  pure val init: ByVmSessionState = { leased: false, disposed: false, closed: false }
 
-  type ByVmSessionOut = { toHost: List[LeaseRequest], toJob: List[JMsg] }
+  type ByVmSessionOut = { toHost: List[LeaseRequest], toJob: List[bool] }
 
   pure def unchanged(k: ByVmSessionState): { s: ByVmSessionState, out: ByVmSessionOut } = { s: k, out: { toHost: List(), toJob: List() } }
 
-  pure def receive_jobIn(k: ByVmSessionState, m: SMsg): { s: ByVmSessionState, out: ByVmSessionOut } = unchanged(k)
+  pure def receive_jobIn(k: ByVmSessionState, m: bool): { s: ByVmSessionState, out: ByVmSessionOut } = unchanged(k)
 
   pure def receive_pool(k: ByVmSessionState, m: ProcessEvent): { s: ByVmSessionState, out: ByVmSessionOut } = unchanged(k)
 
@@ -34,10 +34,9 @@ module by_vm_session {
 
   pure def may_toHost(k: ByVmSessionState, m: LeaseRequest): bool =
     not(k.closed) and match m {
-      | ALease => not(k.leased) and not(k.passed)
+      | ALease => not(k.leased)
       | ADispose => k.leased and not(k.disposed)
       | AEnd => true
-      | ALeaseAbove => true
       | AInvalid => false
     }
 
@@ -45,17 +44,16 @@ module by_vm_session {
     | ALease => { ...k, leased: true }
     | ADispose => { ...k, disposed: true }
     | AEnd => { ...k, closed: true }
-    | ALeaseAbove => { ...k, passed: true }
     | AInvalid => k
   }
 
   pure def label_toHost(k: ByVmSessionState, m: LeaseRequest): ByVmSessionLabel = Requesting
 
-  pure def may_toJob(k: ByVmSessionState, m: JMsg): bool = false
+  pure def may_toJob(k: ByVmSessionState, m: bool): bool = false
 
-  pure def send_toJob(k: ByVmSessionState, m: JMsg): ByVmSessionState = k
+  pure def send_toJob(k: ByVmSessionState, m: bool): ByVmSessionState = k
 
-  pure def label_toJob(k: ByVmSessionState, m: JMsg): ByVmSessionLabel = Requesting
+  pure def label_toJob(k: ByVmSessionState, m: bool): ByVmSessionLabel = Requesting
 
   pure def final(k: ByVmSessionState): bool = true
 }

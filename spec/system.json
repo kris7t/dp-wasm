@@ -14,6 +14,7 @@
       "by_vm",
       "by_vm_honest_host",
       "by_vm_host_frames",
+      "by_vm_host_port",
       "by_vm_host_requests",
       "by_vm_messages",
       "by_vm_pool_events",
@@ -24,6 +25,7 @@
       "host_server",
       "job_requests",
       "pool_events",
+      "port_observer",
       "process_events",
       "session_component"
     ]

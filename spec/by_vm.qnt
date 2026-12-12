@@ -24,14 +24,16 @@ module by_vm {
   import by_vm_host_frames as A_AnyHost from "./by_vm_host_frames"
   import by_vm_process_events as A_AnyProcess from "./by_vm_process_events"
   import by_vm_pool_events as A_PoolStops from "./by_vm_pool_events"
+  import port_observer as C_HostPort from "./port_observer"
+  import by_vm_host_port as A_HostPort from "./by_vm_host_port"
 
   // ---------------------------------------------------------------------
   // Links
 
-  /** A request is to `v` if it is about its VM, or leases a VM numbered above it; the end of the stream is to every lease. */
+  /** A request is to `v` if it is about its VM; the end of the stream, and one about no VM there could be, are to every VM. */
   pure def alpha_c2h(m: ToHostFrame, v: int): List[LeaseRequest] = match m {
     | ToHostMsg(c) => match c {
-      | Lease(id) => if (id < 0) List(AInvalid) else if (id == v) List(ALease) else if (id > v) List(ALeaseAbove) else List()
+      | Lease(id) => if (id < 0) List(AInvalid) else if (id == v) List(ALease) else List()
       | Dispose(id) => if (id < 0) List(AInvalid) else if (id == v) List(ADispose) else List()
     }
     | ToHostEnd => List(AEnd)
@@ -69,10 +71,10 @@ module by_vm {
 
   pure def alpha_pool(m: ProcessEvent, v: int): List[ProcessEvent] = List(m)
 
-  /** The job asks about its leases, by its own ids: nothing to a VM's view. */
-  pure def alpha_jobToSession(m: SMsg, v: int): List[SMsg] = List()
+  /** The job asks about its leases, by its own ids: nothing to a VM's view (of a type with nothing to tell). */
+  pure def alpha_jobToSession(m: SMsg, v: int): List[bool] = List()
 
-  pure def alpha_sessionToJob(m: JMsg, v: int): List[JMsg] = List()
+  pure def alpha_sessionToJob(m: JMsg, v: int): List[bool] = List()
 
   // ---------------------------------------------------------------------
   // Parts
@@ -81,10 +83,10 @@ module by_vm {
   pure def f_HostServer(st: C_HostServer::HostServerState, v: int): A_HonestHost::HonestHostState = {
     val r = C_HostServer::recAt(st.h, v)
     val confirmed = st.confirmed.contains(v)
-    val refused = r.phase == HRejected and r.removed
+    val refused = (r.phase == HRejected and r.removed) or (r.phase == HNone and st.refused.contains(v))
     {
       lease: match r.phase {
-        | HNone => A_HonestHost::LNotAsked
+        | HNone => if (st.refused.contains(v)) A_HonestHost::LRefused else A_HonestHost::LNotAsked
         | HPending => A_HonestHost::LAsked
         | HResolved => A_HonestHost::LGranted
         | HRejected => if (r.removed) A_HonestHost::LRefused else A_HonestHost::LAsked
@@ -100,14 +102,11 @@ module by_vm {
 
   /** What the coordinator has sent, as `v` sees it. */
   pure def f_ToHost(e: C_ToHost::HostRequestsState, v: int): A_ToHost::LeaseHostRequestsState =
-    { leased: e.leased.contains(v), passed: e.lastId > v, disposed: e.disposed.contains(v), closed: e.ended }
+    { leased: e.leased.contains(v), disposed: e.disposed.contains(v), closed: e.ended }
 
-  /** What the coordinator has sent, of view `v`: a lease of an id the last, or below it; a disposal of one leased. */
+  /** What the coordinator has sent: leases of ids not negative; disposals of VMs leased. */
   pure def inv_ToHost(e: C_ToHost::HostRequestsState, v: int): bool = and {
-    e.lastId >= -1,
-    e.lastId == -1 or e.leased.contains(e.lastId),
     e.leased.forall(id => id >= 0),
-    e.leased.contains(v) implies (v >= 0 and v <= e.lastId),
     e.disposed.contains(v) implies e.leased.contains(v),
   }
 
@@ -117,13 +116,16 @@ module by_vm {
     val ex = st.h.exited
     val settled = r.phase == HResolved or r.phase == HRejected
     and {
-      st.h.lastId == en.lastId,
       st.h.exited == en.ended,
+      en.leased.contains(v) implies v <= st.h.lastId,
+      st.refused.contains(v) implies en.leased.contains(v),
+      (r.phase == HNone and en.leased.contains(v)) implies st.refused.contains(v),
+      st.refused.contains(v) implies (r.phase == HNone or r.phase == HRejected),
       st.h.recs.keys().forall(id => id >= 0),
       inv_ToHost(en, v),
       en.leased.contains(v) implies st.h.recs.keys().contains(v),
       st.confirmed.contains(v) implies en.disposed.contains(v),
-      (r.phase == HNone) implies (r.vm == HNoVm and not(r.disposeWaiting) and not(r.removed) and not(r.sentExit) and (r.aborted implies ex) and not(en.leased.contains(v))),
+      (r.phase == HNone) implies (r.vm == HNoVm and not(r.disposeWaiting) and not(r.removed) and not(r.sentExit) and (r.aborted implies ex)),
       (r.phase != HNone) implies en.leased.contains(v),
       r.sentExit implies vmEnded(r.vm),
       (vmEnded(r.vm) and not(ex)) implies r.sentExit,
@@ -138,7 +140,7 @@ module by_vm {
       (r.vm == HStopping) implies (r.disposeWaiting or r.phase == HRejected),
       (r.vm == HBooting) implies (r.phase == HPending and not(r.aborted)),
       (r.vm == HRunning) implies (r.phase == HResolved and not(r.aborted)),
-      st.confirmed.contains(v) implies r.removed,
+      st.confirmed.contains(v) implies (r.removed or (r.phase == HNone and st.refused.contains(v))),
       (en.disposed.contains(v) and not(r.disposeWaiting)) implies st.confirmed.contains(v),
       (r.removed and r.disposeWaiting) implies st.confirmed.contains(v),
     }
@@ -149,7 +151,7 @@ module by_vm {
 
   /** What the session sent the host, as VM `v` sees it. */
   pure def f_HostSession(st: C_HostSession::SessionState, v: int): A_HostSession::ByVmSessionState =
-    { leased: st.leased.contains(v), passed: st.lastLeased > v, disposed: st.disposed.contains(v), closed: st.endSent }
+    { leased: st.leased.contains(v), disposed: st.disposed.contains(v), closed: st.endSent }
 
   /** A request it waits for, or that failed, is about a VM it has. */
   pure def reqOk(s: Session, req: Req): bool = match req {
@@ -212,4 +214,26 @@ module by_vm {
   pure def inv_AnyProcess(e: C_AnyProcess::ProcessEventsState, v: int): bool = true
   pure def f_PoolStops(e: C_PoolStops::PoolEventsState, v: int): A_PoolStops::ByVmPoolEventsState = { stopped: e.stopped }
   pure def inv_PoolStops(e: C_PoolStops::PoolEventsState, v: int): bool = true
+
+  // ---------------------------------------------------------------------
+  // The channel's properties
+
+  pure def f_HostPort(o: C_HostPort::PortObserverState, v: int): A_HostPort::ByVmHostPortState = {
+    leased: o.leased.contains(v),
+    disposed: o.disposed.contains(v),
+    answered: o.answered.contains(v),
+    granted: o.granted.contains(v),
+    exited: o.exited.contains(v),
+    confirmed: o.confirmed.contains(v),
+    breached: o.breached.contains(v),
+    breachedGlobally: o.breachedGlobally,
+    outOfOrder: o.outOfOrder.contains(v),
+    closed: o.closed,
+  }
+
+  /** What the observer records is of VMs it saw leased, but breaches. */
+  pure def inv_HostPort(o: C_HostPort::PortObserverState, v: int): bool = and {
+    o.breached.forall(w => w >= 0),
+    o.outOfOrder.forall(w => w >= 0),
+  }
 }

@@ -2,8 +2,9 @@
  * `HostServer` (packages/core/src/remote/server.ts) as a concrete part (see
  * "Parts are state machines" in docs/formal-verification.md): `host.qnt`'s
  * steps, which the replay checks the code against, behind the ports of the
- * channel to the coordinator and of its process's exit; with a ghost of the
- * disposals it confirmed (one of a VM already done leaves no other trace).
+ * channel to the coordinator and of its process's exit; with ghosts of the
+ * disposals it confirmed, and of the leases it refused at once (one of a VM
+ * already done, or of an id below one seen, leaves no other trace).
  */
 module host_server {
   import vm.* from "./vm"
@@ -13,14 +14,14 @@ module host_server {
 
   type HostServerOut = { replies: List[FromHostFrame], exit: List[ProcessEvent] }
 
-  type HostServerState = { h: Host, confirmed: Set[int] }
+  type HostServerState = { h: Host, confirmed: Set[int], refused: Set[int] }
 
   type HostServerResult = { s: HostServerState, out: HostServerOut }
 
   /** A step of its own: an event of a VM. (`NoStep`: Apalache refuses a sum type of one variant.) */
   type HostServerLabel = VmStep({ id: int, v: VmEvent }) | NoStep
 
-  pure val init: HostServerState = { h: { recs: Map(), lastId: -1, exited: false }, confirmed: Set() }
+  pure val init: HostServerState = { h: { recs: Map(), lastId: -1, exited: false }, confirmed: Set(), refused: Set() }
 
   /** The record of VM `id`, as never leased if it has none. */
   pure def recAt(h: Host, id: int): HRec = if (h.recs.keys().contains(id)) h.recs.get(id) else noRec
@@ -32,9 +33,13 @@ module host_server {
   pure def confirms(out: List[H2C]): Set[int] =
     out.foldl(Set(), (ids, m) => match m { | DisposeOk(id) => ids.union(Set(id)) | _ => ids })
 
+  /** The ids of the leases `out` refuses. */
+  pure def refuses(out: List[H2C]): Set[int] =
+    out.foldl(Set(), (ids, m) => match m { | LeaseErr(id) => ids.union(Set(id)) | _ => ids })
+
   /** A step of `host.qnt`'s, from `st`. */
   pure def sent(st: HostServerState, hs: HS): HostServerResult = {
-    s: { h: hs.h, confirmed: st.confirmed.union(confirms(hs.out)) },
+    s: { h: hs.h, confirmed: st.confirmed.union(confirms(hs.out)), refused: st.refused.union(refuses(hs.out)) },
     out: { replies: hs.out.foldl(List(), (l, m) => l.append(FromHostMsg(m))), exit: List() },
   }
 
