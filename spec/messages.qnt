@@ -14,6 +14,12 @@ module messages {
   /** `Rejection`: what a request that failed as the channel closed meant for its VM. */
   type Rejection = RFailed({ id: int, failure: Failure }) | RExited({ id: int, reason: Reason })
 
+  /** The lease a rejection is about, by its number. */
+  pure def rejectionRef(x: Rejection): int = match x { | RFailed(f) => f.id | RExited(e) => e.id }
+
+  /** Whether a batch of rejections tells of a lease there could be none of (a negative number). */
+  pure def anyNegative(l: List[Rejection]): bool = l.foldl(false, (b, x) => b or rejectionRef(x) < 0)
+
   /** `SessionMessage`. */
   type SMsg =
     | SLease(int)

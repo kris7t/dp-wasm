@@ -43,8 +43,6 @@ module by_lease {
     }
   }
 
-  pure def rejectionRef(x: Rejection): int = match x { | RFailed(f) => f.id | RExited(e) => e.id }
-
   /**
    * What the session tells is to `v` if about it; the host's loss, and what
    * is about no lease there could be, are to every lease. A batch of failed
@@ -57,7 +55,7 @@ module by_lease {
       | JLeaseFailed(f) => about(f.id, ToldFailed(f.failure))
       | JExited(e) => about(e.id, ToldExited(e.reason))
       | JRejected(l) =>
-        if (l.foldl(false, (b, x) => b or rejectionRef(x) < 0)) List(ToldOther)
+        if (anyNegative(l)) List(ToldOther)
         else {
           val mine = l.foldl({ leases: List(), exits: List() }, (acc, x) => match x {
             | RFailed(f) => if (f.id == v) { ...acc, leases: acc.leases.append(f.failure) } else acc

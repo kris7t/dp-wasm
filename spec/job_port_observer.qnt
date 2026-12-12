@@ -82,7 +82,7 @@ module job_port_observer {
 
   /** A batch with a rejection about no lease there could be is garbled as a whole. */
   pure def rejections(o: JobPortState, l: List[Rejection]): JobPortState =
-    if (l.foldl(false, (b, x) => b or match x { | RFailed(f) => f.id < 0 | RExited(e) => e.id < 0 })) { ...o, garbled: true }
+    if (anyNegative(l)) { ...o, garbled: true }
     else l.foldl(o, (y, x) => rejection(y, x))
 
   pure def sent_sessionToJob(o: JobPortState, m: JMsg): JobPortState = match m {
