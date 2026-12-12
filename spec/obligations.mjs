@@ -10,14 +10,15 @@
 //
 // With --mutants, it instead seeds each bug into a copy of the models (or of
 // the generator, for a bug in it), and checks that the check it names fails.
-// With --changed=<git ref>, only the bugs a change since then may affect:
-// those whose check reads a changed model, and every one if the generator,
-// the runner, a manifest or the bugs changed.
+//
+// With --changed=<git ref>, only the checks (or the bugs' checks) that a
+// change since then may affect: those that read a changed model, and all of
+// them if the generator, the runner, a manifest or the bugs changed.
 //
 // TLC uses every core, and Apalache runs on up to --jobs of them: run
 // nothing else heavy next to it. Needs Java.
 //
-//     node spec/obligations.mjs [--no-sim] [--mutants [--changed=REF]] [--jobs=N] [name...]
+//     node spec/obligations.mjs [--no-sim] [--mutants] [--changed=REF] [--jobs=N] [name...]
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, totalmem } from "node:os";
@@ -226,12 +227,25 @@ const TOOLS = [
   "obligations.mjs",
   "parts-mutants.json",
   "system.json",
+  "circular.json",
 ];
+const changed = changedSince === undefined ? undefined : changedFiles(changedSince);
+/** Whether a change may affect `check` (or the bug seeded in `file`, for it). */
+const affected = (check, file) =>
+  changed === undefined ||
+  TOOLS.some((n) => changed.has(n)) ||
+  (file !== undefined && changed.has(file)) ||
+  [...readBy(check)].some((n) => changed.has(n));
 
 if (!withMutants) {
   const work = copy();
   try {
-    const checks = selected(derived, (c) => c.name).filter((c) => withSim || !c.symbolic);
+    const checks = selected(derived, (c) => c.name).filter(
+      (c) => (withSim || !c.symbolic) && affected(c),
+    );
+    if (changed !== undefined) {
+      console.log(`${String(checks.length)} of ${String(derived.length)} checks read a change`);
+    }
     await runTasks(
       checks.map((check) => ({
         symbolic: check.symbolic,
@@ -268,12 +282,6 @@ if (!withMutants) {
     }
   }
 } else {
-  const changed = changedSince === undefined ? undefined : changedFiles(changedSince);
-  const affected = (mutant, check) =>
-    changed === undefined ||
-    TOOLS.some((n) => changed.has(n)) ||
-    changed.has(mutant.file) ||
-    [...readBy(check)].some((n) => changed.has(n));
   const tasks = [];
   for (const mutant of selected(mutants, (m) => m.name)) {
     const check = systemChecks.find((c) => c.name === mutant.check);
@@ -282,7 +290,7 @@ if (!withMutants) {
       failed++;
       continue;
     }
-    if (!affected(mutant, check)) {
+    if (!affected(check, mutant.file)) {
       console.log(`skip ${mutant.name}: nothing it reads changed`);
       continue;
     }
