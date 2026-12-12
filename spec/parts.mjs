@@ -228,7 +228,11 @@ function refinement(m, types, cName, xName) {
   const k = x.parts[cName];
   const ins = portsOf(m, cName, "to");
   const outs = portsOf(m, cName, "from");
-  const asms = ins.map(({ port }) => [port, c.assumes[port], m.assumptions[c.assumes[port]]]);
+  const asms = ins.map(({ link, port }) => {
+    const a = m.links[link].assumes;
+    if (a === undefined) throw new Error(`link ${link}: no assumption of what ${cName} reads`);
+    return [port, a, m.assumptions[a]];
+  });
   const q = new Map([
     [c.module, `C_${cName}`],
     [k.module, `A_${cName}`],
@@ -296,11 +300,8 @@ function assumptionMapping(m, types, aName, xName) {
   const a = m.assumptions[aName];
   const x = m.abstractions[xName];
   const ab = x.parts[aName];
-  const [cName, c] = entries(m.components).find(([, cc]) =>
-    Object.values(cc.assumes).includes(aName),
-  );
-  const port = Object.entries(c.assumes).find(([, v]) => v === aName)[0];
-  const link = portsOf(m, cName, "to").find((p) => p.port === port).link;
+  const [link, l] = entries(m.links).find(([, ll]) => ll.assumes === aName);
+  const port = l.to.split(".")[1];
   const alpha = x.links[link];
   const q = new Map([
     [a.module, `C_${aName}`],
@@ -403,24 +404,21 @@ function observerMapping(m, types, oName, xName) {
 }
 
 /**
- * The compositions the checks need, in abstraction `xName`: per assumption
- * it covers, the contract sending into its link, and the one it observes,
- * if any.
+ * The compositions the checks need, in abstraction `xName`: per link whose
+ * assumption it covers, the contract sending into it.
  */
 function compositionsOf(m, xName) {
   const x = m.abstractions[xName];
   const found = new Map();
-  for (const [cName, c] of entries(m.components)) {
-    for (const [port, aName] of entries(c.assumes)) {
-      if (x.parts[aName] === undefined) continue;
-      const link = entries(m.links).find(([, l]) => l.to === `${cName}.${port}`)?.[0];
-      const from = m.links[link]?.from?.split(".")[0];
-      if (from === undefined || x.parts[from] === undefined) continue;
-      const parts = [from].sort();
-      const key = parts.join("+");
-      if (!found.has(key)) found.set(key, { key, parts, assumptions: [], observers: [] });
-      found.get(key).assumptions.push({ link, aName, reader: cName, port });
-    }
+  for (const [link, l] of entries(m.links)) {
+    const aName = l.assumes;
+    if (aName === undefined || x.parts[aName] === undefined) continue;
+    const from = l.from?.split(".")[0];
+    if (from === undefined || x.parts[from] === undefined) continue;
+    const parts = [from];
+    const key = parts.join("+");
+    if (!found.has(key)) found.set(key, { key, parts, assumptions: [], observers: [] });
+    found.get(key).assumptions.push({ link, aName });
   }
   // An observer: the parts sending into the links it taps, and those reading those it taps on reading.
   for (const [oName, o] of entries(m.observers)) {
@@ -455,7 +453,7 @@ function composition(m, types, xName, comp) {
   for (const p of comp.parts) q.set(x.parts[p].module, `A_${p}`);
   // The abstract assumptions of the composition's readers: free sources, or monitored.
   const asmOf = (part, port) => {
-    const a = m.components[part]?.assumes?.[port];
+    const a = entries(m.links).find(([, l]) => l.to === `${part}.${port}`)?.[1].assumes;
     return a !== undefined && x.parts[a] !== undefined ? a : undefined;
   };
   const links = entries(m.links).filter(([, l]) => {

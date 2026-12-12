@@ -5,20 +5,11 @@
   "components": {
     "HostServer": {
       "module": "host_server",
-      "code": "HostServer",
-      "assumes": {
-        "requests": "ToHost"
-      }
+      "code": "HostServer"
     },
     "HostSession": {
       "module": "session_component",
-      "code": "HostSession",
-      "assumes": {
-        "jobIn": "FromJob",
-        "wire": "AnyHost",
-        "process": "AnyProcess",
-        "pool": "PoolStops"
-      }
+      "code": "HostSession"
     }
   },
   "assumptions": {
@@ -41,24 +32,29 @@
   "links": {
     "c2h": {
       "from": "HostSession.toHost",
-      "to": "HostServer.requests"
+      "to": "HostServer.requests",
+      "assumes": "ToHost"
     },
     "h2c": {
       "from": "HostServer.replies",
-      "to": "HostSession.wire"
+      "to": "HostSession.wire",
+      "assumes": "AnyHost"
     },
     "exit": {
       "from": "HostServer.exit",
-      "to": "HostSession.process"
+      "to": "HostSession.process",
+      "assumes": "AnyProcess"
     },
     "jobToSession": {
-      "to": "HostSession.jobIn"
+      "to": "HostSession.jobIn",
+      "assumes": "FromJob"
     },
     "sessionToJob": {
       "from": "HostSession.toJob"
     },
     "pool": {
-      "to": "HostSession.pool"
+      "to": "HostSession.pool",
+      "assumes": "PoolStops"
     }
   },
   "abstractions": {
