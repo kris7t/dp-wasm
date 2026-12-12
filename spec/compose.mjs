@@ -216,6 +216,7 @@ export function checkManifest(m, { coverage = true } = {}) {
     ...(m.modules?.vocabulary ?? []),
     ...(m.modules?.legacy ?? []),
     ...(m.modules?.method ?? []),
+    ...(m.modules?.refine ?? []),
   ]);
   for (const part of [
     ...Object.values(components),

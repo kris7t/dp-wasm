@@ -1,0 +1,83 @@
+{
+  "modules": { "vocabulary": ["vm", "wire", "messages", "host", "host_session"] },
+  "components": {
+    "HostServer": {
+      "module": "host_server",
+      "code": "HostServer",
+      "assumes": { "requests": "ToHost" }
+    },
+    "HostSession": {
+      "module": "session_component",
+      "code": "HostSession",
+      "assumes": {
+        "jobIn": "FromJob",
+        "wire": "AnyHost",
+        "process": "AnyProcess",
+        "pool": "PoolStops"
+      }
+    }
+  },
+  "assumptions": {
+    "ToHost": { "module": "host_requests" },
+    "FromJob": { "module": "job_requests" },
+    "AnyHost": { "module": "host_frames" },
+    "AnyProcess": { "module": "process_events" },
+    "PoolStops": { "module": "pool_events" }
+  },
+  "links": {
+    "c2h": { "from": "HostSession.toHost", "to": "HostServer.requests" },
+    "h2c": { "from": "HostServer.replies", "to": "HostSession.wire" },
+    "exit": { "from": "HostServer.exit", "to": "HostSession.process" },
+    "jobToSession": { "to": "HostSession.jobIn" },
+    "sessionToJob": { "from": "HostSession.toJob" },
+    "pool": { "to": "HostSession.pool" }
+  },
+  "abstractions": {
+    "by_vm": {
+      "module": "by_vm",
+      "vocabulary": ["by_vm_messages"],
+      "view": "int",
+      "ids": 2,
+      "links": {
+        "c2h": "alpha_c2h",
+        "h2c": "alpha_h2c",
+        "exit": "alpha_exit",
+        "jobToSession": "alpha_jobToSession",
+        "sessionToJob": "alpha_sessionToJob",
+        "pool": "alpha_pool"
+      },
+      "parts": {
+        "HostServer": {
+          "module": "by_vm_honest_host",
+          "mapping": "f_HostServer",
+          "invariant": "inv_HostServer"
+        },
+        "HostSession": {
+          "module": "by_vm_session",
+          "mapping": "f_HostSession",
+          "invariant": "inv_HostSession"
+        },
+        "ToHost": {
+          "module": "by_vm_host_requests",
+          "mapping": "f_ToHost",
+          "invariant": "inv_ToHost"
+        },
+        "AnyHost": {
+          "module": "by_vm_host_frames",
+          "mapping": "f_AnyHost",
+          "invariant": "inv_AnyHost"
+        },
+        "AnyProcess": {
+          "module": "by_vm_process_events",
+          "mapping": "f_AnyProcess",
+          "invariant": "inv_AnyProcess"
+        },
+        "PoolStops": {
+          "module": "by_vm_pool_events",
+          "mapping": "f_PoolStops",
+          "invariant": "inv_PoolStops"
+        }
+      }
+    }
+  }
+}

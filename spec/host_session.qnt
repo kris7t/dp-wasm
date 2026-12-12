@@ -71,9 +71,12 @@ module host_session {
 
   pure def vmOf(s: Session, id: int): SVm = s.vms.get(id)
 
-  /** The id of the VM of the job's lease `ref`, or -1 if it asked for none. */
+  /** The ids of the VMs it has, those below `nextId`. */
+  pure def vmIds(s: Session): Set[int] = s.vms.keys().filter(id => id >= 0 and id < s.nextId)
+
+  /** The id of the VM of the job's lease `ref`, or -1 if it asked for none (a lease asks for one VM). */
   pure def vmIdOf(s: Session, ref: int): int =
-    range(0, s.nextId).foldl(-1, (found, id) => if (vmOf(s, id).ref == ref) id else found)
+    vmIds(s).fold(-1, (found, id) => if (vmOf(s, id).ref == ref) id else found)
 
   /** The VM of the job's lease `ref`, if it asked for one. */
   pure def vmOfLease(s: Session, ref: int): SVm = {
@@ -179,7 +182,7 @@ module host_session {
       val ending = if (st.s.ending == NoEnding) Lost else st.s.ending
       val st1 = { ...st, s: { ...st.s, ended: true, closed: true, ending: ending }, chanClosed: true }
       val r = closedExit(st1.s)
-      val st2 = range(0, st1.s.nextId).foldl(st1, (x, id) => markExited(x, id, r, true))
+      val st2 = vmIds(st1.s).fold(st1, (x, id) => markExited(x, id, r, true))
       stopPeer(reportLost(st2))
     }
 

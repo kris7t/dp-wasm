@@ -9,6 +9,23 @@
       "leases_instances",
       "job_vms",
       "host_session"
+    ],
+    "refine": [
+      "by_vm",
+      "by_vm_honest_host",
+      "by_vm_host_frames",
+      "by_vm_host_requests",
+      "by_vm_messages",
+      "by_vm_pool_events",
+      "by_vm_process_events",
+      "by_vm_session",
+      "host_frames",
+      "host_requests",
+      "host_server",
+      "job_requests",
+      "pool_events",
+      "process_events",
+      "session_component"
     ]
   },
   "unmodelled": ["JobVms", "Pool"],
