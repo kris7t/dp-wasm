@@ -77,6 +77,8 @@ export class FakeRuntime implements RuntimeAdapter {
   graderBuilds = 0;
   /** Whether VMs can reset (see `recycle`). */
   canReset = true;
+  /** Time spent recycling before the VM can report whether it is reusable. */
+  recycleMs = 0;
   /** How long a stopped VM of each role takes to be torn down, i.e. to report its exit. */
   readonly teardownMs = { student: 0, grader: 0 };
   /** How long a VM of each role takes to boot. */
@@ -301,9 +303,10 @@ export class FakeVm implements Vm {
     }
   }
 
-  recycle(reset: boolean): Promise<Outcome<Recycled>> {
+  async recycle(reset: boolean): Promise<Outcome<Recycled>> {
+    if (this.#runtime.recycleMs > 0) await this.#runtime.delay(this.#runtime.recycleMs);
     const dead = this.#dead<Recycled>();
-    if (dead !== undefined) return Promise.resolve(dead);
+    if (dead !== undefined) return dead;
     this.recycles++;
     let reusable = true;
     if (reset) {
@@ -315,7 +318,7 @@ export class FakeVm implements Vm {
     const studentVmMs = this.#executionBudget?.elapsedMs;
     this.#executionBudget = undefined;
     const output = this.#output.splice(0);
-    return Promise.resolve({ ok: true, value: { reusable, output, studentVmMs } });
+    return { ok: true, value: { reusable, output, studentVmMs } };
   }
 
   dispose(): void {

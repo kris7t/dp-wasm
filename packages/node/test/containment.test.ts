@@ -1,6 +1,5 @@
 /** Exercise both ends of the sandbox protocol, including the Node frame codec. */
 import assert from "node:assert/strict";
-import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import * as fc from "fast-check";
 import * as z from "zod";
@@ -9,10 +8,7 @@ import {
   type Channel,
   type Clock,
   type JobSpec,
-  LocalVmProvider,
-  RpcPeer,
   runJob,
-  serveVmProvider,
   vmOptions,
   type VmOutputChunk,
   type VmProvider,
@@ -20,8 +16,8 @@ import {
 import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 import { bytes, FakeRuntime, str } from "../../core/test/fake-runtime.ts";
 import { explore, simulate } from "../../core/test/simulation.ts";
-import { streamChannel, type StreamChannelOptions } from "../src/ipc-channel.ts";
-import { simulatedPool } from "./simulated-pool.ts";
+import type { StreamChannelOptions } from "../src/ipc-channel.ts";
+import { serveRuntime, simulatedPool } from "./simulated-pool.ts";
 
 const spec = (source: string): JobSpec => ({
   runtime: "fake",
@@ -65,15 +61,7 @@ function connect(
 ): Channel {
   const loads: number[] = [];
   traffic.loads.set(pid, loads);
-  const toHost = new PassThrough();
-  const toCoordinator = new PassThrough();
-  const client = streamChannel(toCoordinator, toHost, options);
-  const server = streamChannel(toHost, toCoordinator, {
-    maxMessageBytes: Infinity,
-    maxQueuedBytes: Infinity,
-  });
-  const peer = new RpcPeer(server, { maxIncomingRequests: Infinity });
-  serveVmProvider(peer, new LocalVmProvider({ adapters: [runtime] }));
+  const { client, server, peer } = serveRuntime(runtime, options);
   return {
     ...client,
     send(message) {

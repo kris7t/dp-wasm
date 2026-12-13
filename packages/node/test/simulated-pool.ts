@@ -1,9 +1,31 @@
 /** Run the real process pool with simulated OS operations and a supplied transport. */
-import type { Channel, Clock } from "@dp-wasm/core";
+import { PassThrough } from "node:stream";
+import {
+  type Channel,
+  type Clock,
+  LocalVmProvider,
+  RpcPeer,
+  type RuntimeAdapter,
+  serveVmProvider,
+} from "@dp-wasm/core";
 import { JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
 import { JobSandbox } from "../src/confinement.ts";
-import type { StreamChannelOptions } from "../src/ipc-channel.ts";
+import { streamChannel, type StreamChannelOptions } from "../src/ipc-channel.ts";
 import { Pool, type PoolEnvironment } from "../src/process-pool.ts";
+
+/** Connect one simulated process to the coordinator over the real framed protocol. */
+export function serveRuntime(runtime: RuntimeAdapter, options: StreamChannelOptions) {
+  const toHost = new PassThrough();
+  const toCoordinator = new PassThrough();
+  const client = streamChannel(toCoordinator, toHost, options);
+  const server = streamChannel(toHost, toCoordinator, {
+    maxMessageBytes: Infinity,
+    maxQueuedBytes: Infinity,
+  });
+  const peer = new RpcPeer(server, { maxIncomingRequests: Infinity });
+  serveVmProvider(peer, new LocalVmProvider({ adapters: [runtime] }));
+  return { client, server, peer };
+}
 
 export interface SandboxScenario {
   userAfter?: number;
