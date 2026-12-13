@@ -39,11 +39,12 @@ export function decodeFrame(body: Buffer): unknown {
 /**
  * Splits a byte stream into frame bodies. The returned function takes the
  * next chunk and throws {@link FrameTooLargeError} as soon as a header
- * announces more than `maxBytes`; the stream is then unusable.
+ * announces more than `maxBytes`; the stream is then unusable. Returning
+ * false stops the reader if a handler closes the channel inside a chunk.
  */
 export function frameReader(
   maxBytes: number,
-  onFrame: (body: Buffer) => void,
+  onFrame: (body: Buffer) => boolean,
 ): (chunk: Buffer) => void {
   let chunks: Buffer[] = [];
   let buffered = 0;
@@ -71,7 +72,7 @@ export function frameReader(
       // Copied so that a retained message doesn't pin the rest of the chunk.
       const body = Buffer.from(take(expected));
       expected = null;
-      onFrame(body);
+      if (!onFrame(body)) return;
     }
   };
 }

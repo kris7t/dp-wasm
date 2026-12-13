@@ -1,5 +1,14 @@
 export { MAX_DIAGNOSTICS, MAX_LOG, MAX_TEXT, maxMessageBytes } from "./bounds.ts";
-export { abortable, Deadline, ExecutionBudget, EXPIRED, truncate, within } from "./deadline.ts";
+export {
+  abortable,
+  type Clock,
+  systemClock,
+  Deadline,
+  ExecutionBudget,
+  EXPIRED,
+  truncate,
+  within,
+} from "./deadline.ts";
 export {
   BeginTestReply,
   BeginTestRequest,

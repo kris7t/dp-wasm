@@ -160,7 +160,7 @@ export class TestSession implements GraderHost {
   readonly #grader: string;
   readonly #planned: PlannedTest;
   readonly #index: number;
-  readonly #started = performance.now();
+  readonly #started: number;
   readonly #artifact: Artifact;
   readonly #jobDeadline: Deadline;
   readonly #tests: TestResult[];
@@ -176,6 +176,7 @@ export class TestSession implements GraderHost {
     this.#index = options.index;
     this.#artifact = options.artifact;
     this.#jobDeadline = options.jobDeadline;
+    this.#started = this.#jobDeadline.clock.now();
     this.#tests = options.tests;
     this.graderTimedOut = new Promise((resolve) => {
       this.#resolveGraderTimeout = resolve;
@@ -299,15 +300,19 @@ export class TestSession implements GraderHost {
       id: `${this.#grader}:${String(this.#index + 1)}`,
       name: request.name,
       maxScore: request.maxScore,
-      started: performance.now(),
+      started: this.#jobDeadline.clock.now(),
       calls: 0,
       inFlight: 0,
       student: { state: "loading", vm: null },
       executionBudgetMs: Math.min(request.timeoutMs ?? limits.testTimeoutMs, limits.testTimeoutMs),
       studentVmMs: 0,
-      graderDeadline: new Deadline(graderTimeoutMs, () => {
-        this.#expireGrader(test);
-      }),
+      graderDeadline: new Deadline(
+        graderTimeoutMs,
+        () => {
+          this.#expireGrader(test);
+        },
+        this.#jobDeadline.clock,
+      ),
       graderTimeoutMs,
       pendingCalls: Promise.resolve(),
       vmUnneeded: new AbortController(),
@@ -389,7 +394,11 @@ export class TestSession implements GraderHost {
 
   /** Loads the submission into `vm` for `test`, under the load deadline. */
   #load(test: OpenTest, vm: Vm): Promise<Outcome<undefined> | typeof EXPIRED> {
-    const loadDeadline = new Deadline(this.#spec.limits.loadTimeoutMs);
+    const loadDeadline = new Deadline(
+      this.#spec.limits.loadTimeoutMs,
+      undefined,
+      this.#jobDeadline.clock,
+    );
     return within(
       vm.load(
         this.#artifact,
@@ -526,14 +535,14 @@ export class TestSession implements GraderHost {
 
   #recordUnrun(detail: string): void {
     this.#phase = { kind: "ended", ending: "unrun", recorded: Promise.resolve() };
-    const elapsedMs = Math.round(performance.now() - this.#started);
+    const elapsedMs = Math.round(this.#jobDeadline.clock.now() - this.#started);
     this.#tests.push(unrunTest(this.#grader, this.#planned, detail, elapsedMs));
   }
 
   #record(test: OpenTest, ending: Ending): Promise<void> {
     test.graderDeadline.cancel();
     test.vmUnneeded.abort(new Error("the test ended"));
-    const gradingWallMs = Math.round(performance.now() - test.started);
+    const gradingWallMs = Math.round(this.#jobDeadline.clock.now() - test.started);
     // Ended before the result is recorded, so that nothing changes the test's outcome meanwhile.
     const ended = { kind: "ended" as const, ending: ending.kind, recorded: Promise.resolve() };
     this.#phase = ended;
@@ -573,7 +582,7 @@ export class TestSession implements GraderHost {
       calls: test.calls,
       studentVmMs: Math.round(Math.max(test.studentVmMs, released?.studentVmMs ?? 0)),
       gradingWallMs,
-      durationMs: Math.round(performance.now() - test.started),
+      durationMs: Math.round(this.#jobDeadline.clock.now() - test.started),
     });
   }
 

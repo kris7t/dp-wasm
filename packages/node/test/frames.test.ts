@@ -16,7 +16,10 @@ void describe("frames", () => {
 
   void it("reassembles frames split across and joined in chunks", () => {
     const frames: unknown[] = [];
-    const read = frameReader(1024, (body) => frames.push(decodeFrame(body)));
+    const read = frameReader(1024, (body) => {
+      frames.push(decodeFrame(body));
+      return true;
+    });
     const bytes = Buffer.concat([encodeFrame({ a: 1 }), encodeFrame({ b: "two" })]);
     for (const byte of bytes) read(Buffer.from([byte]));
     read(Buffer.concat([encodeFrame([3]), encodeFrame(null)]));

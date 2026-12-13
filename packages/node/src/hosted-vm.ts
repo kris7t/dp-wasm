@@ -3,6 +3,7 @@
  */
 import {
   type Artifact,
+  type Clock,
   type CompileOutcome,
   type GraderBuild,
   type GraderCode,
@@ -41,6 +42,7 @@ export class HostedVm implements Vm {
   readonly runtime: string;
   readonly exited: Promise<VmExit>;
   readonly #vm: Vm;
+  readonly #clock: Clock;
   readonly #host: VmHost;
   readonly #log: (message: string) => void;
   #disposed = false;
@@ -48,8 +50,9 @@ export class HostedVm implements Vm {
   constructor(
     vm: Vm,
     host: VmHost,
-    { ownsHost, log }: { ownsHost: boolean; log: (message: string) => void },
+    { ownsHost, log, clock }: { ownsHost: boolean; clock: Clock; log: (message: string) => void },
   ) {
+    this.#clock = clock;
     this.#vm = vm;
     this.#host = host;
     this.#log = log;
@@ -98,14 +101,11 @@ export class HostedVm implements Vm {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#vm.dispose();
-    const timer = setTimeout(() => {
+    const stopped = this.#clock.after(VM_STOP_MS, () => {
       const reason = `a VM didn't stop within ${String(VM_STOP_MS)} ms`;
       this.#log(`killed a ${this.#host.role} host process: ${reason}`);
       this.#host.kill(`killed: ${reason}`);
-    }, VM_STOP_MS);
-    const stopped = () => {
-      clearTimeout(timer);
-    };
+    });
     void this.#vm.exited.then(stopped, stopped);
   }
 }

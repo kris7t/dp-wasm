@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import type { Vm, VmExit, VmOwner } from "@dp-wasm/core";
+import { systemClock, type Vm, type VmExit, type VmOwner } from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { JobSandbox } from "../src/confinement.ts";
@@ -140,7 +140,11 @@ function fakeHosted(ownsHost: boolean, teardown: Teardown = { complete: true }) 
   };
   const vm = { runtime: "fake", exited, dispose: () => undefined } as unknown as Vm;
   const log: string[] = [];
-  const hosted = new HostedVm(vm, host, { ownsHost, log: (message) => log.push(message) });
+  const hosted = new HostedVm(vm, host, {
+    ownsHost,
+    clock: systemClock,
+    log: (message) => log.push(message),
+  });
   return { hosted, exit, kills, log };
 }
 
@@ -189,6 +193,8 @@ void describe("PoolJob", () => {
     const host = {
       role: "student",
       kill: () => undefined,
+      ready: Promise.resolve(),
+      provider: { onHostLost: () => () => undefined },
       torndown: Promise.resolve({ complete: false, reason: "its cgroup remains" }),
     } as unknown as HostProcess;
     const exit = Promise.withResolvers<VmExit>();
@@ -202,6 +208,7 @@ void describe("PoolJob", () => {
     const job = new PoolJob(
       { student: "vm" },
       {
+        clock: systemClock,
         turn: () => Promise.resolve(undefined as unknown as JobSandbox),
         release: () => Promise.resolve(),
         spawn: () => host,

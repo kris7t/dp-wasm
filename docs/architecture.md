@@ -221,6 +221,14 @@ When the coordinator runs on Linux as root with `CAP_SETUID` and `CAP_SETGID` (e
 - **Startup sweep:** acquiring the cgroup delegation removes sandbox cgroups an earlier coordinator left behind (killed or crashed), killing whatever is still in them. Sandbox cgroups are named after their coordinator's pid, so a leftover is one whose coordinator is gone, or one with this coordinator's own pid (a restarted container). Cgroups that can't be removed are reported; their processes keep their uids, since the `/proc` check sees them.
 - **One owner per process:** the cgroup delegation and the record of uids handed out exist once per coordinator process, shared by all its pools, so the sweep runs before any pool has a cgroup and cgroup names stay unique. Worker threads share the process's pid but not this state, so only pools on the main thread are confined: a service embedding the grader must create all its pools there. Elsewhere, `auto` runs unconfined, `cgroup` fails and uid ranges are refused. The package exports only the pool, not its parts, so nothing can bypass this.
 
+### Lifecycle simulations
+
+The [lifecycle tests](../packages/node/test/lifecycle.test.ts) run the coordinator's job, pool, host and RPC code against a scripted host. The internal `PoolEnvironment` supplies the child process, channel, heartbeat and confinement operations. A single `Clock` drives both sides, including the job deadline and the wait for process exit. The public `ProcessPool` always selects the Node adapters.
+
+The tests distinguish a VM's exit report, the loss of its host, the OS observing the process exit and the removal of its cgroup. In particular, `Leases` listens for `VmProvider.onHostLost` through release so that losing a host between VMs still counts against the job.
+
+The [simulation helper](../packages/node/test/simulation.ts) uses [determined](https://github.com/glideapps/determined) to fire the earliest timer, using a seed to choose among ties. Each scenario runs again from scratch with the recorded choices and timer events. The helper checks that replay consumes the trace and returns the same observations. These runs sample schedules and leave native promise ordering intact. Stream tests cover byte framing separately, integration tests exercise real processes, and image tests exercise kernel confinement.
+
 ### Container image
 
 The [Dockerfile](../Dockerfile) builds a distroless Node image (about 240 MB). It requires cgroups (`DP_WASM_CONFINE=cgroup`), distinct sandbox users (`DP_WASM_SANDBOX_USER=required`), and Landlock (`DP_WASM_LANDLOCK=required`).

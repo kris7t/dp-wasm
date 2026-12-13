@@ -79,7 +79,11 @@ export class VmPool {
     const { mode, recycleTimeoutMs, jobDeadline } = this.#options;
     if (!clean || mode === "vm" || mode === "process") return stop(vm);
 
-    const deadline = new Deadline(Math.min(recycleTimeoutMs, jobDeadline.remaining()));
+    const deadline = new Deadline(
+      Math.min(recycleTimeoutMs, jobDeadline.remaining()),
+      undefined,
+      jobDeadline.clock,
+    );
     let outcome;
     try {
       outcome = await within(vm.recycle(mode === "reset", deadline.remaining()), deadline);

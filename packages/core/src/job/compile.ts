@@ -21,7 +21,11 @@ export async function compile(
 ): Promise<Compiled> {
   const { limits } = spec;
   const vm = await leases.lease(vmOptions("student", limits)).vm;
-  const deadline = new Deadline(Math.min(limits.compileTimeoutMs, jobDeadline.remaining()));
+  const deadline = new Deadline(
+    Math.min(limits.compileTimeoutMs, jobDeadline.remaining()),
+    undefined,
+    jobDeadline.clock,
+  );
   let outcome;
   let exit;
   try {

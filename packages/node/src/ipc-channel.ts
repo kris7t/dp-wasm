@@ -85,9 +85,10 @@ export function streamChannel(
       message = decodeFrame(body);
     } catch {
       invalid("invalid message");
-      return;
+      return false;
     }
     handler?.(message);
+    return !closed;
   });
   input.on("data", (chunk: Buffer) => {
     if (closed) return;

@@ -14,6 +14,7 @@ import {
   type GraderRun,
   HOST_EXITED,
   HostLostError,
+  type HostLosses,
   type Outcome,
   reasonOf,
   type Recycled,
@@ -23,6 +24,7 @@ import {
   type VmOptions,
   type VmOwner,
   type VmProvider,
+  type VmRole,
 } from "../vm.ts";
 import {
   type ArtifactRef,
@@ -51,6 +53,8 @@ export interface RemoteVmProviderOptions {
    * outlive the VM that compiled them (see `ProcessScope`). Default false.
    */
   exportArtifacts?: boolean;
+  /** The role of the VMs the other end runs, as its loss is reported. Default `student`. */
+  role?: VmRole;
 }
 
 /** A {@link VmProvider} whose VMs live on the other end of `peer`. */
@@ -70,10 +74,14 @@ export class RemoteVmProvider implements VmProvider {
    * recorded wins (see {@link lose} and {@link stop}).
    */
   #ending: { lost: string } | { stopped: true } | undefined;
+  readonly #role: VmRole;
+  readonly #lostHandlers = new Set<(losses: HostLosses) => void>();
+  #lostReported = false;
 
   constructor(peer: RpcPeer, options: RemoteVmProviderOptions = {}) {
     this.#peer = peer;
     this.#exportArtifacts = options.exportArtifacts ?? false;
+    this.#role = options.role ?? "student";
     peer.onEvent("exited", (params) => {
       const event = ExitedEvent.safeParse(params);
       if (event.success) {
@@ -111,6 +119,7 @@ export class RemoteVmProvider implements VmProvider {
       const exit = this.closedExit;
       for (const vm of [...this.#vms.values()]) vm.markExited(exit);
       this.#vms.clear();
+      this.#reportLost();
     });
   }
 
@@ -131,9 +140,25 @@ export class RemoteVmProvider implements VmProvider {
       : { reason: "host_lost", detail: this.lostReason };
   }
 
-  /** Records why the other end is about to be closed; its VMs report this. */
+  /**
+   * Records why the other end is about to be closed; its VMs report this,
+   * and so does `onHostLost`, once the caller has closed the channel (so
+   * that nothing more is asked of the other end).
+   */
   lose(reason: string): void {
     this.#ending ??= { lost: reason };
+    queueMicrotask(() => {
+      this.#reportLost();
+    });
+  }
+
+  /** Reports the other end lost, VMs or not, once, if it was. */
+  #reportLost(): void {
+    if (this.#lostReported || this.#ending === undefined || !("lost" in this.#ending)) return;
+    this.#lostReported = true;
+    const losses = { [this.#role]: this.#ending.lost };
+    for (const handler of this.#lostHandlers) handler(losses);
+    this.#lostHandlers.clear();
   }
 
   /** Records that this end is about to close the channel on purpose, the other end not lost. */
@@ -176,6 +201,15 @@ export class RemoteVmProvider implements VmProvider {
       throw new HostLostError({ [options.role]: this.lostReason });
     }
     return adopted;
+  }
+
+  /** Calls `handler` once the other end is lost: when that is recorded, or the channel closes. */
+  onHostLost(handler: (losses: HostLosses) => void): () => void {
+    if (this.#lostReported) handler({ [this.#role]: this.lostReason });
+    else this.#lostHandlers.add(handler);
+    return () => {
+      this.#lostHandlers.delete(handler);
+    };
   }
 
   close(): Promise<void> {

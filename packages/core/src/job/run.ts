@@ -12,7 +12,7 @@ import {
 } from "@dp-wasm/model";
 
 import { MAX_LOG } from "../bounds.ts";
-import { Deadline, truncate } from "../deadline.ts";
+import { type Clock, Deadline, systemClock, truncate } from "../deadline.ts";
 import {
   describeLosses,
   HostLostError,
@@ -38,11 +38,15 @@ import { VmPool } from "./vm-pool.ts";
  * again from scratch on fresh ones; losing one again is an
  * `infrastructure_error` for review.
  */
-export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobResult> {
-  const first = await attemptFor(provider, spec);
+export async function runJob(
+  provider: VmProvider,
+  spec: JobSpec,
+  clock: Clock = systemClock,
+): Promise<JobResult> {
+  const first = await attemptFor(provider, spec, clock);
   if (first.lost === undefined) return first.result;
 
-  const second = await attemptFor(provider, spec, first.lost);
+  const second = await attemptFor(provider, spec, clock, first.lost);
   if (second.lost === undefined) return second.result;
   return {
     ...second.result,
@@ -57,17 +61,18 @@ export async function runJob(provider: VmProvider, spec: JobSpec): Promise<JobRe
 async function attemptFor(
   provider: VmProvider,
   spec: JobSpec,
+  clock: Clock,
   retried?: string,
 ): ReturnType<typeof attempt> {
   if (provider.forJob === undefined) {
     const refused = Object.values(spec.isolation).includes("process")
       ? "process isolation needs a provider that runs VMs in host processes"
       : undefined;
-    return attempt(provider, spec, retried, refused);
+    return attempt(provider, spec, clock, retried, refused);
   }
   const job = provider.forJob(processScopes(spec.isolation));
   // Which closes it, and never throws.
-  return attempt(job, spec, retried, undefined, () => job.close());
+  return attempt(job, spec, clock, retried, undefined, () => job.close());
 }
 
 /** Where a job's VMs of each role run, for its isolation. */
@@ -94,19 +99,20 @@ interface Ending {
 async function attempt(
   provider: VmProvider,
   spec: JobSpec,
+  clock: Clock,
   retried: string | undefined,
   refused?: string,
   close: () => Promise<void> = () => Promise.resolve(),
 ): Promise<{ result: JobResult; lost?: string }> {
-  const started = performance.now();
-  const jobDeadline = new Deadline(spec.limits.jobTimeoutMs);
+  const started = clock.now();
+  const jobDeadline = new Deadline(spec.limits.jobTimeoutMs, undefined, clock);
   const tests: TestResult[] = [];
   const plans = plansOf(spec.graders);
   const log: string[] = [];
   let compileResult: CompileResult = { ok: false, diagnostics: [] };
   let gradingStarted: number | undefined;
   const finish = (status: JobStatus, compile: CompileResult, error?: string): JobResult => {
-    const finished = performance.now();
+    const finished = clock.now();
     // Once grading started, every planned test is recorded, also of the
     // graders that didn't get to run.
     if (gradingStarted !== undefined) {
@@ -161,7 +167,7 @@ async function attempt(
       compileResult = compiled.result;
       if (!compiled.ok) return { status: "compile_error", compile: compiled.result };
 
-      gradingStarted = performance.now();
+      gradingStarted = clock.now();
       for (const grader of spec.graders) {
         const outcome = await grade(
           leases,

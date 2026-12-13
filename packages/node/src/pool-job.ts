@@ -3,6 +3,8 @@
  */
 import {
   abortable,
+  type Clock,
+  type HostLosses,
   type ProcessScope,
   Slot,
   type Vm,
@@ -18,9 +20,10 @@ import { HostedVm } from "./hosted-vm.ts";
 
 /** What a {@link PoolJob} gets from its pool. */
 export interface JobPool {
+  clock: Clock;
   /** Waits for a turn until `signal` aborts; the job's sandbox once it has one. */
   turn(signal: AbortSignal): Promise<JobSandbox>;
-  /** Ends the job's turn once `hosts` are torn down (see `ProcessPool.#releaseJob`). */
+  /** Ends the job's turn once `hosts` are torn down (see `Pool.#releaseJob`). */
   release(sandbox: JobSandbox, hosts: readonly HostProcess[]): Promise<void>;
   /** Starts a host process, unless the pool is closed or has failed. */
   spawn(role: VmRole, scope: ProcessScope, sandbox: JobSandbox): HostProcess;
@@ -54,6 +57,7 @@ type JobPhase =
 export class PoolJob implements VmProvider {
   readonly #scopes: Partial<Record<VmRole, ProcessScope>>;
   readonly #pool: JobPool;
+  readonly #lostHandlers = new Set<(losses: HostLosses) => void>();
   #phase: JobPhase = { kind: "waiting" };
   /** Host processes not torn down yet. */
   readonly #hosts = new Set<HostProcess>();
@@ -62,7 +66,7 @@ export class PoolJob implements VmProvider {
   /**
    * For a role whose VMs have processes of their own: held from starting a
    * VM's process until it is torn down, and the pool has failed if that
-   * can't be confirmed (see `ProcessPool.#spawn`).
+   * can't be confirmed (see `Pool.#spawn`).
    */
   readonly #own: Record<VmRole, Slot> = { student: new Slot(), grader: new Slot() };
 
@@ -86,7 +90,8 @@ export class PoolJob implements VmProvider {
       : await this.#sharedHost(role, owner.signal);
     const hosting: VmOwner = {
       signal: owner.signal,
-      adopt: (vm) => owner.adopt(new HostedVm(vm, host, { ownsHost, log })),
+      adopt: (vm) =>
+        owner.adopt(new HostedVm(vm, host, { ownsHost, log, clock: this.#pool.clock })),
     };
     try {
       return await this.#pool.leaseFrom(host, runtime, options, hosting);
@@ -96,6 +101,13 @@ export class PoolJob implements VmProvider {
       if (ownsHost) host.kill();
       throw error;
     }
+  }
+
+  onHostLost(handler: (losses: HostLosses) => void): () => void {
+    this.#lostHandlers.add(handler);
+    return () => {
+      this.#lostHandlers.delete(handler);
+    };
   }
 
   close(): Promise<void> {
@@ -141,6 +153,16 @@ export class PoolJob implements VmProvider {
     if (this.#phase.kind === "closed") throw closed();
     const host = this.#pool.spawn(role, scope, sandbox);
     this.#hosts.add(host);
+    // Loss between VMs has no lease or VM through which to reach the job.
+    // A failed start already rejects the requesting lease.
+    void host.ready.then(
+      () => {
+        host.provider.onHostLost((losses) => {
+          for (const handler of this.#lostHandlers) handler(losses);
+        });
+      },
+      () => undefined,
+    );
     void host.torndown.then(() => this.#hosts.delete(host));
     return host;
   }

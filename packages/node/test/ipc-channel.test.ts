@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import { RemoteVmProvider, RpcPeer, serveVmProvider, type Vm, type VmExit } from "@dp-wasm/core";
 
+import { encodeFrame } from "../src/frames.ts";
 import { streamChannel } from "../src/ipc-channel.ts";
 
 const limits = { maxMessageBytes: 1_000_000, maxQueuedBytes: 1_000_000 };
@@ -50,6 +51,27 @@ function pair() {
 }
 
 void describe("streamChannel", () => {
+  void it("stops at a local close at every chunk boundary", async () => {
+    const bytes = Buffer.concat([encodeFrame({ n: 1 }), encodeFrame({ n: 2 })]);
+    for (let i = 0; i <= bytes.length; i++) {
+      const input = new PassThrough();
+      const receiver = streamChannel(input, new PassThrough(), limits);
+      const seen: unknown[] = [];
+      const closed = Promise.withResolvers<undefined>();
+      receiver.onClose(() => {
+        closed.resolve(undefined);
+      });
+      receiver.onMessage((message) => {
+        seen.push(message);
+        receiver.close();
+      });
+      input.write(bytes.subarray(0, i));
+      if (!input.destroyed) input.end(bytes.subarray(i));
+      await closed.promise;
+      assert.deepEqual(seen, [{ n: 1 }]);
+    }
+  });
+
   void it("delivers what was sent before it was closed, then closes", async () => {
     const { a, b } = pair();
     const events: unknown[] = [];

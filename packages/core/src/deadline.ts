@@ -1,26 +1,45 @@
+/** Elapsed milliseconds and cancellable one-shot timers on the same clock. */
+export interface Clock {
+  now(): number;
+  /** Calls the handler asynchronously. Cancelling even after it fires is harmless. */
+  after(ms: number, handler: () => void): () => void;
+}
+
+export const systemClock: Clock = Object.freeze({
+  now: () => performance.now(),
+  after(ms: number, handler: () => void) {
+    const timer = setTimeout(handler, ms);
+    return () => {
+      clearTimeout(timer);
+    };
+  },
+});
+
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 /** A point in time after which work is abandoned. */
 export class Deadline {
   readonly #end: number;
   readonly #expired: Promise<typeof EXPIRED>;
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly clock: Clock;
+  #cancel: (() => void) | undefined;
   #hasExpired = false;
 
-  constructor(ms: number, onExpire?: () => void) {
-    this.#end = performance.now() + ms;
+  constructor(ms: number, onExpire?: () => void, clock: Clock = systemClock) {
+    this.clock = clock;
+    this.#end = this.clock.now() + ms;
     this.#expired = new Promise((resolve) => {
       const expire = () => {
         const remaining = this.remaining();
         if (remaining > 0) {
-          this.#timer = setTimeout(expire, Math.min(remaining, MAX_DELAY_MS));
+          this.#cancel = clock.after(Math.min(remaining, MAX_DELAY_MS), expire);
           return;
         }
         this.#hasExpired = true;
         onExpire?.();
         resolve(EXPIRED);
       };
-      this.#timer = setTimeout(expire, Math.min(this.remaining(), MAX_DELAY_MS));
+      this.#cancel = clock.after(Math.min(this.remaining(), MAX_DELAY_MS), expire);
     });
   }
 
@@ -30,7 +49,7 @@ export class Deadline {
 
   /** Milliseconds left, at least 0. */
   remaining(): number {
-    return Math.max(0, Math.ceil(this.#end - performance.now()));
+    return Math.max(0, Math.ceil(this.#end - this.clock.now()));
   }
 
   /** Resolves with {@link EXPIRED} when the deadline passes (never, if cancelled first). */
@@ -39,7 +58,7 @@ export class Deadline {
   }
 
   cancel(): void {
-    clearTimeout(this.#timer);
+    this.#cancel?.();
   }
 }
 
@@ -82,24 +101,26 @@ export function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined):
 
 /** A cumulative time budget for sequential operations at the runtime boundary. */
 export class ExecutionBudget {
+  readonly #clock: Clock;
   readonly #limitMs: number;
   #usedMs = 0;
   #started: number | undefined;
 
-  constructor(ms: number) {
+  constructor(ms: number, clock: Clock = systemClock) {
+    this.#clock = clock;
     this.#limitMs = ms;
   }
 
   /** Includes an active request when the VM is stopped mid-call. */
   get elapsedMs(): number {
-    return this.#usedMs + (this.#started === undefined ? 0 : performance.now() - this.#started);
+    return this.#usedMs + (this.#started === undefined ? 0 : this.#clock.now() - this.#started);
   }
 
   async run<T>(work: () => Promise<T>): Promise<T | typeof EXPIRED> {
     const remaining = this.#limitMs - this.#usedMs;
     if (remaining <= 0) return EXPIRED;
-    this.#started = performance.now();
-    const deadline = new Deadline(remaining);
+    this.#started = this.#clock.now();
+    const deadline = new Deadline(remaining, undefined, this.#clock);
     let result;
     try {
       result = await within(work(), deadline);

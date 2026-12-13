@@ -3,15 +3,9 @@
  * for the process itself): spawning it under Node's permission model,
  * supervising it with heartbeats, and stopping it.
  */
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
-import { promisify } from "node:util";
-
 import {
   type Channel,
+  type Clock,
   HOST_EXITED,
   type ProcessScope,
   RemoteVmProvider,
@@ -20,10 +14,29 @@ import {
 } from "@dp-wasm/core";
 
 import type { SandboxCgroup } from "./cgroup.ts";
-import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
-import { type Landlock, probeLandlock } from "./landlock.ts";
-import { DISABLED_FEATURES } from "./sandbox-runtime.ts";
+import type { StreamChannelOptions } from "./ipc-channel.ts";
+import type { Landlock } from "./landlock.ts";
 import type { UserId } from "./sandbox-users.ts";
+
+/** Register teardown before opening the channel, even if opening it fails. */
+export interface HostChild {
+  pid: number;
+  onExit(handler: () => void): void;
+  kill(): void;
+  connect(options: StreamChannelOptions): Channel;
+}
+
+export interface HostEnvironment {
+  clock: Clock;
+  /** A periodic timer which by itself doesn't keep the coordinator alive. */
+  heartbeat(ms: number, handler: () => void): () => void;
+  /** Return the handle synchronously on success so the process is owned immediately. */
+  spawn(
+    launch: HostLaunch,
+    user: UserId | undefined,
+    landlock: Landlock | undefined,
+  ): HostChild | { failed: Promise<never> };
+}
 
 const HEARTBEAT_MS = 5_000;
 /**
@@ -104,9 +117,11 @@ export class HostProcess {
   #ended: { stopped: true } | { lost: string } | undefined;
   #provider: RemoteVmProvider | undefined;
   #channel: Channel | undefined;
-  #heartbeat: ReturnType<typeof setInterval> | undefined;
+  readonly #env: HostEnvironment;
+  #cancelHeartbeat: (() => void) | undefined;
 
-  constructor(role: VmRole, scope: ProcessScope) {
+  constructor(role: VmRole, scope: ProcessScope, env: HostEnvironment) {
+    this.#env = env;
     this.role = role;
     this.scope = scope;
     this.torndown = new Promise((resolve) => {
@@ -166,52 +181,39 @@ export class HostProcess {
     // Killed meanwhile, e.g. because its job ended.
     if (this.#stopping()) throw stopped();
 
-    const child = this.#spawn(launch, user, landlock);
-    if (child.pid === undefined) {
-      const [error] = (await once(child, "error")) as [unknown];
-      throw notStarted(error);
-    }
-    const exited = new Promise<boolean>((resolve) => {
-      child.once("exit", () => {
-        resolve(true);
-      });
-    });
+    const child = this.#env.spawn(launch, user, landlock);
+    if ("failed" in child) return child.failed;
+    const exited = Promise.withResolvers<boolean>();
     let confined = false;
     this.#resources.defer(async () => {
-      child.kill("SIGKILL");
+      child.kill();
       // Once confined, the process is gone when its cgroup is removed (which
       // kills it); until then, only its exit shows it, whenever that comes.
-      if (!confined) gone.push(exited);
+      if (!confined) gone.push(exited.promise);
       // Without CAP_KILL, the signal may not reach another user's process,
       // which exits once its channel closes; failing that, killing its
       // cgroup stops it.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(false);
-        }, EXIT_WAIT_MS);
+      const timedOut = Promise.withResolvers<boolean>();
+      const cancel = this.#env.clock.after(EXIT_WAIT_MS, () => {
+        timedOut.resolve(false);
       });
-      const exitedInTime = await Promise.race([exited, timedOut]);
-      clearTimeout(timer);
+      const exitedInTime = await Promise.race([exited.promise, timedOut.promise]);
+      cancel();
       if (!confined && !exitedInTime) {
         this.#remaining.push(`it didn't exit within ${String(EXIT_WAIT_MS)} ms`);
       }
     });
-    child.once("exit", () => {
-      this.#ended ??= { lost: HOST_EXITED };
-      void this.dispose();
+    child.onExit(() => {
+      exited.resolve(true);
+      this.kill(HOST_EXITED);
     });
 
-    const input = child.stdio[CHANNEL_FD];
-    if (!(input instanceof Readable) || child.stdin === null) {
-      throw new Error("no channel to the host process");
-    }
     const invalid = (reason: string) => {
       launch.log(`killed a ${this.role} host process: ${reason}`);
       this.kill(`killed: ${reason}`);
     };
     this.#attach(
-      streamChannel(input, child.stdin, {
+      child.connect({
         maxMessageBytes: launch.maxMessageBytes,
         // Messages to a host process are requests, which it reads at once,
         // and replies to its grader requests.
@@ -231,50 +233,6 @@ export class HostProcess {
     return !this.alive;
   }
 
-  #spawn(
-    launch: HostLaunch,
-    user: UserId | undefined,
-    landlock: Landlock | undefined,
-  ): ChildProcess {
-    const args = [
-      "--permission",
-      // VMs run in worker threads; the permission model applies there too.
-      "--allow-worker",
-      ...launch.readPaths.map((path) => `--allow-fs-read=${join(path, "*")}`),
-      "--disallow-code-generation-from-strings",
-      // A signal must not start the inspector (Node refuses it under the
-      // permission model, but that is incidental).
-      "--disable-sigusr1",
-      ...DISABLED_FEATURES,
-      "--no-warnings",
-      ...conditionFlags(),
-      fileURLForSibling("host-process"),
-    ];
-    const helper = landlock?.helper;
-    const useLandlock = landlock !== undefined && "abi" in landlock;
-    let child: ChildProcess;
-    try {
-      child = spawn(
-        helper ?? process.execPath,
-        helper ? sandboxArgs(launch.readPaths, args, useLandlock) : args,
-        {
-          // The host process reads stdin and writes to the pipe at CHANNEL_FD (3).
-          stdio: ["pipe", "ignore", launch.inheritStderr ? "inherit" : "ignore", "pipe"],
-          // Not the coordinator's, which may hold assignments and submissions:
-          // VM threads may read their working directory (see host-process.ts).
-          cwd: import.meta.dirname,
-          env: {},
-          ...(user ?? {}),
-        },
-      );
-    } catch (error) {
-      throw notStarted(error);
-    }
-    // Failed signals are reported as errors; without a listener they would throw.
-    child.on("error", () => undefined);
-    return child;
-  }
-
   #attach(channel: Channel, invalid: (reason: string) => void): void {
     this.#channel = channel;
     // Only grader host processes may send requests: student VMs have nothing
@@ -285,26 +243,19 @@ export class HostProcess {
       onViolation: invalid,
     });
     this.#provider = new RemoteVmProvider(peer, {
+      role: this.role,
       graderRequests: grader,
       // A process for a single VM is gone before the next VM loads what it compiled.
       exportArtifacts: this.scope === "vm",
     });
     // The main thread of a host process never runs VM code, so it should
     // always answer; if it doesn't, the process is killed.
-    this.#heartbeat = setInterval(() => {
-      const timer = setTimeout(() => {
+    this.#cancelHeartbeat = this.#env.heartbeat(HEARTBEAT_MS, () => {
+      const cancel = this.#env.clock.after(HEARTBEAT_MS, () => {
         this.kill("stopped answering");
-      }, HEARTBEAT_MS);
-      peer.request("ping", null).then(
-        () => {
-          clearTimeout(timer);
-        },
-        () => {
-          clearTimeout(timer);
-        },
-      );
-    }, HEARTBEAT_MS);
-    this.#heartbeat.unref();
+      });
+      void peer.request("ping", null).then(cancel, cancel);
+    });
   }
 
   /**
@@ -331,7 +282,7 @@ export class HostProcess {
     if (!this.#disposing) {
       this.#disposing = true;
       this.alive = false;
-      clearInterval(this.#heartbeat);
+      this.#cancelHeartbeat?.();
       // Said before the channel closes: its closing then tells nothing new.
       if ("stopped" in this.#ended) this.#provider?.stop();
       this.#channel?.close();
@@ -355,71 +306,4 @@ export class HostProcess {
 
 function stopped(): Error {
   return new Error("the host process was stopped before it started");
-}
-
-function notStarted(error: unknown): Error {
-  const message = error instanceof Error ? error.message : String(error);
-  return new Error(`the host process didn't start: ${message}`, { cause: error });
-}
-
-/** Checks that Node starts through the helper before launching hosts. */
-export async function checkHostLandlock(readPaths: string[]): Promise<Landlock> {
-  const landlock = await probeLandlock();
-  if (landlock.helper !== undefined) {
-    await promisify(execFile)(
-      landlock.helper,
-      sandboxArgs(readPaths, ["--eval", ""], "abi" in landlock),
-      { env: {}, timeout: 10_000 },
-    );
-  }
-  return landlock;
-}
-
-function sandboxArgs(readPaths: string[], nodeArgs: string[], useLandlock: boolean): string[] {
-  return [
-    "sandbox-exec",
-    ...(useLandlock ? readPaths.flatMap((path) => ["--read", path]) : ["--no-landlock"]),
-    "--",
-    process.execPath,
-    ...nodeArgs,
-  ];
-}
-
-/** Path of a module next to this one, as source (`.ts`) or built (`.js`). */
-function fileURLForSibling(name: string): string {
-  const extension = import.meta.filename.endsWith(".ts") ? ".ts" : ".js";
-  return join(import.meta.dirname, `${name}${extension}`);
-}
-
-/** `--conditions` flags of this process, so children resolve packages the same way. */
-function conditionFlags(): string[] {
-  const flags: string[] = [];
-  const argv = process.execArgv;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg.startsWith("--conditions=")) flags.push(arg);
-    else if ((arg === "--conditions" || arg === "-C") && argv[i + 1] !== undefined) {
-      flags.push(`--conditions=${argv[++i] ?? ""}`);
-    }
-  }
-  return flags;
-}
-
-/** The nearest ancestor directory of this module that contains `node_modules`. */
-export function installationRoot(): string {
-  let dir = import.meta.dirname;
-  for (;;) {
-    if (existsSync(join(dir, "node_modules"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return import.meta.dirname;
-    dir = parent;
-  }
-}
-
-export function defaultHostReadPaths(): string[] {
-  const root = installationRoot();
-  const packages = join(root, "packages");
-  return [existsSync(packages) ? packages : import.meta.dirname, join(root, "node_modules")].filter(
-    (path) => existsSync(path),
-  );
 }

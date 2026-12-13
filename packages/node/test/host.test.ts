@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { SandboxCgroup } from "../src/cgroup.ts";
-import { type HostLaunch, HostProcess, type HostSandbox, installationRoot } from "../src/host.ts";
+import { type HostLaunch, HostProcess, type HostSandbox } from "../src/host.ts";
+import { installationRoot, nodeHost } from "../src/node-host.ts";
 
 const launch: HostLaunch = {
   readPaths: [installationRoot()],
@@ -62,7 +63,7 @@ class FakeCgroup extends SandboxCgroup {
 
 /** Starts a host with a fake sandbox; resolves with the error, if any, and what happened. */
 async function start(fake: Fake) {
-  const host = new HostProcess("student", "job");
+  const host = new HostProcess("student", "job", nodeHost);
   const { sandbox, events } = fakeSandbox(() => host, fake);
   const error = await host.start(launch, sandbox).then(
     () => undefined,

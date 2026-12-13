@@ -24,12 +24,14 @@ import {
   type ConfineMode,
   type Confinement,
   Confiner,
+  type ConfinerOptions,
   fromEnvironment,
   type JobSandbox,
   parseConfineMode,
 } from "./confinement.ts";
 import { parseSandboxUser, type SandboxUser } from "./sandbox-users.ts";
-import { checkHostLandlock, defaultHostReadPaths, HostProcess } from "./host.ts";
+import { type HostEnvironment, HostProcess } from "./host.ts";
+import { checkHostLandlock, defaultHostReadPaths, nodeHost } from "./node-host.ts";
 import type { Landlock } from "./landlock.ts";
 import { PoolJob } from "./pool-job.ts";
 
@@ -109,22 +111,16 @@ function perRole({ student, grader }: Record<VmRole, number>): Readonly<Record<V
   return Object.freeze({ student, grader });
 }
 
-/**
- * Runs VMs in child processes under Node's permission model: no filesystem
- * writes, reads limited to code and runtime
- * assets, no network (denied since Node 25; host processes refuse to run
- * otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no
- * eval.
- *
- * A host process serves one job ({@link forJob}): student VMs for its
- * compilation and tests, which load the compiled submission without it ever
- * leaving the process, or its grader VMs; or a single VM of the job, where
- * its isolation asks for that. So whatever a submission does to its host
- * process, or a reply does to a grader's, affects that job only.
- */
-export class ProcessPool implements VmProvider {
+/** Only the public ProcessPool selects how processes are spawned and confined. */
+export interface PoolEnvironment extends HostEnvironment {
+  landlock(readPaths: string[]): Promise<Landlock>;
+  confiner(options: ConfinerOptions): Pick<Confiner, "confinement" | "forJob">;
+}
+
+export class Pool implements VmProvider {
+  readonly #env: PoolEnvironment;
   readonly #options: PoolSettings;
-  readonly #confiner: Confiner;
+  readonly #confiner: Pick<Confiner, "confinement" | "forJob">;
   #landlock?: Promise<Landlock>;
   /** Host processes not released yet. */
   readonly #hosts = new Set<HostProcess>();
@@ -137,7 +133,8 @@ export class ProcessPool implements VmProvider {
   #closed = false;
   readonly #failure = new AbortController();
 
-  constructor(options: ProcessPoolOptions = {}) {
+  constructor(options: ProcessPoolOptions, env: PoolEnvironment) {
+    this.#env = env;
     // Copied, and frozen: a caller changing its options later must not
     // change the limits of the host processes started after.
     this.#options = Object.freeze({
@@ -155,7 +152,7 @@ export class ProcessPool implements VmProvider {
     if (!(this.#options.jobCpus > 0 && Number.isFinite(this.#options.jobCpus))) {
       throw new Error(`invalid CPUs per job: ${String(this.#options.jobCpus)}`);
     }
-    this.#confiner = new Confiner({
+    this.#confiner = env.confiner({
       ...this.#options,
       user: options.user ?? fromEnvironment("DP_WASM_SANDBOX_USER", parseSandboxUser) ?? "auto",
     });
@@ -180,7 +177,7 @@ export class ProcessPool implements VmProvider {
   }
 
   #filesystemConfinement(): Promise<Landlock> {
-    return (this.#landlock ??= checkHostLandlock(this.#options.readPaths));
+    return (this.#landlock ??= this.#env.landlock(this.#options.readPaths));
   }
 
   /**
@@ -198,6 +195,7 @@ export class ProcessPool implements VmProvider {
    */
   forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
     return new PoolJob(scopes, {
+      clock: this.#env.clock,
       turn: async (signal) => {
         await this.#turn(signal);
         return this.#confiner.forJob();
@@ -337,7 +335,7 @@ export class ProcessPool implements VmProvider {
     // pool closed or failed, e.g. between two tests, and both stop only the
     // processes they find.
     this.#checkOpen();
-    const host = new HostProcess(role, scope);
+    const host = new HostProcess(role, scope, this.#env);
     this.#hosts.add(host);
     const { readPaths, inheritStderr, log } = this.#options;
     // A host that ends, however, is forgotten once it is torn down. This is
@@ -371,7 +369,7 @@ export class ProcessPool implements VmProvider {
   ): Promise<Vm> {
     const { leaseTimeoutMs } = this.#options;
     const timeout = new AbortController();
-    const timer = setTimeout(() => {
+    const cancel = this.#env.clock.after(leaseTimeoutMs, () => {
       // The same loss, whether the lease reports it or its VMs do.
       const lost = `no VM became available within ${String(leaseTimeoutMs)} ms`;
       this.#options.log(
@@ -379,7 +377,7 @@ export class ProcessPool implements VmProvider {
       );
       host.kill(lost);
       timeout.abort(new HostLostError({ [options.role]: lost }));
-    }, leaseTimeoutMs);
+    });
     const bounded = AbortSignal.any([owner.signal, timeout.signal]);
     try {
       await abortable(host.ready, bounded);
@@ -388,7 +386,30 @@ export class ProcessPool implements VmProvider {
         adopt: (vm) => owner.adopt(vm),
       });
     } finally {
-      clearTimeout(timer);
+      cancel();
     }
+  }
+}
+
+/**
+ * Runs VMs in child processes under Node's permission model: no filesystem
+ * writes, reads limited to code and runtime
+ * assets, no network (denied since Node 25; host processes refuse to run
+ * otherwise; see `sandbox-runtime.ts`), no child processes, no addons, no
+ * eval.
+ *
+ * A host process serves one job ({@link forJob}): student VMs for its
+ * compilation and tests, which load the compiled submission without it ever
+ * leaving the process, or its grader VMs; or a single VM of the job, where
+ * its isolation asks for that. So whatever a submission does to its host
+ * process, or a reply does to a grader's, affects that job only.
+ */
+export class ProcessPool extends Pool {
+  constructor(options: ProcessPoolOptions = {}) {
+    super(options, {
+      ...nodeHost,
+      landlock: checkHostLandlock,
+      confiner: (settings) => new Confiner(settings),
+    });
   }
 }

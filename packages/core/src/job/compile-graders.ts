@@ -4,7 +4,7 @@
 import type { Limits } from "@dp-wasm/model";
 
 import { MAX_TEXT } from "../bounds.ts";
-import { Deadline, EXPIRED, truncate, within } from "../deadline.ts";
+import { type Clock, Deadline, systemClock, EXPIRED, truncate, within } from "../deadline.ts";
 import { HostLostError, TeardownError, type VmProvider } from "../vm.ts";
 import { Leases } from "./leases.ts";
 import { checkBuild } from "./plan.ts";
@@ -24,6 +24,7 @@ export async function compileGraders(
   runtime: string,
   graders: readonly GraderSource[],
   limits: Limits,
+  clock: Clock = systemClock,
 ): Promise<CompiledGrader[]> {
   const compiled: CompiledGrader[] = [];
   for (const grader of graders) {
@@ -32,7 +33,7 @@ export async function compileGraders(
     const leases = new Leases(job, runtime, release && { release });
     let failure: Error | undefined;
     try {
-      compiled.push(await compileGrader(leases, grader, limits));
+      compiled.push(await compileGrader(leases, grader, limits, clock));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failure = new Error(`grader ${grader.name} does not compile: ${message}`, { cause: error });
@@ -52,9 +53,10 @@ async function compileGrader(
   leases: Leases,
   grader: GraderSource,
   limits: Limits,
+  clock: Clock,
 ): Promise<CompiledGrader> {
   const vm = await leases.lease(vmOptions("grader", limits)).vm;
-  const deadline = new Deadline(limits.graderCompileTimeoutMs);
+  const deadline = new Deadline(limits.graderCompileTimeoutMs, undefined, clock);
   try {
     const { fileName, source, include, compileOnly } = grader;
     const code = { fileName, source, include, compileOnly };

@@ -156,7 +156,11 @@ async function gradeTest(
     // The test's grader deadline runs from beginTest; this one also covers
     // loading the grader before it.
     const graderTimeoutMs = planned.graderTimeoutMs ?? spec.limits.graderTimeoutMs;
-    const testDeadline = new Deadline(graderTimeoutMs + spec.limits.loadTimeoutMs);
+    const testDeadline = new Deadline(
+      graderTimeoutMs + spec.limits.loadTimeoutMs,
+      undefined,
+      jobDeadline.clock,
+    );
     let kept = false;
     let retry = false;
     try {
