@@ -173,6 +173,42 @@ void describe("sandbox protocol under determined", () => {
     assert.equal(new Set(runs.map((order) => order.join())).size, 120);
   });
 
+  void it("abandoning a reply leaves other requests on the channel alone", async () => {
+    const runs = await explore(async (clock) => {
+      const { peer, sent, reply } = connection();
+      const controller = new AbortController();
+      const reason = new Error("VM ended");
+      const first = peer.request("call", null, controller.signal).catch((error: unknown) => {
+        assert.equal(error, reason);
+        return "abort";
+      });
+      const second = peer.request("call", null);
+      const [a, b] = sent;
+      assert.ok(a && b);
+      const order = await race(clock, {
+        abort: () => {
+          controller.abort(reason);
+        },
+        first: () => {
+          reply(a.id, "first");
+        },
+        second: () => {
+          reply(b.id, "second");
+        },
+      });
+      assert.equal(
+        await first,
+        order.find((event) => event !== "second"),
+      );
+      assert.equal(await second, "second");
+      await assert.rejects(peer.request("call", null, controller.signal), reason);
+      assert.equal(sent.length, 2);
+      peer.close();
+      return order;
+    });
+    assert.equal(runs.length, 6);
+  });
+
   void it("keeps the first shutdown cause while the channel drains", async () => {
     const runs = await explore(async (clock) => {
       const { peer, sent, close, reply } = connection(true);

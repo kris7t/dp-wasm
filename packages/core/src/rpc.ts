@@ -95,13 +95,25 @@ export class RpcPeer {
     return this.#closed;
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  /** Aborting drops the pending reply here. Work already sent may still run. */
+  request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (this.#closed) return Promise.reject(new RpcClosedError("channel closed"));
+    if (signal?.aborted) return Promise.reject(signal.reason as Error);
     const id = this.#nextId++;
-    return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
-      this.#send({ t: "req", id, method, params });
-    });
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    this.#pending.set(id, { resolve, reject });
+    if (signal !== undefined) {
+      const abort = () => {
+        if (this.#pending.delete(id)) reject(signal.reason);
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      const unsubscribe = () => {
+        signal.removeEventListener("abort", abort);
+      };
+      void promise.then(unsubscribe, unsubscribe);
+    }
+    this.#send({ t: "req", id, method, params });
+    return promise;
   }
 
   emit(name: string, params: unknown): void {

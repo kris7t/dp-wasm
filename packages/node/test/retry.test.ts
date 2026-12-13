@@ -2,16 +2,12 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import * as fc from "fast-check";
-import * as z from "zod";
 
 import { runJob, type VmProvider, type VmRole } from "@dp-wasm/core";
 import { DEFAULT_LIMITS, type Isolation, IsolationMode } from "@dp-wasm/model";
 import { bytes, FakeRuntime, type GraderScript } from "../../core/test/fake-runtime.ts";
 import { simulate } from "../../core/test/simulation.ts";
-import { serveRuntime, simulatedPool } from "./simulated-pool.ts";
-
-const Request = z.object({ t: z.literal("req"), method: z.string(), params: z.unknown() });
-const Lease = z.object({ options: z.object({ role: z.enum(["student", "grader"]) }) });
+import { filterRequests, serveRuntime, simulatedPool } from "./simulated-pool.ts";
 
 // The abandoned attempt writes different output, feedback and scores. Even
 // a late loss after grading must discard all of them together.
@@ -61,24 +57,13 @@ function grade(
         const runtime = new FakeRuntime(clock);
         runtime.graders.set("g", grader(index === 0 && disconnect.length > 0));
         const { client, server } = serveRuntime(runtime, options);
-        let role: VmRole;
-        return {
-          ...client,
-          send(message) {
-            const request = Request.safeParse(message);
-            if (request.success) {
-              const { method, params } = request.data;
-              if (method === "lease") role = Lease.parse(params).options.role;
-              requests.push(`${role}.${method}`);
-              if (requests.length - 1 === disconnect[index]) {
-                losses.push(role);
-                server.close();
-                return;
-              }
-            }
-            client.send(message);
-          },
-        };
+        return filterRequests(client, (role, method) => {
+          requests.push(`${role}.${method}`);
+          if (requests.length - 1 !== disconnect[index]) return true;
+          losses.push(role);
+          server.close();
+          return false;
+        });
       },
     );
     const jobs: VmProvider = {

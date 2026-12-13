@@ -227,6 +227,7 @@ class RemoteVm implements Vm {
   readonly #forget: () => void;
   readonly #provider: RemoteVmProvider;
   readonly #exportArtifacts: boolean;
+  readonly #ended = new AbortController();
   #resolveExited!: (exit: VmExit) => void;
   #exit: VmExit | undefined;
   #disposing = false;
@@ -260,6 +261,9 @@ class RemoteVm implements Vm {
     this.#exit = exit;
     this.#forget();
     this.#resolveExited(exit);
+    // The host can stay connected for later tests without ever replying.
+    // Unblock callers, including grader requests waiting for a student call.
+    this.#ended.abort(new Error("the VM ended"));
   }
 
   async compile(
@@ -334,7 +338,7 @@ class RemoteVm implements Vm {
     this.#disposing = true;
     // The other end reports the VM's exit, with its output, before it
     // confirms that nothing of it is left (if it ever had it).
-    void this.#peer.request("dispose", { vmId: this.#vmId }).then(
+    void this.#peer.request("dispose", { vmId: this.#vmId }, this.#ended.signal).then(
       () => {
         this.markExited({ reason: "disposed" });
       },
@@ -359,7 +363,11 @@ class RemoteVm implements Vm {
     const stopped = this.#currentExit();
     if (stopped !== undefined) return exitFailure(stopped);
     try {
-      const result = await this.#peer.request(method, { vmId: this.#vmId, ...params });
+      const result = await this.#peer.request(
+        method,
+        { vmId: this.#vmId, ...params },
+        this.#ended.signal,
+      );
       const parsed = schema.safeParse(result);
       if (parsed.success) return parsed.data;
       return { ok: false, failure: { kind: "protocol_error", detail: `invalid ${method} reply` } };

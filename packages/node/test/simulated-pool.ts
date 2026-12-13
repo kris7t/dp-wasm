@@ -1,5 +1,6 @@
 /** Run the real process pool with simulated OS operations and a supplied transport. */
 import { PassThrough } from "node:stream";
+import * as z from "zod";
 import {
   type Channel,
   type Clock,
@@ -7,6 +8,7 @@ import {
   RpcPeer,
   type RuntimeAdapter,
   serveVmProvider,
+  type VmRole,
 } from "@dp-wasm/core";
 import { JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
 import { JobSandbox } from "../src/confinement.ts";
@@ -26,6 +28,31 @@ export function serveRuntime(runtime: RuntimeAdapter, options: StreamChannelOpti
   serveVmProvider(peer, new LocalVmProvider({ adapters: [runtime] }));
   return { client, server, peer };
 }
+
+const Request = z.object({ t: z.literal("req"), method: z.string(), params: z.unknown() });
+const Lease = z.object({ options: z.object({ role: z.enum(["student", "grader"]) }) });
+
+/** Drop selected coordinator requests while passing replies and events through. */
+export function filterRequests(
+  client: Channel,
+  allow: (role: VmRole, method: string) => boolean,
+): Channel {
+  let role: VmRole;
+  return {
+    ...client,
+    send(message) {
+      const request = Request.safeParse(message);
+      if (request.success) {
+        const { method, params } = request.data;
+        if (method === "lease") role = Lease.parse(params).options.role;
+        if (!allow(role, method)) return;
+      }
+      client.send(message);
+    },
+  };
+}
+
+export const LEASE_TIMEOUT_MS = 15_000;
 
 export interface SandboxScenario {
   userAfter?: number;
@@ -132,7 +159,7 @@ export function simulatedPool(
       readPaths: [],
       confine: "none",
       user: "none",
-      leaseTimeoutMs: 15000,
+      leaseTimeoutMs: LEASE_TIMEOUT_MS,
       log: (message) => log.push(message),
     },
     env,
