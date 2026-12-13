@@ -16,6 +16,24 @@ variable {κ ν : Type} [Ord κ] [Std.TransCmp (compare : κ → κ → Ordering
 
 end Quint.Map
 
+namespace Quint.List
+
+/-- A fold with `&&` from `true` is `all`. -/
+theorem foldl_and {α : Type} (p : α → Bool) (l : _root_.List α) : ∀ b,
+    Quint.List.foldl l b (fun b x => b && p x) = (b && l.all p) := by
+  induction l with
+  | nil => intro b; simp [Quint.List.foldl]
+  | cons y l ih => intro b; simp only [Quint.List.foldl, _root_.List.foldl] at ih ⊢; rw [ih]; simp [Bool.and_assoc]
+
+/-- A fold with `||` from `false` is `any`. -/
+theorem foldl_or {α : Type} (p : α → Bool) (l : _root_.List α) : ∀ b,
+    Quint.List.foldl l b (fun b x => b || p x) = (b || l.any p) := by
+  induction l with
+  | nil => intro b; simp [Quint.List.foldl]
+  | cons y l ih => intro b; simp only [Quint.List.foldl, _root_.List.foldl] at ih ⊢; rw [ih]; simp [Bool.or_assoc]
+
+end Quint.List
+
 /-! A fold over, or an append of, a list chosen by an `if` (what a step sends, when it may send nothing),
 and membership in a set chosen by one (the ids a step confirms), is the `if` of the folds: `simp` then computes each branch's, and `split` decides the `if` once. -/
 

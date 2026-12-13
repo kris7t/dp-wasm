@@ -27,20 +27,6 @@ structure InvP (st : SessionState) (v : Int) : Prop where
   openLeased : st.chanClosed = false → v ∈ st.s.vms ∨ Waits st.s v → v ∈ st.leased
   own : ∀ m ∈ st.own, m = .SSettle
 
-/-- A fold with `||` from `false` is `any`. -/
-theorem foldl_or {α : Type} (p : α → Bool) (l : List α) : ∀ b,
-    Quint.List.foldl l b (fun b x => b || p x) = (b || l.any p) := by
-  induction l with
-  | nil => intro b; simp [Quint.List.foldl]
-  | cons y l ih => intro b; simp only [Quint.List.foldl, List.foldl] at ih ⊢; rw [ih]; simp [Bool.or_assoc]
-
-/-- A fold with `&&` from `true` is `all`. -/
-theorem foldl_and {α : Type} (p : α → Bool) (l : List α) : ∀ b,
-    Quint.List.foldl l b (fun b x => b && p x) = (b && l.all p) := by
-  induction l with
-  | nil => intro b; simp [Quint.List.foldl]
-  | cons y l ih => intro b; simp only [Quint.List.foldl, List.foldl] at ih ⊢; rw [ih]; simp [Bool.and_assoc]
-
 theorem reqVm_eq (req : Req) : «by_vm::reqVm» req = reqId req := by cases req <;> rfl
 
 theorem invS_iff (st : SessionState) (job : JobRequestsState) (pool : ByVmPoolEventsState)
@@ -49,7 +35,7 @@ theorem invS_iff (st : SessionState) (job : JobRequestsState) (pool : ByVmPoolEv
   unfold «by_vm::inv_HostSession» «by_vm::waits»
   simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', Quint.Set.mem_eq_decide, Quint.Map.mem_keys,
     Bool.or_eq_true, decide_eq_false_iff_not, Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff,
-    foldl_or, foldl_and, Bool.false_or, Bool.true_and, List.any_eq_false, List.all_eq_true, reqVm_eq]
+    Quint.List.foldl_or, Quint.List.foldl_and, Bool.false_or, Bool.true_and, List.any_eq_false, List.all_eq_true, reqVm_eq]
   constructor
   · rintro ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩
     exact {
@@ -390,7 +376,7 @@ theorem R_jobIn_holds : ∀ x0 x1 x2 x3 x4 x5 x6 x7 x8 x9, gen_view x9 = true �
       unfold «session_component::receive_jobIn»
       rw [stepOn_lease, ← hnid]
       rfl
-    obtain ⟨hn, hc, hsent, js, hposts⟩ := leasePre_spec st.s st.chanClosed r
+    obtain ⟨hn, hc, hsent, -, js, hposts⟩ := leasePre_spec st.s st.chanClosed r
     simp only []
     rw [hrecv]
     generalize leasePre _ r = p at hn hc hsent hposts ⊢
@@ -720,7 +706,7 @@ theorem R_steps_holds : ∀ x0 x1 x2 x3 x4 x5 x6 x7 x8 x9, gen_view x9 = true �
       unfold «session_component::step»
       exact stepOn_eq st .SEnded (by simp)
     rw [hstep]
-    obtain ⟨y0, heq, hsk0, -, hch0, hse0, hpo0⟩ := sEnded_eq (input st st.s) hcan'.2
+    obtain ⟨y0, heq, hsk0, -, hch0, hse0, hpo0, -⟩ := sEnded_eq (input st st.s) hcan'.2
     obtain ⟨js, o, ho, hsk, hc, hse, hpo⟩ := shut_spec y0 («host_session::vmIds» y0.s) («host_session::closedExit» y0.s)
     rw [heq]
     obtain ⟨hst, hout⟩ := stepOnWith_unsent st _ (hse.trans hse0)

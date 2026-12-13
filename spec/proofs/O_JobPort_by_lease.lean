@@ -183,18 +183,11 @@ theorem fold_abstract (v : Int) : ∀ (l : List Rejection) (acc : LeaseRejection
 
 local notation "ref" => «messages::rejectionRef»
 
-/-- A fold with `||` is `any`. -/
-theorem foldl_or {α : Type} (p : α → Bool) (l : List α) : ∀ b,
-    Quint.List.foldl l b (fun b x => b || p x) = (b || l.any p) := by
-  induction l with
-  | nil => intro b; simp
-  | cons y l ih => intro b; simp [ih, Bool.or_assoc]
-
 /-- A batch with no negative lease has none. -/
 theorem none_negative (l : List Rejection) (h : ¬ «messages::anyNegative» l = true) :
     ∀ x ∈ l, 0 ≤ ref x := by
   unfold «messages::anyNegative» at h
-  rw [foldl_or] at h
+  rw [Quint.List.foldl_or] at h
   simp only [Bool.false_or, Bool.not_eq_true] at h
   intro x hx
   have := List.any_eq_false.mp h x hx

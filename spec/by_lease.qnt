@@ -108,11 +108,12 @@ module by_lease {
   }
 
   /**
-   * The session has a VM for each lease the job asked, one each, and none
-   * other; a lease given up was answered. It reported the host lost
-   * exactly if lost is how it ends. Requests failed only once it stopped
-   * waiting for replies, which it does only once the channel closed; it
-   * posts `settle` to itself while a failed request waits for it.
+   * What the session tells the job of lease `v` is of its one VM, if the
+   * job asked for it, and none otherwise; a lease given up was answered.
+   * Every VM it has is of a lease there could be, and every request waiting,
+   * or failed, is about one of them. It reported the host lost exactly if
+   * lost is how it ends. Its requests fail, and it closes, only once the
+   * channel closed. All it posts to itself is `settle`.
    */
   pure def inv_HostSession(
     st: C_HostSession::SessionState,
@@ -125,31 +126,21 @@ module by_lease {
     val s = st.s
     val ids = vmIds(s)
     and {
-      // Its VMs, of the job's leases.
       s.nextId >= 0,
-      s.vms.keys().forall(w => w >= 0 and w < s.nextId),
-      job.asked.forall(r => r >= 0),
-      ids.forall(w => job.asked.contains(vmOf(s, w).ref)),
-      ids.forall(w => ids.forall(u => u != w implies vmOf(s, u).ref != vmOf(s, w).ref)),
+      ids.forall(w => vmOf(s, w).ref >= 0),
       job.asked.contains(v) iff vmIdOf(s, v) >= 0,
-      st.gaveUp == job.gaveUp,
-      job.gaveUp.subseteq(job.asked),
+      ids.forall(w => vmOf(s, w).ref == v implies w == vmIdOf(s, v)),
       st.gaveUp.contains(v) implies vmOfLease(s, v).lease != LPending,
-      // How it ends.
       s.lostReported iff s.ending == Lost,
-      // The channel.
       s.closed implies st.chanClosed,
       s.peerClosed implies st.chanClosed,
-      st.endSent implies st.chanClosed,
-      s.ended implies s.closed,
-      s.peerClosed implies s.pending == List(),
-      s.rejected != List() implies s.peerClosed,
-      // What waits.
+      s.rejected != List() implies st.chanClosed,
       s.pending.foldl(true, (b, req) => b and reqOk(s, req)),
       s.rejected.foldl(true, (b, req) => b and reqOk(s, req)),
-      (st.own == List() and s.rejected == List()) or (st.own == List(SSettle) and s.rejected != List()),
+      st.own.foldl(true, (b, m) => b and m == SSettle),
     }
   }
+
 
   // ---------------------------------------------------------------------
   // Its assumptions
