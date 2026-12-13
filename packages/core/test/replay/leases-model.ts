@@ -93,6 +93,7 @@ export const Session = z.object({
     z.number(),
     z.object({ ref: z.number(), lease: LeaseState, exit: Exit, disposing: z.boolean() }),
   ),
+  ids: z.map(z.number(), z.number()),
   nextId: z.number(),
   pending: z.array(Req),
   rejected: z.array(Req),

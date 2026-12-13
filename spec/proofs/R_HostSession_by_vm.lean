@@ -189,7 +189,7 @@ theorem InvP.ne_next (hv : InvP st v) (h : v ∈ st.disposed) : v ≠ st.s.nextI
   fun e => by have := (hv.leased (hv.disposed h).1).2; omega
 
 /-- The lease failed at once, the session closing or its channel closed: VM `nextId` made, nothing sent. -/
-theorem lease_shut (hn : NewVm a st.s) (hv : InvP st v) {st' : SessionState} (hc : st'.chanClosed = true)
+theorem lease_shut {r : Int} (hn : NewVm a st.s r) (hv : InvP st v) {st' : SessionState} (hc : st'.chanClosed = true)
     (hvms : st'.s.vms = a.vms) (hnid : st'.s.nextId = a.nextId) (hl : st'.leased = st.leased)
     (hd : st'.disposed = st.disposed) (ho : ∀ m ∈ st'.own, m = .SSettle) : InvP st' v :=
   hv.closed hc (by rw [hnid, hn.nextId]; omega) hl hd (fun h => by
@@ -198,7 +198,7 @@ theorem lease_shut (hn : NewVm a st.s) (hv : InvP st v) {st' : SessionState} (hc
     exact ⟨(hn.keys v).mpr (.inl hk), (hn.disposing v (hv.ne_next h)).trans hdi⟩) ho
 
 /-- The lease asked of the host: VM `nextId` is leased, and its request waits. -/
-theorem lease_open (hn : NewVm a st.s) (hv : InvP st v) (hcc : st.chanClosed = false) :
+theorem lease_open {r : Int} (hn : NewVm a st.s r) (hv : InvP st v) (hcc : st.chanClosed = false) :
     InvP { st with s := { a with pending := a.pending ++ [.LeaseReq st.s.nextId] }, chanClosed := false,
                    leased := Quint.Set.union st.leased (Quint.Set.ofList [st.s.nextId]) } v where
   nextIdNonneg := show 0 ≤ a.nextId by rw [hn.nextId]; have := hv.nextIdNonneg; omega

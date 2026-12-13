@@ -39,6 +39,7 @@ module session_component {
   pure val init: SessionState = {
     s: {
       vms: Map(),
+      ids: Map(),
       nextId: 0,
       pending: List(),
       rejected: List(),

@@ -110,6 +110,7 @@ module by_lease {
   /**
    * What the session tells the job of lease `v` is of its one VM, if the
    * job asked for it, and none otherwise; a lease given up was answered.
+   * Each lease's entry names a VM it has, of that lease.
    * Every VM it has is of a lease there could be, and every request waiting,
    * or failed, is about one of them. It reported the host lost exactly if
    * lost is how it ends. Its requests fail, and it closes, only once the
@@ -129,6 +130,7 @@ module by_lease {
       s.nextId >= 0,
       ids.forall(w => vmOf(s, w).ref >= 0),
       job.asked.contains(v) iff vmIdOf(s, v) >= 0,
+      s.ids.keys().forall(r => ids.contains(s.ids.get(r)) and vmOf(s, s.ids.get(r)).ref == r),
       ids.forall(w => vmOf(s, w).ref == v implies w == vmIdOf(s, v)),
       st.gaveUp.contains(v) implies vmOfLease(s, v).lease != LPending,
       s.lostReported iff s.ending == Lost,

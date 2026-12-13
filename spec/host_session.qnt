@@ -29,6 +29,8 @@ module host_session {
   type Session = {
     /** By VM id; those below `nextId` exist. */
     vms: int -> SVm,
+    /** By the job's lease, the id of its VM. */
+    ids: int -> int,
     nextId: int,
     /** In the order sent. */
     pending: List[Req],
@@ -56,6 +58,7 @@ module host_session {
   /** A session that may lease `n` VMs. */
   pure def newSession(n: int): Session = {
     vms: 0.to(n - 1).mapBy(_ => noVm),
+    ids: Map(),
     nextId: 0,
     pending: List(),
     rejected: List(),
@@ -74,9 +77,9 @@ module host_session {
   /** The ids of the VMs it has, those below `nextId`. */
   pure def vmIds(s: Session): Set[int] = s.vms.keys().filter(id => id >= 0 and id < s.nextId)
 
-  /** The id of the VM of the job's lease `ref`, or -1 if it asked for none (a lease asks for one VM). */
+  /** `#vmOf`: the id of the VM of the job's lease `ref`, or -1 if it has none. */
   pure def vmIdOf(s: Session, ref: int): int =
-    vmIds(s).fold(-1, (found, id) => if (vmOf(s, id).ref == ref) id else found)
+    if (s.ids.keys().contains(ref) and vmIds(s).contains(s.ids.get(ref))) s.ids.get(ref) else -1
 
   /** The VM of the job's lease `ref`, if it asked for one. */
   pure def vmOfLease(s: Session, ref: int): SVm = {
@@ -157,7 +160,7 @@ module host_session {
   /** `#lease`: creates the VM (ended already if the channel is closing), and asks for it. */
   pure def sLease(st: SS, ref: int): SS = {
     val id = st.s.nextId
-    val st1 = updVm({ ...st, s: { ...st.s, nextId: id + 1 } }, id, _ => { ...noVm, ref: ref })
+    val st1 = updVm({ ...st, s: { ...st.s, ids: st.s.ids.put(ref, id), nextId: id + 1 } }, id, _ => { ...noVm, ref: ref })
     val st2 = if (st1.s.peerClosed) markExited(st1, id, closedExit(st1.s), true) else st1
     request(st2, LeaseReq(id), Lease(id))
   }

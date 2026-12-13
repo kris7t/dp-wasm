@@ -329,6 +329,7 @@ class CoreDriver implements Actions<void> {
           exit: exitOf(exit),
           disposing,
         })),
+        ids: session.ids,
         nextId: session.nextId,
         pending: session.pending.map(req),
         rejected: session.rejected.map(req),
