@@ -19,10 +19,9 @@ module session_component {
     chanClosed: bool,
     /** What it posted to itself, in order. */
     own: List[SMsg],
-    /** Ghost: the VMs it asked the host to lease, and to dispose of, the last asked, and whether it ended its stream. */
+    /** Ghost: the VMs it asked the host to lease, and to dispose of, and whether it ended its stream. */
     leased: Set[int],
     disposed: Set[int],
-    lastLeased: int,
     endSent: bool,
     /** Ghost: the leases the job gave up. */
     gaveUp: Set[int],
@@ -53,7 +52,6 @@ module session_component {
     own: List(),
     leased: Set(),
     disposed: Set(),
-    lastLeased: -1,
     endSent: false,
     gaveUp: Set(),
   }
@@ -72,7 +70,6 @@ module session_component {
     val frames = r.sent.foldl(List(), (l, c) => l.append(ToHostMsg(c)))
     val leases = r.sent.foldl(st.leased, (acc, c) => match c { | Lease(id) => acc.union(Set(id)) | Dispose(_) => acc })
     val disposals = r.sent.foldl(st.disposed, (acc, c) => match c { | Dispose(id) => acc.union(Set(id)) | Lease(_) => acc })
-    val last = r.sent.foldl(st.lastLeased, (acc, c) => match c { | Lease(id) => id | Dispose(_) => acc })
     {
       s: {
         s: r.s,
@@ -80,7 +77,6 @@ module session_component {
         own: own,
         leased: leases,
         disposed: disposals,
-        lastLeased: last,
         endSent: st.endSent or closing,
         gaveUp: st.gaveUp,
       },

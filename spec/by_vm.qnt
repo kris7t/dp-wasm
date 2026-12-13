@@ -156,18 +156,18 @@ module by_vm {
   pure def f_HostSession(st: C_HostSession::SessionState, v: int): A_HostSession::ByVmSessionState =
     { leased: st.leased.contains(v), disposed: st.disposed.contains(v), closed: st.endSent }
 
-  /** A request it waits for, or that failed, is about a VM it has. */
-  pure def reqOk(s: Session, req: Req): bool = match req {
-    | LeaseReq(id) => s.vms.keys().contains(id)
-    | DisposeReq(id) => s.vms.keys().contains(id)
-  }
+  /** The VM a request is about. */
+  pure def reqVm(req: Req): int = match req { | LeaseReq(id) => id | DisposeReq(id) => id }
+
+  /** Whether a request about VM `v` waits for its reply. */
+  pure def waits(s: Session, v: int): bool = s.pending.foldl(false, (b, req) => b or reqVm(req) == v)
 
   /**
-   * The session asked the host to lease VMs in order, each it numbered, and
-   * to dispose of each once, of those leased; a VM it never asked the host
-   * for exists only once the channel closed. It has a VM for each lease the
-   * job asked, its own. It posts `settle` to itself while a failed request
-   * waits for it.
+   * What the session sent of VM `v`: a lease only of a VM it numbered, a
+   * disposal only of one leased, and being disposed of; nothing once it
+   * ended its stream. While the channel is open, the session isn't closing,
+   * and it has VM `v`, or waits for a reply about it, only if it asked the
+   * host to lease it. All it posts to itself is `settle`.
    */
   pure def inv_HostSession(
     st: C_HostSession::SessionState,
@@ -179,35 +179,14 @@ module by_vm {
   ): bool = {
     val s = st.s
     val has = s.vms.keys().contains(v)
-    val vm = s.vms.get(v)
     and {
-      // What it sent.
-      st.lastLeased >= -1,
-      st.lastLeased < s.nextId,
-      st.lastLeased == -1 or st.leased.contains(st.lastLeased),
-      st.leased.contains(v) implies (v >= 0 and v <= st.lastLeased),
-      st.disposed.contains(v) implies st.leased.contains(v),
-      // Its VMs.
       s.nextId >= 0,
-      has iff (v >= 0 and v < s.nextId),
-      s.vms.keys().forall(w => w >= 0 and w < s.nextId),
-      st.leased.forall(w => w >= 0 and w <= st.lastLeased),
-      st.disposed.subseteq(st.leased),
-      has implies job.asked.contains(vm.ref),
-      has implies s.vms.keys().forall(w => w != v implies s.vms.get(w).ref != vm.ref),
-      job.asked.forall(r => s.vms.keys().exists(w => s.vms.get(w).ref == r)),
-      st.disposed.contains(v) implies vm.disposing,
-      (has and not(st.leased.contains(v))) implies st.chanClosed,
-      // The channel.
-      s.closed implies st.chanClosed,
-      s.peerClosed implies st.chanClosed,
+      st.leased.contains(v) implies (v >= 0 and v < s.nextId),
+      st.disposed.contains(v) implies (st.leased.contains(v) and has and s.vms.get(v).disposing),
       st.endSent implies st.chanClosed,
-      s.ended implies s.closed,
-      s.peerClosed implies s.pending == List(),
-      // What waits.
-      s.pending.foldl(true, (b, req) => b and reqOk(s, req)),
-      s.rejected.foldl(true, (b, req) => b and reqOk(s, req)),
-      (st.own == List() and s.rejected == List()) or (st.own == List(SSettle) and s.rejected != List()),
+      not(st.chanClosed) implies (not(s.closed) and not(s.peerClosed) and s.rejected == List()),
+      (not(st.chanClosed) and (has or waits(s, v))) implies st.leased.contains(v),
+      st.own.foldl(true, (b, m) => b and m == SSettle),
     }
   }
 
