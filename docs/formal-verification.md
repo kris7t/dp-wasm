@@ -428,8 +428,6 @@ With the code frozen (see _Verifying the system by parts_). Stop and revise the 
 - [ ] `JobVms`: hosts of their own, by number, and two roles (`Scope`, `startOwn`, `stopHost`, `cancelled`, `HostDropped`, `jTurnFailed`, `jHostTorndown`), with their properties (`oneOwnHostAtATime`, `queuedOnlyForTurn`, `failedOwnHostStopped`, `stoppedAsItStarts`). A host is asked to start only before the job's release; one starting at the release may still come up, and is stopped as it starts.
 - [ ] `HostSession`: the single-VM teardown (`singleVm`, `torndown`, `reportSingleVm`), with `ownVmEndsAfterTeardown`. A session then learns of its VM's end before the job does, so properties about a VM's end must read the session too.
 
-A first attempt in the composed model is in a local git stash ("Host per VM in the composed leases model"): these pieces, its scenarios and [mbt.mjs](../spec/mbt.mjs)'s sampling in batches carry over; what it composed doesn't.
-
 ### 4. The lease timeout
 
 - [ ] A timer action of `JobVms`: a slow host counts as lost.
