@@ -50,6 +50,14 @@ theorem ref_setBy (m : Std.ExtTreeMap Int SVm compare) (i k : Int) (f : SVm → 
   · rename_i h; rw [hf, h]
   · rfl
 
+/-- Any field an update keeps, it keeps of every VM. -/
+theorem field_setBy {α : Type} (g : SVm → α) (m : Std.ExtTreeMap Int SVm compare) (i k : Int) (f : SVm → SVm)
+    (hf : ∀ x, g (f x) = g x) : g (Quint.Map.get (Quint.Map.setBy m i f) k) = g (Quint.Map.get m k) := by
+  rw [Quint.Map.get_setBy]
+  split
+  · rename_i h; rw [hf, h]
+  · rfl
+
 /-- Updating a VM it has, keeping whether it is being disposed of, and its lease. -/
 theorem skel_updVm (st : SS) (id : Int) (f : SVm → SVm) (hk : id ∈ st.s.vms)
     (hf : ∀ x, (f x).disposing = x.disposing) (hr : ∀ x, (f x).ref = x.ref) :
@@ -144,6 +152,29 @@ theorem request_eq (st : SS) (req : Req) (m : C2H) : «host_session::request» s
 -- Read through the equations above, not unfolded.
 attribute [-simp] «host_session::reject» «host_session::stopPeer» «host_session::close» «host_session::send»
   «host_session::request»
+
+/-- `request`, field by field: failed at once if the session is closing, failed with every request waiting
+if the channel is closed, sent otherwise; `settle` posted with the first failure. -/
+theorem request_nf (p : SS) (req : Req) (m : C2H) : «host_session::request» p req m =
+    { s := { p.s with
+        closed := p.s.closed || (!p.s.peerClosed && p.chanClosed),
+        peerClosed := p.s.peerClosed || p.chanClosed,
+        pending := if p.s.peerClosed = true then p.s.pending else if p.chanClosed = true then [] else p.s.pending ++ [req],
+        rejected := if p.s.peerClosed = true then p.s.rejected ++ [req]
+          else if p.chanClosed = true then p.s.rejected ++ (p.s.pending ++ [req]) else p.s.rejected },
+      posts := if (p.s.peerClosed || p.chanClosed) = true ∧ p.s.rejected = [] then p.posts ++ [.ToSession .SSettle]
+        else p.posts,
+      sent := if (p.s.peerClosed || p.chanClosed) = true then p.sent else p.sent ++ [m],
+      chanClosed := p.chanClosed } := by
+  rw [request_eq]
+  by_cases hpc : p.s.peerClosed = true
+  · by_cases h : p.s.rejected = [] <;> simp [hpc, h, reject_eq]
+  · have hpc' : p.s.peerClosed = false := by simpa using hpc
+    by_cases hcc : p.chanClosed = true
+    · by_cases hc : p.s.closed = true <;> by_cases h : p.s.rejected = [] <;>
+        simp [hpc', hcc, hc, h, send_eq, stopPeer_eq, close_eq]
+    · have hcc' : p.chanClosed = false := by simpa using hcc
+      simp [hpc', hcc', send_eq]
 
 /-! Finding a lease's VM, and steps the skeleton doesn't see. -/
 

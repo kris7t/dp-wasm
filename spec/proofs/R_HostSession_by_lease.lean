@@ -1562,18 +1562,6 @@ theorem R_wire_holds : ∀ x0 x1 x2 x3 x4 x5 x6 x7 x8 x9, gen_view x9 = true →
 
 /-! ## What the job asks -/
 
-/-- Closing the channel changes nothing but whether the session and its channel are closed. -/
-theorem close_facts (y : SS) :
-    («host_session::close» y).s.vms = y.s.vms ∧ («host_session::close» y).s.nextId = y.s.nextId ∧
-      («host_session::close» y).s.ending = y.s.ending ∧ («host_session::close» y).s.lostReported = y.s.lostReported ∧
-      («host_session::close» y).s.pending = y.s.pending ∧ («host_session::close» y).s.rejected = y.s.rejected ∧
-      («host_session::close» y).sent = y.sent ∧ («host_session::close» y).posts = y.posts ∧
-      («host_session::close» y).chanClosed = (y.chanClosed || !y.s.closed) := by
-  rw [close_eq]
-  split
-  · rename_i h; refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩; rw [h]; simp
-  · rename_i h; refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩; simp [Bool.eq_false_iff.mpr h]
-
 /-- A request, failed at once, failed as the channel closed, or sent: the VMs and how the host ends as they
 were, the request waiting or failed, `settle` posted to itself at most. -/
 theorem request_spec (p : SS) (req : Req) (m : C2H) :
@@ -1590,50 +1578,12 @@ theorem request_spec (p : SS) (req : Req) (m : C2H) :
       ((«host_session::request» p req m).s.rejected ≠ [] →
         p.s.rejected ≠ [] ∨ p.s.peerClosed = true ∨ p.chanClosed = true) ∧
       ∃ o : List SMsg, (∀ x ∈ o, x = .SSettle) ∧ («host_session::request» p req m).posts = p.posts ++ o.map Msg.ToSession := by
-  rw [request_eq]
-  by_cases hpc : p.s.peerClosed = true
-  · -- Failed at once.
-    rw [ite_eq_left hpc, reject_eq]
-    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, fun r h => .inl h,
-      fun r h => (List.mem_append.mp h).elim .inl (fun h => .inr (.inr (List.mem_singleton.mp h))),
-      .inl, fun _ => .inl hpc, fun _ => .inr (.inl hpc),
-      ⟨if p.s.rejected = [] then [.SSettle] else [], settle_only' _, ?_⟩⟩
-    · show p.sent = _
-      rw [ite_eq_right (fun h => absurd (hpc.symm.trans h.1) (by decide))]
-    · show (if _ then _ else _) = _
-      split <;> simp
-  · rw [ite_eq_right hpc, send_eq]
-    by_cases hcc : p.chanClosed = true
-    · -- Failed as the channel closed: every request waiting fails.
-      rw [ite_eq_left hcc, stopPeer_eq, ite_eq_right hpc]
-      obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9⟩ := close_facts
-        { p with s := { p.s with peerClosed := true, pending := [], rejected := p.s.rejected ++ (p.s.pending ++ [req]) },
-                 posts := if p.s.rejected = [] ∧ p.s.pending ++ [req] ≠ [] then p.posts ++ [.ToSession .SSettle] else p.posts }
-      refine ⟨c1, c2, c3, c4, ?_, ?_, fun r h => ?_, fun r h => ?_, fun _ => .inr hcc, fun _ => .inr hcc,
-        fun _ => .inr (.inr hcc), ⟨if p.s.rejected = [] ∧ p.s.pending ++ [req] ≠ [] then [.SSettle] else [],
-          settle_only' _, ?_⟩⟩
-      · rw [c9]; show (p.chanClosed || _) = p.chanClosed; rw [hcc]; rfl
-      · rw [c7]
-        show p.sent = _
-        rw [ite_eq_right (fun h : p.s.peerClosed = false ∧ p.chanClosed = false => absurd (hcc.symm.trans h.2) (by decide))]
-      · rw [c5] at h; exact absurd h List.not_mem_nil
-      · rw [c6] at h
-        rcases List.mem_append.mp h with h | h
-        · exact .inl h
-        · rcases List.mem_append.mp h with h | h
-          · exact .inr (.inl h)
-          · exact .inr (.inr (List.mem_singleton.mp h))
-      · rw [c8]; show (if _ then _ else _) = _
-        split <;> simp
-    · -- Sent: it waits for the reply.
-      rw [ite_eq_right hcc]
-      have hpc' : p.s.peerClosed = false := Bool.eq_false_iff.mpr hpc
-      have hcc' : p.chanClosed = false := Bool.eq_false_iff.mpr hcc
-      refine ⟨rfl, rfl, rfl, rfl, rfl, by rw [ite_eq_left ⟨hpc', hcc'⟩], fun r h => ?_, fun r h => .inl h,
-        .inl, .inl, .inl, ⟨[], fun _ h => absurd h List.not_mem_nil, by simp⟩⟩
-      rcases List.mem_append.mp h with h | h
-      · exact .inl h
-      · exact .inr (List.mem_singleton.mp h)
+  have hb : ∀ a b : Bool, (a = false ∧ b = false) ↔ ¬ (a || b) = true := by decide
+  rw [request_nf]
+  refine ⟨rfl, rfl, rfl, rfl, rfl, by simp only [hb]; split <;> simp_all, fun r h => ?_, fun r h => ?_,
+    fun h => ?_, fun h => ?_, fun h => ?_,
+    ⟨if (p.s.peerClosed || p.chanClosed) = true ∧ p.s.rejected = [] then [.SSettle] else [], settle_only' _, by split <;> simp⟩⟩ <;>
+    grind only [List.mem_append, List.mem_singleton, List.not_mem_nil]
 
 /-- What a step sends the host: its requests, then the end of the stream if it closed the channel. -/
 theorem stepOnWith_toHost (st : SessionState) (r : SS) :
@@ -1689,80 +1639,47 @@ theorem request_holds (st : SessionState) {job job' : JobRequestsState} (v : Int
     InvL (stepOnWith st («host_session::request» («host_session::updVm» (input st st.s) i f) req m)).s job' v ∧
       Check v (fL st v) (stepOnWith st («host_session::request» («host_session::updVm» (input st st.s) i f) req m))
         (fL (stepOnWith st («host_session::request» («host_session::updVm» (input st st.s) i f) req m)).s v) := by
-  let p := «host_session::updVm» (input st st.s) i f
-  let q := «host_session::request» p req m
-  obtain ⟨hv, hn, he, hl, hc, hsent, hpend, hrej, hcl, hpc, hrc, o, ho, hpo⟩ := request_spec p req m
-  -- Each VM's ref, lease, and exit as they were.
-  have hfield : ∀ (g : SVm → Int ⊕ (LeaseState ⊕ Exit)), (∀ y, g (f y) = g y) →
-      ∀ w, g (Quint.Map.get q.s.vms w) = g (Quint.Map.get st.s.vms w) := by
-    intro g hg w
-    rw [hv]
-    show g (Quint.Map.get (Quint.Map.setBy st.s.vms i f) w) = _
-    rw [Quint.Map.get_setBy]
-    split
-    · rename_i e; rw [← e]; exact hg _
-    · rfl
-  have hr : ∀ w, (Quint.Map.get q.s.vms w).ref = (Quint.Map.get st.s.vms w).ref := fun w =>
-    Sum.inl.inj (hfield (fun y => .inl y.ref) (fun y => by rw [hfr]) w)
-  have hle : ∀ w, (Quint.Map.get q.s.vms w).lease = (Quint.Map.get st.s.vms w).lease := fun w =>
-    Sum.inl.inj (Sum.inr.inj (hfield (fun y => .inr (.inl y.lease)) (fun y => by rw [hfl]) w))
-  have hex : ∀ w, (Quint.Map.get q.s.vms w).exit = (Quint.Map.get st.s.vms w).exit := fun w =>
-    Sum.inr.inj (Sum.inr.inj (hfield (fun y => .inr (.inr y.exit)) (fun y => by rw [hfe]) w))
-  have hids : ∀ w, w ∈ vmIds q.s ↔ w ∈ vmIds st.s := fun w => by
-    rw [mem_vmIds_iff, mem_vmIds_iff, hv, hn]
-    show w ∈ Quint.Map.setBy st.s.vms i f ∧ _ ↔ _
-    rw [Quint.Map.mem_setBy]
-    exact ⟨fun ⟨h, h'⟩ => ⟨h.elim (fun e => e ▸ mem_vmIds hid) (fun h => h), h'⟩, fun ⟨h, h'⟩ => ⟨.inr h, h'⟩⟩
-  have hsq : SameVms q.s st.s := ⟨hids, hr, request_ids _ _ _⟩
-  have hidv : vmIdOf q.s v = vmIdOf st.s v := hsq.vmIdOf v
-  have hlease : («host_session::vmOfLease» q.s v).lease = («host_session::vmOfLease» st.s v).lease := by
-    by_cases hw : 0 ≤ vmIdOf st.s v
-    · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), vmOfLease_eq _ v hw, hidv, hle]
-    · rw [vmOfLease_none _ v (by rw [hidv]; omega), vmOfLease_none _ v (by omega)]
-  obtain ⟨hss, hsc, hsg⟩ := stepOnWith_s st q
-  have hown := stepOnWith_own st q [] o (by rw [hpo]; rfl)
-  have hout := stepOnWith_toHost st q
-  have htj := stepOnWith_toJob st q
-  have hcq : q.chanClosed = st.chanClosed := hc
-  rw [hcq, Bool.and_not_self] at hout
-  simp only [Bool.false_eq_true, ↓reduceIte, List.append_nil] at hout
+  generalize hq : «host_session::request» («host_session::updVm» (input st st.s) i f) req m = q
+  -- VM `i` marked: the same VMs, of the same leases, their leases and exits as they were.
+  have hsq : SameVms q.s st.s := by
+    rw [← hq, request_nf]
+    exact ⟨fun w => by simp only [«host_session::updVm», input, mem_vmIds_iff, Quint.Map.mem_setBy]; grind [mem_vmIds hid],
+      fun _ => field_setBy _ _ _ _ _ hfr, rfl⟩
+  have hle : ∀ w, (Quint.Map.get q.s.vms w).lease = (Quint.Map.get st.s.vms w).lease := by
+    rw [← hq, request_nf]; exact fun _ => field_setBy _ _ _ _ _ hfl
+  have hex : ∀ w, (Quint.Map.get q.s.vms w).exit = (Quint.Map.get st.s.vms w).exit := by
+    rw [← hq, request_nf]; exact fun _ => field_setBy _ _ _ _ _ hfe
   refine ⟨?_, check_of v (K0 := fL st v) ?_ ?_⟩
-  · refine hI.keepIds (st' := (stepOnWith st q).s) (by rw [hss]; exact hsq)
-      (by rw [hss, hn]; exact Int.le_refl _) hjob (fun h => ?_) ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    · rw [hss, hlease]; rw [hsg] at h; exact hI.gaveUp h
-    · rw [hss, hl, he]; exact hI.lost
-    · intro h; rw [hss] at h; rw [hsc, hcq]
-      exact (hcl h).elim hI.closed (fun h => h)
-    · intro h; rw [hss] at h; rw [hsc, hcq]
-      exact (hpc h).elim hI.peerClosed (fun h => h)
-    · intro h; rw [hss] at h; rw [hsc, hcq]
-      rcases hrc h with h | h | h
-      · exact hI.rejected h
-      · exact hI.peerClosed h
-      · exact h
-    · intro r h; rw [hss] at h ⊢
-      rcases hpend r h with h | h
-      · exact (hids _).mpr (hI.pendingOk r h)
-      · rw [h, hreq]; exact (hids _).mpr hid
-    · intro r h; rw [hss] at h ⊢
-      rcases hrej r h with h | h | h
-      · exact (hids _).mpr (hI.rejectedOk r h)
-      · exact (hids _).mpr (hI.pendingOk r h)
-      · rw [h, hreq]; exact (hids _).mpr hid
-    · rw [hown]; exact hI.ownSettle ho
+  · refine hI.keepIds hsq (by rw [← hq, request_nf]; exact Int.le_refl _) hjob
+      (fun h => gaveUp_kept (hsq.vmIdOf v) (fun hb => by show (Quint.Map.get q.s.vms _).lease ≠ _; rw [hle]; exact hb)
+        (hI.gaveUp h)) ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    -- Its requests about VMs it has: the one asked is about VM `i`.
+    rotate_left 4
+    · intro r hr; refine (hsq.mem _).mpr ?_
+      rw [← hq, request_nf] at hr; simp only [stepOnWith, input, «host_session::updVm»] at hr
+      grind only [hI.pendingOk, List.mem_append, List.mem_singleton, List.not_mem_nil]
+    · intro r hr; refine (hsq.mem _).mpr ?_
+      rw [← hq, request_nf] at hr; simp only [stepOnWith, input, «host_session::updVm»] at hr
+      grind only [hI.rejectedOk, hI.pendingOk, List.mem_append, List.mem_singleton, List.not_mem_nil]
+    all_goals rw [← hq, request_nf]; simp [stepOnWith, input, «host_session::updVm», Quint.List.foldl]
+    · grind only [hI.own]
+    · exact hI.lost
+    · grind only [hI.closed]
+    · grind only [hI.peerClosed]
+    · grind only [hI.rejected, hI.peerClosed]
   · -- The request sent only while the channel is open.
-    rw [hout, hsent]
-    refine host_msgs v _ _ (fun hne => ?_)
-    split at hne
-    · rename_i h; exact h.2
-    · exact absurd rfl hne
-  · rw [htj, hpo]
-    simp only [jobsOf_session]
-    show (⟨fL st v, true⟩ : Rec_k_ok) = ⟨fL (stepOnWith st q).s v, true⟩
-    rw [show fL (stepOnWith st q).s v = A (stepOnWith st q).s q.s st.chanClosed v by
-      rw [← hcq, ← hsc, ← hss]; rfl,
-      A_same hsg hsq hle hex (by rw [he]; rfl) (by rw [hl]; rfl)]
-    rfl
+    have hc : (fL st v).closed = st.chanClosed := rfl
+    rw [← hq, request_nf]
+    by_cases h : (st.s.peerClosed || st.chanClosed) = true <;>
+      simp_all [stepOnWith, input, «host_session::updVm», Quint.List.foldl, hostStep, «by_lease::alpha_c2h»,
+        «by_lease_session::send_toHost», «by_lease_session::may_toHost»]
+  · -- Nothing told the job, and nothing the view sees changed.
+    have hA : fL (stepOnWith st q).s v = fL st v := by
+      show A (stepOnWith st q).s q.s q.chanClosed v = A st st.s st.chanClosed v
+      rw [show q.chanClosed = st.chanClosed by rw [← hq, request_nf]; rfl]
+      exact A_same rfl hsq hle hex (by rw [← hq, request_nf]; rfl) (by rw [← hq, request_nf]; rfl)
+    rw [hA, stepOnWith_toJob, ← hq, request_nf]
+    split <;> simp [jobsOf, Quint.List.foldl, «host_session::updVm», input]
 
 theorem mem_union_single (s : Std.ExtTreeSet Int compare) (i k : Int) :
     k ∈ Quint.Set.union s (Quint.Set.ofList [i]) ↔ k ∈ s ∨ k = i := by
