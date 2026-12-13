@@ -34,9 +34,12 @@ function simulationClock(task: SimulationTask): Clock {
   };
 }
 
-/** Run a scenario, then replay every entropy draw and timer event on a fresh instance. */
-export async function replay<T>(seed: number, scenario: (clock: Clock) => Promise<T>): Promise<T> {
+type Scenario<T> = (clock: Clock) => Promise<T>;
+
+/** A seed samples ties. A path chooses one timer at each tie, defaulting to the first. */
+async function checkTrace<T>(schedule: number | readonly number[], scenario: Scenario<T>) {
   const run = async (entropy: EntropySource) => {
+    const widths: number[] = [];
     const simulation = new SimulationImpl(
       { log: () => undefined, error: () => undefined },
       entropy,
@@ -48,8 +51,14 @@ export async function replay<T>(seed: number, scenario: (clock: Clock) => Promis
         pickTimerIndex(timers, _now, random) {
           const first = Math.min(...timers.map((t) => t.deadline));
           const ready = timers.flatMap((t, i) => (t.deadline === first ? [i] : []));
-          const choice =
-            ready.length === 1 ? 0 : Math.floor(random("simultaneous events") * ready.length);
+          let choice = 0;
+          if (ready.length > 1) {
+            choice =
+              typeof schedule === "number"
+                ? Math.floor(random("simultaneous events") * ready.length)
+                : (schedule[widths.length] ?? 0);
+            widths.push(ready.length);
+          }
           const index = ready[choice];
           assert.ok(index !== undefined);
           return index;
@@ -60,10 +69,10 @@ export async function replay<T>(seed: number, scenario: (clock: Clock) => Promis
       { name: "coordinator", f: (task: SimulationTask) => scenario(simulationClock(task)) },
     ] as const);
     if (result.isErr()) throw result.error;
-    return result.value[0];
+    return { value: result.value[0], widths };
   };
 
-  let state = seed;
+  let state = typeof schedule === "number" ? schedule : 1;
   const recording = new RecordingTraceSource({
     random: () => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -75,4 +84,37 @@ export async function replay<T>(seed: number, scenario: (clock: Clock) => Promis
   assert.deepEqual(await run(playback), result);
   playback.assertFullyConsumed();
   return result;
+}
+
+/** Run a scenario, then replay every entropy draw and timer event on a fresh instance. */
+export async function replay<T>(seed: number, scenario: Scenario<T>): Promise<T> {
+  return (await checkTrace(seed, scenario)).value;
+}
+
+/**
+ * Enumerate all choices among equally early timers until the scenario returns.
+ * Discover branches anew on each run since earlier choices may cancel or add
+ * timers. Exceeding the bound fails the test rather than silently sampling.
+ */
+export async function explore<T>(scenario: Scenario<T>, limit = 256): Promise<T[]> {
+  const pending: number[][] = [[]];
+  const results: T[] = [];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    assert.ok(path);
+    assert.ok(results.length < limit, `more than ${String(limit)} schedules`);
+    const { value, widths } = await checkTrace(path, scenario).catch((cause: unknown) => {
+      throw new Error(`failed at timer choices ${JSON.stringify(path)} (then first at each tie)`, {
+        cause,
+      });
+    });
+    results.push(value);
+    assert.ok(widths.length >= path.length, "the chosen prefix must be reachable");
+    // The path fixed the earlier choices. This run took branch zero for the rest.
+    for (const width of widths.slice(path.length)) {
+      for (let i = 1; i < width; i++) pending.push([...path, i]);
+      path.push(0);
+    }
+  }
+  return results;
 }

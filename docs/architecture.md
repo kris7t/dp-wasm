@@ -227,7 +227,15 @@ The [lifecycle tests](../packages/node/test/lifecycle.test.ts) run the coordinat
 
 The tests distinguish a VM's exit report, the loss of its host, the OS observing the process exit and the removal of its cgroup. In particular, `Leases` listens for `VmProvider.onHostLost` through release so that losing a host between VMs still counts against the job.
 
-The [simulation helper](../packages/node/test/simulation.ts) uses [determined](https://github.com/glideapps/determined) to fire the earliest timer, using a seed to choose among ties. Each scenario runs again from scratch with the recorded choices and timer events. The helper checks that replay consumes the trace and returns the same observations. These runs sample schedules and leave native promise ordering intact. Stream tests cover byte framing separately, integration tests exercise real processes, and image tests exercise kernel confinement.
+The [simulation helper](../packages/node/test/simulation.ts) uses [determined](https://github.com/glideapps/determined) to fire the earliest timer. `replay` uses a seed to break ties. `explore` tries every choice among tied timers, including ties that arise only on some paths. It fails if the schedule count exceeds the bound (256 by default). Each schedule runs again from scratch to check that replay consumes the trace and returns the same observations.
+
+The tests check the following properties against the observed order of events.
+
+- In the [protocol tests](../packages/node/test/protocol.test.ts), the first matching response or disconnect settles each pending request. The test tries all 120 orders of two responses, a conflicting duplicate, an unrelated response and a disconnect. Separate races check which VM an exit can affect and whether a host loss reaches its listeners exactly once.
+- A sandbox user can be returned only after any acquired cgroup has been removed. If the process never joined a cgroup, the OS must also have observed its exit. A late exit can free the user but cannot undo a pool failure. Failed teardown prevents both queued and future jobs from starting.
+- When one student host breaks the protocol and teardown succeeds, only its job retries. For two concurrent compilation attempts, the neighboring job's result must match its result running alone, even though both channels use the same initial ids.
+
+Enumeration covers the scripted events and ties until the scenario returns. Native promise ordering, arbitrary delays in the OS and other host behaviors remain outside that bound. Stream tests cover byte framing separately, integration tests exercise real processes, and image tests exercise kernel confinement.
 
 ### Container image
 
