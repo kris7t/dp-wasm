@@ -13,7 +13,48 @@ def absStep (v : Int) (k : ByLeaseJobPortState) (x : Rejection) : ByLeaseJobPort
 /-- An entry about no negative lease steps the concrete observer as `absStep` steps its view. -/
 theorem step_concrete (v : Int) (o : JobPortState) (x : Rejection) (h : 0 ≤ «messages::rejectionRef» x) :
     «by_lease::f_JobPort» («job_port_observer::rejection» o x) v = absStep v («by_lease::f_JobPort» o v) x := by
-  cases x <;> rename_i r <;> cases r <;> simp [absStep] at * <;> (repeat' split) <;> simp_all <;> grind
+  -- The entry's lease answered, or its VM ended, and the batch marked: about the view, or not at all.
+  cases x with
+  | RFailed f =>
+    have hr : ¬ f.id < 0 := Int.not_lt.mpr h
+    simp only [«job_port_observer::rejection», «job_port_observer::answer», hr, decide_false, Bool.false_eq_true,
+      ↓reduceIte, absStep]
+    by_cases hv : f.id = v
+    · subst hv
+      simp only [«by_lease::f_JobPort», «job_port_observer::add», «by_lease_job_port::answer», ↓reduceIte,
+        Quint.Set.mem_eq_decide, Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, or_true,
+        decide_true]
+      split <;> rename_i hc <;> simp only [Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton,
+        or_true, decide_true, ByLeaseJobPortState.mk.injEq, true_and, and_true]
+      · simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_eq_eq_not, Bool.not_true,
+          decide_eq_false_iff_not] at hc
+        rcases hc with hc | hc <;> simp [hc]
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, not_or,
+          decide_eq_false_iff_not] at hc
+        simp [hc.1, hc.2]
+    · simp only [hv, ↓reduceIte, «by_lease::f_JobPort», «job_port_observer::add», Quint.Set.mem_eq_decide,
+        Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, Ne.symm hv, or_false]
+      split <;> simp only [Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, Ne.symm hv, or_false]
+  | RExited e =>
+    have hr : ¬ e.id < 0 := Int.not_lt.mpr h
+    simp only [«job_port_observer::rejection», «job_port_observer::exit», hr, decide_false, Bool.false_eq_true,
+      ↓reduceIte, absStep]
+    by_cases hv : e.id = v
+    · subst hv
+      simp only [«by_lease::f_JobPort», «job_port_observer::add», «by_lease_job_port::exit», ↓reduceIte,
+        Quint.Set.mem_eq_decide, Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, or_true,
+        decide_true]
+      split <;> rename_i hc <;> simp only [Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton,
+        or_true, decide_true, ByLeaseJobPortState.mk.injEq, true_and, and_true]
+      · simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_eq_eq_not, Bool.not_true,
+          decide_eq_false_iff_not] at hc
+        rcases hc with hc | hc <;> simp [hc]
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, not_or,
+          decide_eq_false_iff_not] at hc
+        simp [hc.1, hc.2]
+    · simp only [hv, ↓reduceIte, «by_lease::f_JobPort», «job_port_observer::add», Quint.Set.mem_eq_decide,
+        Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, Ne.symm hv, or_false]
+      split <;> simp only [Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton, Ne.symm hv, or_false]
 
 /-- So does a batch of them. -/
 theorem fold_concrete (v : Int) : ∀ (l : List Rejection) (o : JobPortState),
@@ -26,6 +67,14 @@ theorem fold_concrete (v : Int) : ∀ (l : List Rejection) (o : JobPortState),
     rw [fold_concrete v l _ (fun y hy => h y (List.mem_cons_of_mem _ hy)),
       step_concrete v o x (h x List.mem_cons_self)]
 
+theorem add_nonneg {s : Std.ExtTreeSet Int compare} {r : Int} (hs : ∀ y ∈ s, 0 ≤ y) (hr : 0 ≤ r) :
+    ∀ y ∈ «job_port_observer::add» s r, 0 ≤ y := by
+  intro y hy
+  simp only [«job_port_observer::add», Quint.Set.mem_union, Quint.Set.mem_ofList, List.mem_singleton] at hy
+  rcases hy with hy | rfl
+  · exact hs y hy
+  · exact hr
+
 /-- An entry about no negative lease keeps the invariant: every set holds no negative lease. -/
 theorem fold_inv (v : Int) : ∀ (l : List Rejection) (o : JobPortState),
     (∀ x ∈ l, 0 ≤ «messages::rejectionRef» x) → «by_lease::inv_JobPort» o v = true →
@@ -35,7 +84,21 @@ theorem fold_inv (v : Int) : ∀ (l : List Rejection) (o : JobPortState),
     simp only [List.foldl]
     apply fold_inv v l _ (fun y hy => h y (List.mem_cons_of_mem _ hy))
     have hx := h x List.mem_cons_self
-    cases x <;> rename_i r <;> cases r <;> simp at * <;> (repeat' split) <;> simp_all <;> grind
+    -- The entry's lease joins the leases answered, or ended, and failed, and maybe breached: none negative.
+    unfold «by_lease::inv_JobPort» at hi ⊢
+    simp only [Bool.and_eq_true, Quint.Set.forall_eq_true, decide_eq_true_eq] at hi ⊢
+    obtain ⟨⟨⟨ha, he⟩, hrj⟩, hb⟩ := hi
+    cases x with
+    | RFailed f =>
+      have hr : ¬ f.id < 0 := Int.not_lt.mpr hx
+      simp only [«job_port_observer::rejection», «job_port_observer::answer», hr, decide_false, Bool.false_eq_true,
+        ↓reduceIte]
+      exact ⟨⟨⟨add_nonneg ha hx, he⟩, add_nonneg hrj hx⟩, by split; exacts [add_nonneg hb hx, hb]⟩
+    | RExited e =>
+      have hr : ¬ e.id < 0 := Int.not_lt.mpr hx
+      simp only [«job_port_observer::rejection», «job_port_observer::exit», hr, decide_false, Bool.false_eq_true,
+        ↓reduceIte]
+      exact ⟨⟨⟨ha, add_nonneg he hx⟩, add_nonneg hrj hx⟩, by split; exacts [add_nonneg hb hx, hb]⟩
 
 
 local notation "aAnswer" => «by_lease_job_port::answer»
@@ -53,8 +116,13 @@ def readPart (acc : LeaseRejections) (k : ByLeaseJobPortState) : ByLeaseJobPortS
   if acc.leases.length + acc.exits.length = 0 then k
   else { acc.exits.foldl (fun y _ => aExit y) (acc.leases.foldl (fun y _ => aAnswer y) k) with rejected := true }
 
+/-- Answering a lease and telling its VM's end commute: each marks its own fact, and a breach if repeated or
+not asked. -/
 theorem answer_exit (k : ByLeaseJobPortState) : aAnswer (aExit k) = aExit (aAnswer k) := by
-  cases k; simp; grind
+  cases k
+  simp only [«by_lease_job_port::answer», «by_lease_job_port::exit»]
+  congr 1
+  simp only [Bool.or_comm, Bool.or_left_comm, Bool.or_self]
 
 theorem answer_exits (es : List Reason) : ∀ k, aAnswer (es.foldl (fun y _ => aExit y) k)
     = es.foldl (fun y _ => aExit y) (aAnswer k) := by

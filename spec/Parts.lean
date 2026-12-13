@@ -6,7 +6,6 @@ namespace Quint.Map
 /-! What the Quint library says of maps but for the empty one, and one built from a list. -/
 
 variable {κ ν : Type} [Ord κ] [Std.TransCmp (compare : κ → κ → Ordering)]
-  [Std.LawfulEqCmp (compare : κ → κ → Ordering)] [Ord ν] [Std.TransCmp (compare : ν → ν → Ordering)]
 
 @[simp, grind .] theorem not_mem_empty (k : κ) : ¬ k ∈ (empty : Map κ ν) := Std.ExtTreeMap.not_mem_empty
 
@@ -31,6 +30,10 @@ and membership in a set chosen by one (the ids a step confirms), is the `if` of 
 @[simp] theorem List.ite_append {α : Type} (l : List α) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
     (if c then l₁ else l₂) ++ l = if c then l₁ ++ l else l₂ ++ l := by
   split <;> rfl
+
+/-- A fold whose step ignores each element (what α tells a view nothing of) is its start. -/
+@[simp] theorem List.foldl_ignore {α β : Type} (b : β) (l : List α) : List.foldl (fun a _ => a) b l = b := by
+  induction l generalizing b <;> simp_all
 
 @[simp] theorem List.map_ite {α β : Type} (f : α → β) (c : Prop) [Decidable c] (l₁ l₂ : List α) :
     List.map f (if c then l₁ else l₂) = if c then List.map f l₁ else List.map f l₂ := by

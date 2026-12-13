@@ -1,0 +1,647 @@
+/-! The session's model (`session_component`, over `host_session`): lemmas about what each of its
+primitives does to the part of the state that refinement proofs read. `parts.mjs` puts this into every
+module that reads `session_component`.
+
+That part is the session's skeleton (`Skel`): which VMs exist, their refs, whether each is being disposed
+of, the next id, the requests waiting and failed, and the channel's flags. A VM's lease and exit, how the
+session ends, and what it told the job, are not in it, and most of the session's work is on those. -/
+
+-- A lease's VM is found by `vmIdOf`, a fold that `vmIdOf_mem` describes; unfolded, it says nothing.
+attribute [-simp] «host_session::vmIdOf»
+
+/-- Sessions `a` and `b` have the same skeleton. -/
+structure Skel (a b : Session) : Prop where
+  keys : ∀ k, k ∈ a.vms ↔ k ∈ b.vms
+  ref : ∀ k, (Quint.Map.get a.vms k).ref = (Quint.Map.get b.vms k).ref
+  disposing : ∀ k, (Quint.Map.get a.vms k).disposing = (Quint.Map.get b.vms k).disposing
+  nextId : a.nextId = b.nextId
+  pending : a.pending = b.pending
+  rejected : a.rejected = b.rejected
+  closed : a.closed = b.closed
+  peerClosed : a.peerClosed = b.peerClosed
+  ended : a.ended = b.ended
+
+theorem Skel.rfl' (a : Session) : Skel a a := ⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem Skel.trans {a b c : Session} (h₁ : Skel a b) (h₂ : Skel b c) : Skel a c :=
+  ⟨fun k => (h₁.keys k).trans (h₂.keys k), fun k => (h₁.ref k).trans (h₂.ref k),
+    fun k => (h₁.disposing k).trans (h₂.disposing k), h₁.nextId.trans h₂.nextId, h₁.pending.trans h₂.pending,
+    h₁.rejected.trans h₂.rejected, h₁.closed.trans h₂.closed, h₁.peerClosed.trans h₂.peerClosed,
+    h₁.ended.trans h₂.ended⟩
+
+/-- Updating a VM it has, keeping its ref and whether it is being disposed of. -/
+theorem skel_updVm (st : SS) (id : Int) (f : SVm → SVm) (hk : id ∈ st.s.vms)
+    (hf : ∀ x, (f x).ref = x.ref ∧ (f x).disposing = x.disposing) :
+    Skel («host_session::updVm» st id f).s st.s where
+  keys k := by
+    simp only [«host_session::updVm», Quint.Map.mem_setBy]
+    exact ⟨fun h => h.elim (fun e => e ▸ hk) (fun h => h), Or.inr⟩
+  ref k := by
+    simp only [«host_session::updVm», Quint.Map.get_setBy]
+    split <;> simp_all
+  disposing k := by
+    simp only [«host_session::updVm», Quint.Map.get_setBy]
+    split <;> simp_all
+  nextId := rfl
+  pending := rfl
+  rejected := rfl
+  closed := rfl
+  peerClosed := rfl
+  ended := rfl
+
+theorem skel_post (st : SS) (m : Msg) : («host_session::post» st m).s = st.s := rfl
+
+theorem mem_vmIds {s : Session} {id : Int} (h : id ∈ «host_session::vmIds» s) : id ∈ s.vms := by
+  simp [«host_session::vmIds»] at h; exact h.1
+
+theorem skel_markExited (st : SS) (id : Int) (r : Reason) (b : Bool) :
+    Skel («host_session::markExited» st id r b).s st.s := by
+  unfold «host_session::markExited»
+  split
+  · exact Skel.rfl' _
+  · rename_i h
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h
+    have hk : id ∈ st.s.vms := mem_vmIds (by simpa using h.1)
+    split <;> (try rw [skel_post]) <;> exact skel_updVm _ _ _ hk (fun _ => ⟨rfl, rfl⟩)
+
+theorem skel_refuseLease (st : SS) (id : Int) (f : Failure) (hk : id ∈ st.s.vms) :
+    Skel («host_session::refuseLease» st id f).s st.s := by
+  unfold «host_session::refuseLease»; rw [skel_post]; exact skel_updVm _ _ _ hk (fun _ => ⟨rfl, rfl⟩)
+
+theorem skel_reportLost (st : SS) : Skel («host_session::reportLost» st).s st.s := by
+  unfold «host_session::reportLost»
+  split
+  · exact Skel.rfl' _
+  · rw [skel_post]; exact ⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! What closing the channel, failing a request, and sending one do, field by field. -/
+
+theorem close_eq (st : SS) : «host_session::close» st =
+    if st.s.closed = true then st
+    else { st with s := { st.s with closed := true }, chanClosed := true } := by
+  unfold «host_session::close»; split <;> rfl
+
+theorem reject_eq (st : SS) (req : Req) : «host_session::reject» st req =
+    { st with s := { st.s with rejected := st.s.rejected ++ [req] },
+              posts := if st.s.rejected = [] then st.posts ++ [.ToSession .SSettle] else st.posts } := by
+  unfold «host_session::reject» «host_session::post»
+  by_cases h : st.s.rejected = [] <;> simp [h, Quint.List.length_eq]
+
+/-- Failing the requests `l` in turn: they join the failed ones, and `settle` is posted once, with the
+first. -/
+theorem foldl_reject (l : List Req) : ∀ st : SS,
+    Quint.List.foldl l st (fun x req => «host_session::reject» x req) =
+      { st with s := { st.s with rejected := st.s.rejected ++ l },
+                posts := if st.s.rejected = [] ∧ l ≠ [] then st.posts ++ [.ToSession .SSettle] else st.posts } := by
+  induction l with
+  | nil => intro st; simp [Quint.List.foldl]
+  | cons req l ih =>
+    intro st
+    simp only [Quint.List.foldl, List.foldl] at ih ⊢
+    rw [ih, reject_eq]
+    by_cases h : st.s.rejected = [] <;> simp [h]
+
+theorem stopPeer_eq (st : SS) : «host_session::stopPeer» st =
+    if st.s.peerClosed = true then st
+    else { st with s := { st.s with peerClosed := true, pending := [],
+                                    rejected := st.s.rejected ++ st.s.pending },
+                   posts := if st.s.rejected = [] ∧ st.s.pending ≠ [] then st.posts ++ [.ToSession .SSettle]
+                            else st.posts } := by
+  unfold «host_session::stopPeer»
+  split
+  · rfl
+  · simp only []
+    rw [foldl_reject]
+
+theorem send_eq (st : SS) (m : C2H) : «host_session::send» st m =
+    if st.chanClosed = true then «host_session::close» («host_session::stopPeer» st)
+    else { st with sent := st.sent ++ [m] } := by
+  unfold «host_session::send» «host_session::closePeer»; split <;> rfl
+
+theorem request_eq (st : SS) (req : Req) (m : C2H) : «host_session::request» st req m =
+    if st.s.peerClosed = true then «host_session::reject» st req
+    else «host_session::send» { st with s := { st.s with pending := st.s.pending ++ [req] } } m := by
+  unfold «host_session::request»; split <;> rfl
+
+-- Read through the equations above, not unfolded.
+attribute [-simp] «host_session::reject» «host_session::stopPeer» «host_session::close» «host_session::send»
+  «host_session::request»
+
+/-! Finding a lease's VM, and steps the skeleton doesn't see. -/
+
+/-- The VM of a lease is one the session has, or -1. -/
+theorem vmIdOf_mem (s : Session) (r : Int) :
+    «host_session::vmIdOf» s r = -1 ∨ «host_session::vmIdOf» s r ∈ «host_session::vmIds» s := by
+  unfold «host_session::vmIdOf»
+  exact Quint.Set.fold_induction (P := fun x => x = -1 ∨ x ∈ «host_session::vmIds» s) (Or.inl rfl)
+    (fun acc x hx _ => by split <;> simp_all)
+
+/-- A step of `host_session.qnt`'s that the skeleton doesn't see: the same skeleton and channel, nothing
+sent to the host, and posts only to the job. -/
+structure Quiet (st r : SS) : Prop where
+  skel : Skel r.s st.s
+  chan : r.chanClosed = st.chanClosed
+  sent : r.sent = st.sent
+  posts : ∃ js : List JMsg, r.posts = st.posts ++ js.map Msg.ToJob
+
+theorem Quiet.rfl' (st : SS) : Quiet st st := ⟨Skel.rfl' _, rfl, rfl, ⟨[], by simp⟩⟩
+
+theorem Quiet.trans {a b c : SS} (h₁ : Quiet a b) (h₂ : Quiet b c) : Quiet a c := by
+  obtain ⟨j₁, hj₁⟩ := h₁.posts
+  obtain ⟨j₂, hj₂⟩ := h₂.posts
+  exact ⟨h₂.skel.trans h₁.skel, h₂.chan.trans h₁.chan, h₂.sent.trans h₁.sent, ⟨j₁ ++ j₂, by simp [hj₂, hj₁]⟩⟩
+
+theorem quiet_refuseLease (st : SS) (id : Int) (f : Failure) (hk : id ∈ st.s.vms) :
+    Quiet st («host_session::refuseLease» st id f) :=
+  ⟨skel_refuseLease st id f hk, rfl, rfl,
+    ⟨[.JLeaseFailed { failure := f, id := («host_session::vmOf» st.s id).ref }], rfl⟩⟩
+
+theorem quiet_markExited (st : SS) (id : Int) (r : Reason) (b : Bool) :
+    Quiet st («host_session::markExited» st id r b) := by
+  refine ⟨skel_markExited st id r b, ?_, ?_, ?_⟩ <;> unfold «host_session::markExited» <;> split <;>
+    (try split) <;> simp [«host_session::post», «host_session::updVm»]; exact ⟨[_], rfl⟩
+
+theorem quiet_sGiveUp (st : SS) (r : Int) : Quiet st («host_session::sGiveUp» st r) := by
+  unfold «host_session::sGiveUp»
+  dsimp only
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    rcases vmIdOf_mem st.s r with h1 | h1
+    · omega
+    · exact quiet_refuseLease _ _ _ (mem_vmIds h1)
+  · exact Quiet.rfl' _
+
+/-- Posts to the job leave the session's posts to itself as they were. -/
+theorem foldl_toJob {β : Type} (f : β → Msg → β) (hf : ∀ l j, f l (.ToJob j) = l) (js : List JMsg) :
+    ∀ acc, List.foldl f acc (js.map Msg.ToJob) = acc := by
+  induction js with
+  | nil => intro; rfl
+  | cons j js ih => intro acc; simp only [List.map, List.foldl, hf]; exact ih acc
+
+/-- `stepOn`, given what `host_session.qnt`'s step `r` did: its posts split, its requests framed and
+recorded, its close sent. -/
+def stepOnWith (st : SessionState) (r : SS) : SessionResult :=
+  let toJob := Quint.List.foldl r.posts [] fun l p => match p with | .ToJob j => l ++ [j] | .ToSession _ => l
+  let own := Quint.List.foldl r.posts st.own fun l p => match p with | .ToSession x => l ++ [x] | .ToJob _ => l
+  let closing := r.chanClosed && !st.chanClosed
+  let frames := Quint.List.foldl r.sent [] fun l c => l ++ [ToHostFrame.ToHostMsg c]
+  let leases := Quint.List.foldl r.sent st.leased fun acc c =>
+    match c with | .Lease id => Quint.Set.union acc (Quint.Set.ofList [id]) | .Dispose _ => acc
+  let disposals := Quint.List.foldl r.sent st.disposed fun acc c =>
+    match c with | .Dispose id => Quint.Set.union acc (Quint.Set.ofList [id]) | .Lease _ => acc
+  let last := Quint.List.foldl r.sent st.lastLeased fun acc c => match c with | .Lease id => id | .Dispose _ => acc
+  { out := { toHost := if closing = true then frames ++ [ToHostFrame.ToHostEnd] else frames, toJob := toJob },
+    s := { chanClosed := r.chanClosed, disposed := disposals, endSent := st.endSent || closing,
+           gaveUp := st.gaveUp, lastLeased := last, leased := leases, own := own, s := r.s } }
+
+/-- The session's input, as `stepOn` gives it to `host_session.qnt`'s step. -/
+def input (st : SessionState) (s : Session) : SS := { s := s, posts := [], sent := [], chanClosed := st.chanClosed }
+
+/-- The same, of a session and whether the channel is closed. -/
+def input' (s : Session) (c : Bool) : SS := { s := s, posts := [], sent := [], chanClosed := c }
+
+theorem stepOn_eq (st : SessionState) (m : SMsg) (hm : ∀ r, m ≠ .SLease r) :
+    «session_component::stepOn» st m = stepOnWith st («host_session::sessionReceive» (input st st.s) m) := by
+  unfold «session_component::stepOn»
+  split
+  · rename_i r; exact absurd rfl (hm r)
+  · rfl
+
+theorem stepOn_lease (st : SessionState) (r : Int) :
+    «session_component::stepOn» st (.SLease r) =
+      stepOnWith st («host_session::sessionReceive» (input st («session_component::withNext» st.s)) (.SLease r)) :=
+  rfl
+
+/-- A quiet step, read from outside: the session's skeleton, channel, posts to itself and requests as
+they were, and nothing sent to the host. -/
+theorem stepOnWith_quiet (st : SessionState) (s : Session) (r : SS) (hq : Quiet (input st s) r) :
+    Skel (stepOnWith st r).s.s s ∧ (stepOnWith st r).s.chanClosed = st.chanClosed ∧
+      (stepOnWith st r).s.own = st.own ∧ (stepOnWith st r).s.leased = st.leased ∧
+      (stepOnWith st r).s.disposed = st.disposed ∧ (stepOnWith st r).s.lastLeased = st.lastLeased ∧
+      (stepOnWith st r).s.endSent = st.endSent ∧ (stepOnWith st r).out.toHost = [] := by
+  obtain ⟨hs, hc, hsent, js, hp⟩ := hq
+  simp only [input] at hs hc hsent hp
+  simp only [stepOnWith, hsent, hc, hp, List.nil_append, Quint.List.foldl, List.foldl]
+  refine ⟨hs, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    first | exact foldl_toJob _ (fun _ _ => rfl) js _ | trivial | simp
+
+theorem stepOnWith_quiet' (st : SessionState) (s : Session) (r : SS) (hq : Quiet (input st s) r) :
+    (stepOnWith st r).s = { st with s := r.s } ∧ (stepOnWith st r).out.toHost = [] := by
+  obtain ⟨_, hc, hsent, js, hp⟩ := hq
+  simp only [input] at hc hsent hp
+  have ho := foldl_toJob (fun l p => match p with | .ToSession x => l ++ [x] | .ToJob _ => l) (fun _ _ => rfl) js st.own
+  simp only [stepOnWith, hsent, hc, hp, List.nil_append, Quint.List.foldl, List.foldl]
+  refine ⟨?_, by simp⟩
+  cases st; simp only [SessionState.mk.injEq, true_and, and_true]
+  exact ⟨by simp, ho⟩
+
+/-- A step of `host_session.qnt`'s that sends the host nothing and posts only to the job. -/
+structure Silent (st r : SS) : Prop where
+  sent : r.sent = st.sent
+  posts : ∃ js : List JMsg, r.posts = st.posts ++ js.map Msg.ToJob
+
+theorem Quiet.silent {st r : SS} (h : Quiet st r) : Silent st r := ⟨h.sent, h.posts⟩
+
+/-- A silent step, read from outside: the session part replaced, the channel as the step left it, and
+the end of the stream sent if the step closed it. -/
+theorem stepOnWith_silent (st : SessionState) (s : Session) (r : SS) (hq : Silent (input st s) r) :
+    (stepOnWith st r).s = { st with s := r.s, chanClosed := r.chanClosed,
+                                    endSent := st.endSent || (r.chanClosed && !st.chanClosed) } ∧
+      (stepOnWith st r).out.toHost =
+        if (r.chanClosed && !st.chanClosed) = true then [ToHostFrame.ToHostEnd] else [] := by
+  obtain ⟨hsent, js, hp⟩ := hq
+  simp only [input] at hsent hp
+  have ho := foldl_toJob (fun l p => match p with | .ToSession x => l ++ [x] | .ToJob _ => l) (fun _ _ => rfl) js st.own
+  simp only [stepOnWith, hsent, hp, List.nil_append, Quint.List.foldl, List.foldl]
+  refine ⟨?_, by simp⟩
+  cases st; simp only [SessionState.mk.injEq, true_and, and_true]
+  exact ho
+
+theorem silent_close (st : SS) : Silent st («host_session::close» st) := by
+  rw [close_eq]; split <;> exact ⟨rfl, ⟨[], by simp⟩⟩
+
+theorem silent_reportLost (st : SS) : Silent st («host_session::reportLost» st) := by
+  unfold «host_session::reportLost»; split
+  · exact ⟨rfl, ⟨[], by simp⟩⟩
+  · exact ⟨rfl, ⟨[.JHostLost], by simp [«host_session::post»]⟩⟩
+
+theorem Silent.trans {a b c : SS} (h₁ : Silent a b) (h₂ : Silent b c) : Silent a c := by
+  obtain ⟨j₁, hj₁⟩ := h₁.posts
+  obtain ⟨j₂, hj₂⟩ := h₂.posts
+  exact ⟨h₂.sent.trans h₁.sent, ⟨j₁ ++ j₂, by simp [hj₂, hj₁]⟩⟩
+
+/-- Ending the host: how it ends recorded, its loss told, the channel closed; nothing sent. -/
+theorem silent_end (st : SS) (e : Ending) : Silent st («host_session::end» st e) := by
+  unfold «host_session::end»
+  refine Silent.trans ?_ (Silent.trans (silent_reportLost _) (silent_close _))
+  split <;> exact ⟨rfl, ⟨[], by simp⟩⟩
+
+/-- What ending the host does to the session: closed (and the channel with it), the rest of the
+skeleton as it was. -/
+theorem end_s (st : SS) (e : Ending) :
+    Skel { («host_session::end» st e).s with closed := st.s.closed } st.s ∧
+      («host_session::end» st e).s.closed = true ∧
+      («host_session::end» st e).chanClosed = (st.chanClosed || !st.s.closed) := by
+  unfold «host_session::end» «host_session::reportLost»
+  rw [close_eq]
+  split <;> split <;> split <;>
+    simp_all [«host_session::post»] <;> constructor <;> intros <;> simp_all
+
+/-- An update that keeps a VM's ref keeps every VM's. -/
+@[simp] theorem ref_setBy (m : Std.ExtTreeMap Int SVm compare) (k a : Int) (f : SVm → SVm)
+    (hf : ∀ x, (f x).ref = x.ref) : (Quint.Map.get (Quint.Map.setBy m k f) a).ref = (Quint.Map.get m a).ref := by
+  rw [Quint.Map.get_setBy]; split <;> simp_all
+
+/-! Leasing a VM: `sLease` creates the VM numbered `nextId` for the lease, ended at once if the session is
+closing, then asks the host for it as any request. -/
+
+/-- Session `a` is `b` with one VM more, numbered `b.nextId`, for lease `r`; the rest of the skeleton as
+it was. -/
+structure NewVm (a b : Session) (r : Int) : Prop where
+  keys : ∀ k, k ∈ a.vms ↔ k ∈ b.vms ∨ k = b.nextId
+  ref : ∀ k, (Quint.Map.get a.vms k).ref = if k = b.nextId then r else (Quint.Map.get b.vms k).ref
+  disposing : ∀ k, k ≠ b.nextId → (Quint.Map.get a.vms k).disposing = (Quint.Map.get b.vms k).disposing
+  nextId : a.nextId = b.nextId + 1
+  pending : a.pending = b.pending
+  rejected : a.rejected = b.rejected
+  closed : a.closed = b.closed
+  peerClosed : a.peerClosed = b.peerClosed
+  ended : a.ended = b.ended
+
+theorem NewVm.skel {a b c : Session} {r : Int} (h₁ : Skel a b) (h₂ : NewVm b c r) : NewVm a c r where
+  keys k := (h₁.keys k).trans (h₂.keys k)
+  ref k := (h₁.ref k).trans (h₂.ref k)
+  disposing k hk := (h₁.disposing k).trans (h₂.disposing k hk)
+  nextId := h₁.nextId.trans h₂.nextId
+  pending := h₁.pending.trans h₂.pending
+  rejected := h₁.rejected.trans h₂.rejected
+  closed := h₁.closed.trans h₂.closed
+  peerClosed := h₁.peerClosed.trans h₂.peerClosed
+  ended := h₁.ended.trans h₂.ended
+
+/-- The session with VM `nextId` added, not yet leased, as `withNext` adds it. -/
+def withVm (s : Session) : Session := { s with vms := Quint.Map.put s.vms s.nextId «host_session::noVm» }
+
+/-- `withNext`, when VM `nextId` is not there yet. -/
+theorem withNext_eq (s : Session) (h : s.nextId ∉ s.vms) :
+    «session_component::withNext» s = withVm s := by
+  unfold «session_component::withNext»
+  simp only [Quint.Set.mem_eq_decide, Quint.Map.mem_keys, h, decide_false, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+/-- What `sLease` does before it asks the host. -/
+def leasePre (x : SS) (r : Int) : SS :=
+  let st1 := «host_session::updVm» { x with s := { x.s with nextId := x.s.nextId + 1 } } x.s.nextId
+    (fun _ => { «host_session::noVm» with ref := r })
+  if st1.s.peerClosed then «host_session::markExited» st1 x.s.nextId («host_session::closedExit» st1.s) true
+  else st1
+
+theorem sLease_eq (x : SS) (r : Int) :
+    «host_session::sLease» x r =
+      «host_session::request» (leasePre x r) (.LeaseReq x.s.nextId) (.Lease x.s.nextId) := rfl
+
+/-- Before it asks the host, `sLease` has created the VM, and posted to the job at most. -/
+theorem leasePre_spec (s : Session) (c : Bool) (r : Int) :
+    NewVm (leasePre (input' (withVm s) c) r).s s r ∧ (leasePre (input' (withVm s) c) r).chanClosed = c ∧
+      (leasePre (input' (withVm s) c) r).sent = [] ∧ ∃ js : List JMsg, (leasePre (input' (withVm s) c) r).posts = js.map Msg.ToJob := by
+  let st1 := «host_session::updVm» { input' s c with s := { (input' (withVm s) c).s with nextId := s.nextId + 1 } } s.nextId
+    (fun _ => { «host_session::noVm» with ref := r })
+  have h1 : NewVm st1.s s r := {
+    keys := fun k => by
+      simp only [st1, input', withVm, «host_session::updVm», Quint.Map.mem_setBy, Quint.Map.mem_put]
+      constructor
+      · rintro (h | h | h)
+        exacts [.inr h, .inr h, .inl h]
+      · rintro (h | h)
+        exacts [.inr (.inr h), .inl h]
+    ref := fun k => by
+      simp only [st1, input', withVm, «host_session::updVm», Quint.Map.get_setBy]
+      by_cases h : k = s.nextId
+      · simp only [h, ↓reduceIte]
+      · simp only [h, Ne.symm h, ↓reduceIte, Quint.Map.get_put_of_ne _ (Ne.symm h)]
+    disposing := fun k hk => by
+      simp only [st1, input', withVm, «host_session::updVm»]
+      rw [Quint.Map.get_setBy_of_ne _ (Ne.symm hk), Quint.Map.get_put_of_ne _ (Ne.symm hk)]
+    nextId := rfl, pending := rfl, rejected := rfl, closed := rfl, peerClosed := rfl, ended := rfl }
+  have hq : Quiet st1 (leasePre (input' (withVm s) c) r) := by
+    unfold leasePre
+    dsimp only
+    split
+    · exact quiet_markExited _ _ _ _
+    · exact Quiet.rfl' _
+  obtain ⟨hs, hc, hsent, js, hp⟩ := hq
+  exact ⟨NewVm.skel hs h1, hc, hsent, js, hp.trans (List.nil_append _)⟩
+
+/-! Answers from the host: a request answered waits no more, and a VM's lease or exit may change. -/
+
+/-- The VM a request is about. -/
+def reqId (req : Req) : Int := match req with | .LeaseReq i | .DisposeReq i => i
+
+/-- Session `a` is `b` with some of the requests waiting answered. -/
+structure Sub (a b : Session) : Prop where
+  keys : ∀ k, k ∈ a.vms ↔ k ∈ b.vms
+  ref : ∀ k, (Quint.Map.get a.vms k).ref = (Quint.Map.get b.vms k).ref
+  disposing : ∀ k, (Quint.Map.get a.vms k).disposing = (Quint.Map.get b.vms k).disposing
+  nextId : a.nextId = b.nextId
+  pending : ∀ x ∈ a.pending, x ∈ b.pending
+  pendingNil : b.pending = [] → a.pending = []
+  rejected : a.rejected = b.rejected
+  closed : a.closed = b.closed
+  peerClosed : a.peerClosed = b.peerClosed
+  ended : a.ended = b.ended
+
+theorem Skel.sub {a b : Session} (h : Skel a b) : Sub a b :=
+  ⟨h.keys, h.ref, h.disposing, h.nextId, fun _ hx => h.pending ▸ hx, fun hb => h.pending.trans hb, h.rejected,
+    h.closed, h.peerClosed, h.ended⟩
+
+theorem Sub.trans {a b c : Session} (h₁ : Sub a b) (h₂ : Sub b c) : Sub a c :=
+  ⟨fun k => (h₁.keys k).trans (h₂.keys k), fun k => (h₁.ref k).trans (h₂.ref k),
+    fun k => (h₁.disposing k).trans (h₂.disposing k), h₁.nextId.trans h₂.nextId,
+    fun x hx => h₂.pending x (h₁.pending x hx), fun hc => h₁.pendingNil (h₂.pendingNil hc),
+    h₁.rejected.trans h₂.rejected, h₁.closed.trans h₂.closed, h₁.peerClosed.trans h₂.peerClosed,
+    h₁.ended.trans h₂.ended⟩
+
+/-- A step that answers requests: as quiet, but for the requests waiting. -/
+structure Answer (st r : SS) : Prop where
+  sub : Sub r.s st.s
+  chan : r.chanClosed = st.chanClosed
+  sent : r.sent = st.sent
+  posts : ∃ js : List JMsg, r.posts = st.posts ++ js.map Msg.ToJob
+
+theorem Quiet.answer {st r : SS} (h : Quiet st r) : Answer st r := ⟨h.skel.sub, h.chan, h.sent, h.posts⟩
+
+theorem Answer.trans {a b c : SS} (h₁ : Answer a b) (h₂ : Answer b c) : Answer a c := by
+  obtain ⟨j₁, hj₁⟩ := h₁.posts
+  obtain ⟨j₂, hj₂⟩ := h₂.posts
+  exact ⟨h₂.sub.trans h₁.sub, h₂.chan.trans h₁.chan, h₂.sent.trans h₁.sent, ⟨j₁ ++ j₂, by simp [hj₂, hj₁]⟩⟩
+
+theorem answered_answer (st : SS) (req : Req) : Answer st («host_session::answered» st req).1 := by
+  unfold «host_session::answered»
+  refine ⟨⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, ?_, ?_, rfl, rfl, rfl, rfl⟩, rfl, rfl, ⟨[], by simp⟩⟩
+  · intro x hx
+    exact (List.mem_filter.mp hx).1
+  · intro h
+    show List.filter _ st.s.pending = []
+    rw [h]; rfl
+
+/-- A request found answered was waiting. -/
+theorem answered_found (st : SS) (req : Req) (h : («host_session::answered» st req).2 = true) :
+    req ∈ st.s.pending := by
+  unfold «host_session::answered» at h
+  simp only [Quint.List.select, Quint.List.length_eq, gt_iff_lt, decide_eq_true_eq] at h
+  generalize hl : List.filter (fun x => decide (x = req)) st.s.pending = l at h
+  obtain ⟨x, hx⟩ := List.exists_mem_of_length_pos (by omega : 0 < l.length)
+  rw [← hl] at hx
+  have := List.mem_filter.mp hx
+  exact (of_decide_eq_true this.2) ▸ this.1
+
+/-- A message from the host answers requests, or is a breach of the protocol, after the VM it names
+ended, maybe. -/
+theorem sReceived_cases (x : SS) (h : H2C) (hpend : ∀ req ∈ x.s.pending, reqId req ∈ x.s.vms) :
+    Answer x («host_session::sReceived» x h) ∨
+      ∃ y, Quiet x y ∧ «host_session::sReceived» x h = «host_session::breach» y := by
+  unfold «host_session::sReceived»
+  split
+  · exact .inl (Quiet.rfl' _).answer
+  have ha := fun req => answered_answer x req
+  have hk := fun req (id : Int) (hf : («host_session::answered» x req).2 = true) (hid : reqId req = id) =>
+    ((ha req).sub.keys id).mpr (hid ▸ hpend req (answered_found x req hf))
+  cases h with
+  | LeaseOk id =>
+    left; dsimp only; split
+    · rename_i hc
+      have hf := ((Bool.and_eq_true _ _).mp hc).1
+      exact (ha _).trans (Quiet.answer ⟨skel_updVm _ _ _ (hk _ id hf rfl) (fun _ => ⟨rfl, rfl⟩), rfl, rfl, ⟨[_], rfl⟩⟩)
+    · exact ha _
+  | LeaseErr id =>
+    left; dsimp only; split
+    · rename_i hc
+      have hf := ((Bool.and_eq_true _ _).mp hc).1
+      exact (ha _).trans (quiet_refuseLease _ _ _ (hk _ id hf rfl)).answer
+    · exact ha _
+  | DisposeOk id =>
+    left; dsimp only; split
+    · exact (ha _).trans (quiet_markExited _ _ _ _).answer
+    · exact ha _
+  | DisposeErr id =>
+    left; dsimp only; split
+    · exact (ha _).trans (quiet_markExited _ _ _ _).answer
+    · exact ha _
+  | Exited e =>
+    dsimp only; split
+    · exact .inl (quiet_markExited _ _ _ _).answer
+    · exact .inr ⟨x, Quiet.rfl' _, rfl⟩
+  | ExitedInvalid id =>
+    refine .inr ⟨_, ?_, rfl⟩
+    split
+    · exact quiet_markExited _ _ _ _
+    · exact Quiet.rfl' _
+  | Garbage => exact .inl (Quiet.rfl' _).answer
+  | Request => exact .inr ⟨x, Quiet.rfl' _, rfl⟩
+  | Oversized => exact .inl (Quiet.rfl' _).answer
+
+/-! Breaching the protocol, and what a step that sends nothing does. -/
+
+/-- `stopPeer`: every request waiting fails, `settle` posted with the first; of a session whose requests
+already fail at once, none waits. -/
+theorem stopPeer_spec (z : SS) (hpe : z.s.peerClosed = true → z.s.pending = []) :
+    («host_session::stopPeer» z).s =
+        { z.s with peerClosed := true, pending := [], rejected := z.s.rejected ++ z.s.pending } ∧
+      («host_session::stopPeer» z).posts =
+        z.posts ++ (if z.s.rejected = [] ∧ z.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) ∧
+      («host_session::stopPeer» z).chanClosed = z.chanClosed ∧ («host_session::stopPeer» z).sent = z.sent := by
+  rw [stopPeer_eq]
+  by_cases hpc : z.s.peerClosed = true
+  · have hp := hpe hpc
+    rw [ite_eq_left hpc]
+    refine ⟨?_, by simp [hp], rfl, rfl⟩
+    rw [hp, List.append_nil, ← hpc]
+    have eta : ∀ s : Session, s.pending = [] →
+        s = { s with peerClosed := s.peerClosed, pending := [], rejected := s.rejected } := fun s h => by
+      cases s; cases h; rfl
+    exact eta _ hp
+  · rw [ite_eq_right hpc]
+    refine ⟨rfl, ?_, rfl, rfl⟩
+    split <;> simp
+
+/-- A breach, of a session not closing: it ends, lost, the channel closes, and every request waiting
+fails. -/
+theorem breach_spec (y : SS) (hcl : y.s.closed = false) (hpc : y.s.peerClosed = false) :
+    ∃ js : List JMsg,
+      Skel { («host_session::breach» y).s with closed := y.s.closed, peerClosed := y.s.peerClosed,
+                                                pending := y.s.pending, rejected := y.s.rejected } y.s ∧
+      («host_session::breach» y).s.closed = true ∧ («host_session::breach» y).s.peerClosed = true ∧
+      («host_session::breach» y).s.pending = [] ∧
+      («host_session::breach» y).s.rejected = y.s.rejected ++ y.s.pending ∧
+      («host_session::breach» y).chanClosed = true ∧ («host_session::breach» y).sent = y.sent ∧
+      («host_session::breach» y).posts = y.posts ++ js.map Msg.ToJob ++
+        (if y.s.rejected = [] ∧ y.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) := by
+  obtain ⟨hsk, hcl', hch⟩ := end_s y .Lost
+  obtain ⟨hsent, js, hposts⟩ := silent_end y .Lost
+  have hpc' : («host_session::end» y .Lost).s.peerClosed = false := hsk.peerClosed.trans hpc
+  obtain ⟨hs, hp, hc, hse⟩ := stopPeer_spec («host_session::end» y .Lost) (fun h => absurd (hpc' ▸ h) Bool.false_ne_true)
+  have hrj : («host_session::end» y .Lost).s.rejected = y.s.rejected := hsk.rejected
+  have hpd : («host_session::end» y .Lost).s.pending = y.s.pending := hsk.pending
+  unfold «host_session::breach»
+  rw [hs, hp, hc, hse, hrj, hpd, hposts, hch, hcl]
+  exact ⟨js, ⟨hsk.keys, hsk.ref, hsk.disposing, hsk.nextId, rfl, rfl, hcl.symm, rfl, hsk.ended⟩, hcl', rfl, rfl, rfl,
+    Bool.or_true _, hsent, rfl⟩
+
+/-- A step that answers requests, read from outside: its session, and nothing sent. -/
+theorem stepOnWith_answer (st : SessionState) (s : Session) (r : SS) (hq : Answer (input st s) r) :
+    (stepOnWith st r).s = { st with s := r.s } ∧ (stepOnWith st r).out.toHost = [] := by
+  obtain ⟨_, hc, hsent, js, hp⟩ := hq
+  simp only [input] at hc hsent hp
+  have ho := foldl_toJob (fun l p => match p with | .ToSession x => l ++ [x] | .ToJob _ => l) (fun _ _ => rfl) js st.own
+  simp only [stepOnWith, hsent, hc, hp, List.nil_append, Quint.List.foldl, List.foldl]
+  refine ⟨?_, by simp⟩
+  cases st; simp only [SessionState.mk.injEq, true_and, and_true]
+  exact ⟨by simp, ho⟩
+
+/-- A step that sends the host nothing, read from outside. -/
+theorem stepOnWith_unsent (st : SessionState) (r : SS) (hs : r.sent = []) :
+    (stepOnWith st r).s = { st with s := r.s, chanClosed := r.chanClosed, own := (stepOnWith st r).s.own,
+                                    endSent := st.endSent || (r.chanClosed && !st.chanClosed) } ∧
+      (stepOnWith st r).out.toHost = if (r.chanClosed && !st.chanClosed) = true then [ToHostFrame.ToHostEnd] else [] := by
+  simp only [stepOnWith, hs, Quint.List.foldl, List.foldl]
+  exact ⟨trivial, by simp⟩
+
+theorem foldl_snoc {α : Type} (o : List α) : ∀ acc : List α, List.foldl (fun l x => l ++ [x]) acc o = acc ++ o := by
+  induction o with
+  | nil => intro acc; simp
+  | cons x o ih => intro acc; simp only [List.foldl]; rw [ih]; simp
+
+/-- What a step posts to itself joins the session's own queue. -/
+theorem stepOnWith_own (st : SessionState) (r : SS) (js : List JMsg) (o : List SMsg)
+    (h : r.posts = js.map Msg.ToJob ++ o.map Msg.ToSession) : (stepOnWith st r).s.own = st.own ++ o := by
+  simp only [stepOnWith, Quint.List.foldl, h, List.foldl_append, List.foldl_map, List.foldl_ignore]
+  exact foldl_snoc o st.own
+
+/-! Its own steps: `settle`, and the channel's close handlers. -/
+
+theorem quiet_post (y : SS) (j : JMsg) : Quiet y («host_session::post» y (.ToJob j)) :=
+  ⟨Skel.rfl' _, rfl, rfl, ⟨[j], rfl⟩⟩
+
+/-- Telling the job, maybe. -/
+theorem quiet_ite_post {a y : SS} {c : Prop} [Decidable c] {j : JMsg} (h : Quiet a y) :
+    Quiet a (if c then «host_session::post» y (.ToJob j) else y) := by
+  split
+  · exact h.trans (quiet_post _ _)
+  · exact h
+
+theorem foldl_induction {α β : Type} {P : β → Prop} {l : List α} {init : β} {f : β → α → β} (h0 : P init)
+    (hf : ∀ acc, ∀ x ∈ l, P acc → P (f acc x)) : P (Quint.List.foldl l init f) := by
+  unfold Quint.List.foldl
+  induction l generalizing init with
+  | nil => exact h0
+  | cons x l ih =>
+    exact ih (hf init x List.mem_cons_self h0) (fun acc y hy => hf acc y (List.mem_cons_of_mem x hy))
+
+/-- `settle`: the handlers of the failed requests run, each failing a lease or ending a VM, and are told
+to the job; none is left. -/
+theorem quiet_sSettle (x : SS) (hrej : ∀ req ∈ x.s.rejected, reqId req ∈ x.s.vms) :
+    Quiet { x with s := { x.s with rejected := [] } } («host_session::sSettle» x) := by
+  unfold «host_session::sSettle»
+  dsimp only
+  -- Told to the job, if any; before, the fold over the failed requests.
+  apply quiet_ite_post
+  apply foldl_induction (P := fun acc : Rec_rejections_st => Quiet { x with s := { x.s with rejected := [] } } acc.st)
+    (Quiet.rfl' _)
+  intro acc req hreq hq
+  cases req with
+  | LeaseReq id =>
+    dsimp only; split
+    · exact hq.trans ⟨skel_updVm _ _ _ ((hq.skel.keys id).mpr (hrej _ hreq)) (fun _ => ⟨rfl, rfl⟩), rfl, rfl,
+        ⟨[], (List.append_nil _).symm⟩⟩
+    · exact hq
+  | DisposeReq id =>
+    dsimp only; split
+    · exact hq.trans (quiet_markExited _ _ _ _)
+    · exact hq
+
+/-- The channel's close handlers, once: the session ends and closes, then ends each VM it has. -/
+theorem sEnded_eq (x : SS) (hne : x.s.ended = false) :
+    ∃ y0 : SS,
+      «host_session::sEnded» x = «host_session::stopPeer» («host_session::reportLost»
+        (Quint.Set.fold («host_session::vmIds» y0.s) y0
+          (fun y id => «host_session::markExited» y id («host_session::closedExit» y0.s) true))) ∧
+      Skel { y0.s with closed := x.s.closed, ended := x.s.ended } x.s ∧ y0.s.closed = true ∧
+      y0.chanClosed = true ∧ y0.sent = x.sent ∧ y0.posts = x.posts := by
+  unfold «host_session::sEnded»
+  rw [ite_eq_right (by rw [hne]; exact Bool.false_ne_true)]
+  exact ⟨_, rfl, ⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+
+/-- Ending each VM, reporting the host lost, and failing every request waiting: the session shut. -/
+theorem shut_spec (y0 : SS) (S : Quint.Set Int) (r : Reason) (hpe : y0.s.peerClosed = true → y0.s.pending = []) :
+    ∃ js : List JMsg,
+      Skel { («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+              (fun y id => «host_session::markExited» y id r true)))).s with
+            peerClosed := y0.s.peerClosed, pending := y0.s.pending, rejected := y0.s.rejected } y0.s ∧
+      («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+          (fun y id => «host_session::markExited» y id r true)))).s.pending = [] ∧
+      («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+          (fun y id => «host_session::markExited» y id r true)))).s.rejected = y0.s.rejected ++ y0.s.pending ∧
+      («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+          (fun y id => «host_session::markExited» y id r true)))).chanClosed = y0.chanClosed ∧
+      («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+          (fun y id => «host_session::markExited» y id r true)))).sent = y0.sent ∧
+      («host_session::stopPeer» («host_session::reportLost» (Quint.Set.fold S y0
+          (fun y id => «host_session::markExited» y id r true)))).posts =
+        y0.posts ++ js.map Msg.ToJob ++
+          (if y0.s.rejected = [] ∧ y0.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) := by
+  have hq : Quiet y0 (Quint.Set.fold S y0 (fun y id => «host_session::markExited» y id r true)) :=
+    Quint.Set.fold_induction (P := fun y => Quiet y0 y) (Quiet.rfl' _)
+      (fun acc id _ h => h.trans (quiet_markExited acc id r true))
+  generalize Quint.Set.fold S y0 (fun y id => «host_session::markExited» y id r true) = y2 at hq ⊢
+  have hsk : Skel («host_session::reportLost» y2).s y0.s := (skel_reportLost y2).trans hq.skel
+  have hrl : («host_session::reportLost» y2).chanClosed = y2.chanClosed := by
+    unfold «host_session::reportLost»; split <;> rfl
+  obtain ⟨hrs, js1, hrp⟩ := silent_reportLost y2
+  obtain ⟨js0, hq0⟩ := hq.posts
+  obtain ⟨hs, hp, hc, hse⟩ := stopPeer_spec («host_session::reportLost» y2)
+    (fun h => hsk.pending.trans (hpe (hsk.peerClosed.symm.trans h)))
+  rw [hs, hp, hc, hse, hrp, hq0, hsk.rejected, hsk.pending]
+  refine ⟨js0 ++ js1, ⟨hsk.keys, hsk.ref, hsk.disposing, hsk.nextId, rfl, rfl, hsk.closed, rfl, hsk.ended⟩, rfl, rfl,
+    hrl.trans hq.chan, hrs.trans hq.sent, ?_⟩
+  simp only [List.map_append, List.append_assoc]

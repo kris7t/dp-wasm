@@ -40,7 +40,7 @@ theorem about_updRec (h : Host) (i : Int) (f : HRec → HRec) (hi : i ∈ h.recs
     About h i («host::updRec» { h := h, out := [] } i f) where
   lastId := rfl
   exited := rfl
-  keys v := by simp [«host::updRec»]; grind
+  keys v := mem_setBy_rec _ hi v
   others v hv := by simp [«host::updRec», hv]
   out m hm := by simp [«host::updRec»] at hm
 
@@ -61,7 +61,7 @@ theorem about_settleRec {h : Host} {i : Int} {hs : HS} (ha : About h i hs) (hi :
   lastId := by rw [settleRec_lastId, ha.lastId]
   exited := by rw [settleRec_exited, ha.exited]
   keys v := by rw [mem_settleRec hs i v ((ha.keys i).mpr hi), ha.keys]
-  others v hv := by rw [recAtR_settleRec hs i v ((ha.keys i).mpr hi), if_neg hv, ha.others v hv]
+  others v hv := by rw [recAtR_settleRec hs i v ((ha.keys i).mpr hi), ite_eq_right hv, ha.others v hv]
   out m hm := by
     rw [settleRec_out] at hm
     simp only [List.mem_append] at hm
@@ -124,7 +124,7 @@ theorem mem_confirms (out : List H2C) (x : Int) : ∀ init : Std.ExtTreeSet Int 
       ↔ x ∈ init ∨ H2C.DisposeOk x ∈ out := by
   induction out with
   | nil => simp
-  | cons m out ih => intro init; cases m <;> simp [Quint.List.foldl] at ih ⊢ <;> rw [ih] <;> simp <;> grind
+  | cons m out ih => intro init; cases m <;> simp [Quint.List.foldl] at ih ⊢ <;> simp [ih, or_assoc]
 
 theorem mem_refuses (out : List H2C) (x : Int) : ∀ init : Std.ExtTreeSet Int compare,
     x ∈ Quint.List.foldl out init (fun ids m =>
@@ -132,12 +132,12 @@ theorem mem_refuses (out : List H2C) (x : Int) : ∀ init : Std.ExtTreeSet Int c
       ↔ x ∈ init ∨ H2C.LeaseErr x ∈ out := by
   induction out with
   | nil => simp
-  | cons m out ih => intro init; cases m <;> simp [Quint.List.foldl] at ih ⊢ <;> rw [ih] <;> simp <;> grind
+  | cons m out ih => intro init; cases m <;> simp [Quint.List.foldl] at ih ⊢ <;> simp [ih, or_assoc]
 
 /-- What `alpha_h2c` tells view `v` of a message about another VM, not negative: nothing. -/
 theorem alpha_other (m : H2C) (v : Int) (h0 : 0 ≤ h2cId m) (hv : h2cId m ≠ v) :
     «by_vm::alpha_h2c» (.FromHostMsg m) v = [] := by
-  cases m <;> simp_all [«by_vm::alpha_h2c», h2cId] <;> omega
+  cases m <;> simp_all [«by_vm::alpha_h2c», h2cId]
 
 
 theorem replies_eq (out : List H2C) : ∀ acc : List FromHostFrame,
@@ -177,7 +177,7 @@ theorem keys_nonneg {st : HostServerState} {e : HostRequestsState} {v : Int} (h 
 theorem mem_picks {s : HostServerState} {p : HostServerPick} (hp : p ∈ «host_server::picks» s) :
     p.id ∈ s.h.recs := by
   simp [«host_server::picks»] at hp
-  grind
+  grind only
 
 /-- A step about a VM other than the view keeps the view's invariant and mapping, and tells it nothing. -/
 theorem step_frame (s : HostServerState) (e : HostRequestsState) (v : Int) (p : HostServerPick)
@@ -244,7 +244,7 @@ theorem own_out (h : Host) (p : HostServerPick) (hi : p.id ∈ h.recs) :
   have hg : Quint.Map.get h.recs i = recAtR h.recs i := (recAtR_of_mem hi).symm
   cases ev <;> (try cases booted) <;>
     simp [hsOf, outOwn, pre, «host::createVm», «host::bootOk», «host::bootReject», «host::vmExit»,
-      «host::updRec», «host::emit», hi, hg, -settleOut, -settles]
+      «host::updRec», «host::emit», hg, -settleOut, -settles]
 
 
 set_option maxHeartbeats 2000000 in
@@ -281,8 +281,10 @@ theorem R_steps_holds : ∀ x0 x1 x2 x3, gen_view x3 = true →
     obtain ⟨aborted, ce, dw, phase, removed, sentExit, vm⟩ := r
     cases ev <;> (try cases booted) <;>
       simp [outOwn, recOwn, pre, settleOut, settles, «host::stopVm», «host::vmLive», «host::vmEnded»,
-        Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost», hn] at hinv hc hp ⊢ <;>
-      cases phase <;> cases vm <;> simp at hinv hc ⊢ <;> grind
+        Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost»] at hinv hc hp ⊢ <;>
+      cases phase <;> cases vm <;> simp at hinv hc ⊢ <;>
+        grind only [= List.mem_cons, = List.map_cons, ← List.not_mem_nil, = List.foldl_cons, = List.map_nil,
+          = List.foldl_nil]
   · obtain ⟨hi', hf', hr', he'⟩ := step_frame s e v p hid hpv (keys_nonneg hinv _ hid)
     simp only []
     rw [he', fold_silent _ v _ hr', hi', hf', hinv]
@@ -342,7 +344,7 @@ theorem invH_req {st st' : HostServerState} {e e' : HostRequestsState} {v i : In
   unfold «by_vm::inv_HostServer» «by_vm::inv_ToHost» at *
   have hvi : v ≠ i := fun e => hiv e.symm
   simp [recAt_eq, hr, hex, hend, hc, hf, hd, hk, hle, hvi] at h ⊢
-  grind (splits := 100)
+  grind (splits := 100) only
 
 
 set_option maxHeartbeats 2000000 in
@@ -366,9 +368,9 @@ theorem R_requests_holds : ∀ x0 x1 x2 x3, gen_view x3 = true →
       simp only [hm, hg, ite_true] at hinv ⊢
       generalize recAtR s.h.recs v = r at *
       obtain ⟨aborted, ce, dw, phase, removed, sentExit, vm⟩ := r
-      cases phase <;> cases vm <;> simp [«host::vmLive», «host::vmEnded»] at hinv ⊢ <;> grind
+      cases phase <;> cases vm <;> simp at hinv ⊢ <;> grind only
     · simp [recAtR, hm] at hinv ⊢
-      grind
+      grind only
   | ToHostMsg c =>
     have hrq : «host_server::receive_requests» s (.ToHostMsg c) =
         «host_server::sent» s («host::serve» («host_server::withRec» s.h (c2hId c)) c) := by
@@ -380,12 +382,12 @@ theorem R_requests_holds : ∀ x0 x1 x2 x3, gen_view x3 = true →
       · have := keys_nonneg hinv
         unfold «by_vm::inv_HostServer» «by_vm::inv_ToHost» at hinv
         simp [Bool.and_eq_true, Quint.Set.forall_eq_true] at hinv
-        grind
+        grind only
     have hex0 : s.h.exited = false := by
       unfold «by_vm::inv_HostServer» at hinv
       simp [«host_requests::accepts_requests»] at hacc
       simp [Bool.and_eq_true] at hinv
-      grind
+      grind only
     by_cases hiv : c2hId c = v
     · -- A request about the view: `serve`'s conditions decided first, then computed on its record.
       subst hiv
@@ -397,28 +399,28 @@ theorem R_requests_holds : ∀ x0 x1 x2 x3, gen_view x3 = true →
         simp only [c2hId] at *
         by_cases hl : i ≤ s.h.lastId <;>
           simp [hl, «host_server::receive_requests», «host_server::accepts_requests», «host::serve»,
-            «host::emit», «host::updRec», «host_server::sent», replies_eq, mem_confirms', mem_refuses',
+            «host::emit», «host::updRec», «host_server::sent»,
             «host_requests::accepts_requests», «host_requests::receive_requests», «by_vm::alpha_c2h»,
             Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost», recAt_eq, hg, hex0, hv0] at hinv hacc ⊢ <;>
           generalize recAtR s.h.recs i = r at * <;>
-          grind (splits := 100)
+          grind (splits := 100) only
       | Dispose i =>
         simp only [c2hId] at *
         by_cases hl : s.h.lastId < i
         · simp [hl, «host_server::receive_requests», «host_server::accepts_requests», «host::serve»,
-            «host::emit», «host::updRec», «host_server::sent», replies_eq, mem_confirms', mem_refuses',
+            «host::emit», «host_server::sent»,
             «host_requests::accepts_requests», «host_requests::receive_requests», «by_vm::alpha_c2h»,
-            Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost», recAt_eq, hg, hex0, hv0] at hinv hacc ⊢
+            Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost», recAt_eq, hex0] at hinv hacc ⊢
           generalize recAtR s.h.recs i = r at *
-          grind (splits := 100)
+          grind (splits := 100) only
         · by_cases hb : (recAtR s.h.recs i).phase ≠ HPhase.HNone ∧ (recAtR s.h.recs i).removed = false <;>
             simp [hl, hb, «host_server::receive_requests», «host_server::accepts_requests», «host::serve»,
-              «host::emit», «host::updRec», «host_server::sent», replies_eq, mem_confirms', mem_refuses',
+              «host::emit», «host::updRec», «host_server::sent»,
               «host_requests::accepts_requests», «host_requests::receive_requests», «by_vm::alpha_c2h»,
               Quint.List.foldl, «by_vm::alpha_h2c», «by_vm::inv_ToHost», recAt_eq, hg, hex0, hv0,
               «host::stopVm»] at hinv hacc ⊢ <;>
             generalize recAtR s.h.recs i = r at * <;>
-            grind (splits := 100)
+            grind (splits := 100) only
     · -- A request about another VM: the view sees nothing of it.
       have hnot : ∀ m ∈ («host::serve» («host_server::withRec» s.h (c2hId c)) c).out, h2cId m ≠ v :=
         fun m hm => by rw [ha.out m hm]; exact hiv
@@ -434,10 +436,11 @@ theorem R_requests_holds : ∀ x0 x1 x2 x3, gen_view x3 = true →
       have hle : ∀ x, x ∈ («host_requests::receive_requests» e (.ToHostMsg c)).leased ↔
           x = c2hId c ∨ x ∈ e.leased := by
         cases c <;> simp [«host_requests::receive_requests», «host_requests::accepts_requests», c2hId] at hacc ⊢
-        · grind
-        · grind
+        · grind only
+        · grind only
       have hd : v ∈ («host_requests::receive_requests» e (.ToHostMsg c)).disposed ↔ v ∈ e.disposed := by
-        cases c <;> simp [«host_requests::receive_requests», c2hId] at hvi ⊢ <;> grind
+        cases c <;> simp [«host_requests::receive_requests», c2hId] at hvi ⊢
+        all_goals grind only
       have hend : («host_requests::receive_requests» e (.ToHostMsg c)).ended = e.ended := by
         cases c <;> rfl
       have hinv' := invH_req (st := s) (st' := («host_server::sent» s

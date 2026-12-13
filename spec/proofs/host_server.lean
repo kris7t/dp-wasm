@@ -24,9 +24,16 @@ attribute [-simp] «host_server::recAt» «host_server::withRec»
 
 @[simp] theorem recAtR_withRec (h : Host) (i v : Int) :
     recAtR («host_server::withRec» h i).recs v = recAtR h.recs v := by
-  unfold «host_server::withRec» recAtR; split <;> simp_all
-  split <;> simp_all [Quint.Map.get_put]
-  grind
+  unfold «host_server::withRec»
+  split
+  · rfl
+  · -- A record never asked for, added: what `recAtR` read already.
+    rename_i hi
+    have hi' : i ∉ h.recs := fun h' => hi (by simpa using h')
+    unfold recAtR
+    by_cases hv : v = i
+    · subst hv; simp [hi']
+    · simp only [Quint.Map.mem_put, hv, false_or, Quint.Map.get_put_of_ne _ (Ne.symm hv)]
 
 @[simp] theorem get_withRec_self (h : Host) (i : Int) :
     Quint.Map.get («host_server::withRec» h i).recs i = recAtR h.recs i := by
@@ -34,7 +41,11 @@ attribute [-simp] «host_server::recAt» «host_server::withRec»
 
 @[simp] theorem recAtR_setBy (r : Std.ExtTreeMap Int HRec compare) (i v : Int) (f : HRec → HRec) :
     recAtR (Quint.Map.setBy r i f) v = if i = v then f (Quint.Map.get r i) else recAtR r v := by
-  unfold recAtR; by_cases h : i = v <;> simp_all; grind
+  unfold recAtR
+  by_cases h : i = v
+  · subst h; simp
+  · rw [ite_eq_right h]
+    simp only [Quint.Map.mem_setBy, Ne.symm h, false_or, Quint.Map.get_setBy_of_ne _ h]
 
 @[simp] theorem recAtR_mapBy (r : Std.ExtTreeMap Int HRec compare) (g : Int → HRec) (v : Int) :
     recAtR (Quint.Map.mapBy (Quint.Map.keys r) g) v = if v ∈ r then g v else «host::noRec» := by
@@ -45,7 +56,7 @@ attribute [-simp] «host_server::recAt» «host_server::withRec»
 
 /-- A record the map has is what `recAtR` reads: the steps read records with `get`, the invariant
 through `recAt`. -/
-@[grind =] theorem recAtR_of_mem {r : Std.ExtTreeMap Int HRec compare} {v : Int} (h : v ∈ r) :
+theorem recAtR_of_mem {r : Std.ExtTreeMap Int HRec compare} {v : Int} (h : v ∈ r) :
     recAtR r v = Quint.Map.get r v := by
   unfold recAtR; simp [h]
 
@@ -81,28 +92,86 @@ attribute [-simp] «host::settleRec»
 @[simp] theorem settleRec_exited (s : HS) (i : Int) : («host::settleRec» s i).h.exited = s.h.exited := by
   unfold «host::settleRec»; simp only []; split <;> (try split) <;> (try split) <;> rfl
 
+/-- `settleRec` unfolded: whether it settles the record, then its two confirmations. -/
+theorem settleRec_eq (s : HS) (i : Int) :
+    «host::settleRec» s i =
+      if settles (Quint.Map.get s.h.recs i) = true then
+        let r := Quint.Map.get s.h.recs i
+        let early := decide (r.vm ≠ HVm.HNoVm) && !r.sentExit
+        let s1 := «host::updRec» s i fun x => { x with removed := true }
+        let s2 := if r.disposeWaiting = true then «host::confirm» s1 i (H2C.DisposeOk i) early else s1
+        if decide (r.phase = HPhase.HRejected) = true then «host::confirm» s2 i (H2C.LeaseErr i) early else s2
+      else s := by
+  unfold «host::settleRec» «host::recOf»
+  dsimp only
+  by_cases hs : settles (Quint.Map.get s.h.recs i) = true
+  · rw [ite_eq_left hs, ite_eq_right (by unfold settles at hs; rw [hs]; exact Bool.false_ne_true)]
+  · have hf := Bool.eq_false_iff.mpr hs
+    unfold settles at hf
+    rw [ite_eq_right hs, ite_eq_left (by rw [hf]; rfl)]
+
+theorem confirm_out (x : HS) (i : Int) (m : H2C) (e : Bool) : («host::confirm» x i m e).out = x.out ++ [m] := rfl
+
+theorem confirm_recs (x : HS) (i : Int) (m : H2C) (e : Bool) :
+    («host::confirm» x i m e).h.recs = Quint.Map.setBy x.h.recs i fun y => { y with confirmedEarly := y.confirmedEarly || e } :=
+  rfl
+
+theorem updRec_out (x : HS) (i : Int) (f : HRec → HRec) : («host::updRec» x i f).out = x.out := rfl
+
+theorem updRec_recs (x : HS) (i : Int) (f : HRec → HRec) :
+    («host::updRec» x i f).h.recs = Quint.Map.setBy x.h.recs i f := rfl
+
 @[simp] theorem settleRec_out (s : HS) (i : Int) :
     («host::settleRec» s i).out = s.out ++ settleOut i (Quint.Map.get s.h.recs i) := by
-  unfold «host::settleRec» settleOut settles
-  simp only []
-  split <;> rename_i hd <;> simp_all <;> (try split) <;> (try split) <;> simp_all
-  all_goals grind
+  rw [settleRec_eq]
+  unfold settleOut
+  by_cases hs : settles (Quint.Map.get s.h.recs i) = true
+  · rw [ite_eq_left hs, ite_eq_left hs]
+    dsimp only
+    by_cases hrj : (Quint.Map.get s.h.recs i).phase = HPhase.HRejected <;>
+      by_cases hdw : (Quint.Map.get s.h.recs i).disposeWaiting = true <;>
+      simp only [hrj, hdw, ↓reduceIte, Bool.false_eq_true, decide_true, decide_false, confirm_out, updRec_out,
+        List.append_assoc, List.append_nil, List.nil_append]
+  · rw [ite_eq_right hs, ite_eq_right hs, List.append_nil]
+
+/-- Keys a map has stay as they are when one of them is updated. -/
+theorem mem_setBy_rec {m : Std.ExtTreeMap Int HRec compare} {i : Int} (f : HRec → HRec) (hi : i ∈ m) (k : Int) :
+    k ∈ Quint.Map.setBy m i f ↔ k ∈ m := by
+  rw [Quint.Map.mem_setBy]
+  exact ⟨fun h => h.elim (fun e => e ▸ hi) id, Or.inr⟩
 
 @[simp] theorem mem_settleRec (s : HS) (i v : Int) (hi : i ∈ s.h.recs) :
     v ∈ («host::settleRec» s i).h.recs ↔ v ∈ s.h.recs := by
-  unfold «host::settleRec»
-  simp only []
-  split <;> (try split) <;> (try split) <;> simp_all <;> grind
+  rw [settleRec_eq]
+  split
+  · dsimp only
+    split <;> split <;>
+      simp only [confirm_recs, updRec_recs, Quint.Map.mem_setBy, or_iff_right_of_imp (fun h : v = i => h ▸ hi)]
+  · exact .rfl
 
 @[simp] theorem recAtR_settleRec (s : HS) (i v : Int) (hi : i ∈ s.h.recs) :
     recAtR («host::settleRec» s i).h.recs v =
       if i = v then settleOne (Quint.Map.get s.h.recs i) else recAtR s.h.recs v := by
-  unfold «host::settleRec» settleOne settles
-  simp only []
-  by_cases hv : i = v
-  · subst hv
-    split <;> rename_i hd <;> simp_all [recAtR] <;> (try split) <;> (try split) <;> simp_all <;> grind
-  · split <;> (try split) <;> (try split) <;> simp_all
+  rw [settleRec_eq]
+  unfold settleOne
+  by_cases hs : settles (Quint.Map.get s.h.recs i) = true
+  · rw [ite_eq_left hs]
+    dsimp only
+    by_cases hv : i = v
+    · -- The record settled: removed, confirmed early if a confirmation went out before its exit.
+      subst hv
+      rw [ite_eq_left rfl, ite_eq_left hs]
+      by_cases hrj : (Quint.Map.get s.h.recs i).phase = HPhase.HRejected <;>
+        by_cases hdw : (Quint.Map.get s.h.recs i).disposeWaiting = true <;>
+        simp only [hrj, hdw, ↓reduceIte, Bool.false_eq_true, confirm_recs, updRec_recs, recAtR_setBy,
+          Quint.Map.get_setBy_self, decide_true, decide_false, Bool.false_or, Bool.true_and,
+          Bool.false_and, Bool.or_false, Bool.or_assoc, Bool.or_self]
+    · rw [ite_eq_right hv]
+      split <;> split <;> simp only [confirm_recs, updRec_recs, recAtR_setBy, hv, ↓reduceIte]
+  · rw [ite_eq_right hs]
+    by_cases hv : i = v
+    · subst hv; rw [ite_eq_left rfl, ite_eq_right hs, recAtR_of_mem hi]
+    · rw [ite_eq_right hv]
 
 attribute [simp] settles settleOut
 
@@ -121,12 +190,12 @@ attribute [simp] settles settleOut
 @[simp] theorem settleOne_removed (r : HRec) : (settleOne r).removed = (settles r || r.removed) := by
   unfold settleOne
   by_cases h : settles r = true
-  · rw [if_pos h, h]; rfl
-  · rw [if_neg h, Bool.eq_false_iff.mpr h]; rfl
+  · rw [ite_eq_left h, h]; rfl
+  · rw [ite_eq_right h, Bool.eq_false_iff.mpr h]; rfl
 @[simp] theorem settleOne_confirmedEarly (r : HRec) :
     (settleOne r).confirmedEarly = (r.confirmedEarly || (settles r &&
       ((r.disposeWaiting || decide (r.phase = HPhase.HRejected)) && (decide (r.vm ≠ HVm.HNoVm) && !r.sentExit)))) := by
   unfold settleOne
   by_cases h : settles r = true
-  · rw [if_pos h, h]; rfl
-  · rw [if_neg h, Bool.eq_false_iff.mpr h]; simp only [Bool.false_and, Bool.or_false]
+  · rw [ite_eq_left h, h]; rfl
+  · rw [ite_eq_right h, Bool.eq_false_iff.mpr h]; simp only [Bool.false_and, Bool.or_false]
