@@ -58,6 +58,14 @@ theorem Finds.congr {a b : Session} {v : Int} (h : Finds b v) (hs : SameVms a b)
   refs w hw := by rw [hs.ref]; exact h.refs w ((hs.mem w).mp hw)
   unique w hw he := by rw [hs.vmIdOf]; rw [hs.ref] at he; exact h.unique w ((hs.mem w).mp hw) he
 
+/-- A VM of the session is lease `v`'s exactly if it is the one its entry names. -/
+theorem Finds.ref_iff {s : Session} {v id : Int} (hf : Finds s v) (hid : id ∈ vmIds s) :
+    (Quint.Map.get s.vms id).ref = v ↔ id = vmIdOf s v := by
+  refine ⟨hf.unique id hid, fun e => ?_⟩
+  rcases hf.entries.cases v with h | ⟨_, h⟩
+  · have := ((mem_vmIds_iff _ _).mp hid).2.1; omega
+  · rw [e]; exact h
+
 /-! ## The invariant, fact by fact -/
 
 /-- `inv_HostSession` at view `v`, as named facts. -/
@@ -198,6 +206,18 @@ theorem vmOfLease_none (s : Session) (v : Int) (h : vmIdOf s v < 0) :
   unfold «host_session::vmOfLease»
   dsimp only
   rw [ite_eq_left (by simp only [decide_eq_true_eq]; exact h)]
+
+/-- The view reads the record its lease's entry names, which it ignores if there is none. -/
+theorem A_get (st : SessionState) (s : Session) (c : Bool) (v : Int) :
+    A st s c v =
+      { asked := decide (vmIdOf s v ≥ 0), givenUp := Quint.Set.mem v st.gaveUp,
+        answered := decide (vmIdOf s v ≥ 0) && decide ((Quint.Map.get s.vms (vmIdOf s v)).lease ≠ .LPending),
+        exitReported := decide (vmIdOf s v ≥ 0) && decide ((Quint.Map.get s.vms (vmIdOf s v)).exit ≠ .NoExit),
+        closed := c, stopped := decide (s.ending = .Stopped), lostReported := s.lostReported } := by
+  rw [A_def]
+  by_cases h : 0 ≤ vmIdOf s v
+  · rw [vmOfLease_eq s v h]
+  · simp [ge_iff_le, h]
 
 /-- A session with the same VMs finds the same VM of each lease. -/
 theorem vmIdOf_vms {s s' : Session} (hv : s'.vms = s.vms) (hn : s'.nextId = s.nextId) (hi : s'.ids = s.ids)
@@ -427,134 +447,137 @@ theorem markExited_silent (x : SS) (id : Int) (r : Reason) (hid : id ∈ vmIds x
   rw [ite_eq_right (by simp [«host_session::vmOf», hne]; exact (mem_vmIds_iff _ _).mp hid)]
   rfl
 
-/-- `settle`'s fold, as view `v` sees it: VMs and refs as they were; the part of the batch about `v` is
-empty, its VM's lease as it was, or the one failure of its pending lease; likewise its VM's end. -/
-structure SettleInv (x : SS) (v : Int) (acc : Rec_rejections_st) : Prop where
+/-- What `settle`'s fold keeps: the skeleton, how the host ends, what was told, and each failure's lease one
+there could be. -/
+structure SettleKeeps (x : SS) (acc : Rec_rejections_st) : Prop where
   skel : Skel acc.st.s { x.s with rejected := [] }
   ending : acc.st.s.ending = x.s.ending
   lost : acc.st.s.lostReported = x.s.lostReported
   posts : jobsOf acc.st.posts = jobsOf x.posts
   refs : ∀ e ∈ acc.rejections, 0 ≤ «messages::rejectionRef» e
-  leases : ((mine v acc.rejections).leases = [] ∧
-      (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).lease = (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease) ∨
-    (0 ≤ vmIdOf x.s v ∧ (mine v acc.rejections).leases = [failureOf x.s] ∧
-      (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease = .LPending ∧
-      (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).lease = .LFailed (failureOf x.s))
-  exits : ((mine v acc.rejections).exits = [] ∧
-      (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).exit = (Quint.Map.get x.s.vms (vmIdOf x.s v)).exit) ∨
-    (0 ≤ vmIdOf x.s v ∧ (mine v acc.rejections).exits = [reasonOf x.s] ∧
-      (Quint.Map.get x.s.vms (vmIdOf x.s v)).exit = .NoExit ∧
-      (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).exit = .Ended (reasonOf x.s))
 
-theorem settleInv_start (x : SS) (v : Int) : SettleInv x v (settleStart x) :=
-  ⟨⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl,
-    fun _ h => absurd h List.not_mem_nil, .inl ⟨rfl, rfl⟩, .inl ⟨rfl, rfl⟩⟩
+/-- A failed request's handler, on the record of the VM it is about and the part of the batch of view `v`. -/
+def settleLocal (x : SS) (b : SVm × LeaseRejections) (req : Req) : SVm × LeaseRejections :=
+  match req with
+  | .LeaseReq _ =>
+    if b.1.lease = .LPending then ({ b.1 with lease := .LFailed (failureOf x.s) }, { b.2 with leases := b.2.leases ++ [failureOf x.s] })
+    else b
+  | .DisposeReq _ =>
+    if b.1.exit = .NoExit then ({ b.1 with exit := .Ended (reasonOf x.s) }, { b.2 with exits := b.2.exits ++ [reasonOf x.s] })
+    else b
 
-/-- A VM of the session other than lease `v`'s. -/
-theorem ne_vmIdOf' {s : Session} {v id : Int} (he : Entries s) (hid : id ∈ vmIds s)
-    (hv : (Quint.Map.get s.vms id).ref ≠ v) : id ≠ vmIdOf s v := by
-  intro e
-  rcases he.cases v with h1 | ⟨_, h2⟩
-  · have := ((mem_vmIds_iff _ _).mp hid).2.1; omega
-  · exact hv (e ▸ h2)
-
-theorem settleInv_step (x : SS) (v : Int) (acc : Rec_rejections_st) (req : Req)
-    (hf : Finds x.s v) (hreq : reqId req ∈ vmIds x.s)
-    (h : SettleInv x v acc) : SettleInv x v (settleStep x acc req) := by
-  -- The VMs of `acc` are those of `x`, of the same leases.
-  have hids : ∀ k, k ∈ vmIds acc.st.s ↔ k ∈ vmIds x.s := fun k => by
-    rw [mem_vmIds_iff, mem_vmIds_iff, h.skel.keys k, h.skel.nextId]
+/-- `settle`'s step, as view `v` sees it: the record of its VM and its part of the batch change only by a
+request about its VM, as `settleLocal` says. -/
+theorem settleStep_view (x : SS) (v : Int) (acc : Rec_rejections_st) (req : Req) (hf : Finds x.s v)
+    (hreq : reqId req ∈ vmIds x.s) (h : SettleKeeps x acc) :
+    SettleKeeps x (settleStep x acc req) ∧
+      (Quint.Map.get (settleStep x acc req).st.s.vms (vmIdOf x.s v), mine v (settleStep x acc req).rejections) =
+        if decide (reqId req = vmIdOf x.s v) then
+          settleLocal x (Quint.Map.get acc.st.s.vms (vmIdOf x.s v), mine v acc.rejections) req
+        else (Quint.Map.get acc.st.s.vms (vmIdOf x.s v), mine v acc.rejections) := by
+  have hk : reqId req ∈ acc.st.s.vms := (h.skel.keys _).mpr (mem_vmIds hreq)
+  have href : (Quint.Map.get acc.st.s.vms (reqId req)).ref = (Quint.Map.get x.s.vms (reqId req)).ref := h.skel.ref _
+  have hiff := hf.ref_iff hreq
+  -- Updating the request's VM by `g`, and telling it: the view's record and part as `settleLocal` says.
+  have hupd : ∀ (g : SVm → SVm) (e : Rejection), (∀ y, (g y).ref = y.ref) → (∀ y, (g y).disposing = y.disposing) →
+      «messages::rejectionRef» e = (Quint.Map.get acc.st.s.vms (reqId req)).ref →
+      SettleKeeps x { rejections := acc.rejections ++ [e], st := «host_session::updVm» acc.st (reqId req) g } ∧
+      (Quint.Map.get (Quint.Map.setBy acc.st.s.vms (reqId req) g) (vmIdOf x.s v), mine v (acc.rejections ++ [e])) =
+        if decide (reqId req = vmIdOf x.s v) then (g (Quint.Map.get acc.st.s.vms (reqId req)), mineStep v (mine v acc.rejections) e)
+        else (Quint.Map.get acc.st.s.vms (vmIdOf x.s v), mine v acc.rejections) := by
+    intro g e hgr hgd he
+    refine ⟨⟨(skel_updVm _ _ _ hk hgd hgr).trans h.skel, h.ending, h.lost, h.posts, fun e' he' => ?_⟩, ?_⟩
+    · rcases List.mem_append.mp he' with he' | he'
+      · exact h.refs e' he'
+      · rw [List.mem_singleton.mp he', he, href]; exact hf.refs _ hreq
+    · rw [Quint.Map.get_setBy, mine_snoc]
+      by_cases e' : reqId req = vmIdOf x.s v
+      · rw [ite_eq_left e', ite_eq_left (decide_eq_true e')]
+      · rw [ite_eq_right e', ite_eq_right (by simpa using e')]
+        congr 1
+        cases e <;> simp only [mineStep] <;> rw [ite_eq_right] <;> simp only [decide_eq_true_eq] <;>
+          (intro h'; apply e'; rw [← hiff, ← href, ← h']; exact he.symm)
   cases req with
   | LeaseReq id =>
-    have hid : id ∈ vmIds x.s := hreq
+    simp only [reqId] at hk href hiff hupd ⊢
     simp only [settleStep, «host_session::vmOf»]
     split
     · rename_i hp
-      have hp : (Quint.Map.get acc.st.s.vms id).lease = .LPending := of_decide_eq_true hp
-      let y := «host_session::updVm» acc.st id fun y => { y with lease := .LFailed (failureOf x.s) }
-      have hsk : Skel y.s acc.st.s := skel_updVm _ _ _ (mem_vmIds ((hids id).mpr hid)) (fun _ => rfl) (fun _ => rfl)
-      have hget : ∀ k, Quint.Map.get y.s.vms k = if id = k then
-          { Quint.Map.get acc.st.s.vms id with lease := .LFailed (failureOf x.s) } else Quint.Map.get acc.st.s.vms k :=
-        fun k => Quint.Map.get_setBy _ _ _ _
-      have href : (Quint.Map.get acc.st.s.vms id).ref = (Quint.Map.get x.s.vms id).ref := h.skel.ref id
-      refine ⟨hsk.trans h.skel, h.ending, h.lost, h.posts, ?_, ?_, ?_⟩
-      · intro e he
-        rcases List.mem_append.mp he with he | he
-        · exact h.refs e he
-        · rw [List.mem_singleton.mp he]; show 0 ≤ (Quint.Map.get acc.st.s.vms id).ref; rw [href]; exact hf.refs id hid
-      · show ((mine v (acc.rejections ++ _)).leases = [] ∧ (Quint.Map.get y.s.vms _).lease = _) ∨ _
-        rw [mine_snoc]
-        by_cases hv : (Quint.Map.get x.s.vms id).ref = v
-        · -- The view's lease: failed now, as it was pending, and not failed before.
-          have hw : id = vmIdOf x.s v := hf.unique id hid hv
-          have hw0 : 0 ≤ vmIdOf x.s v := hw ▸ ((mem_vmIds_iff _ _).mp hid).2.1
-          rcases h.leases with ⟨hl, hle⟩ | ⟨_, _, _, hl4⟩
-          · refine .inr ⟨hw0, ?_, ?_, ?_⟩
-            · simp only [mineStep, href, hv, decide_true, ↓reduceIte, hl, List.nil_append]
-            · rw [← hle, ← hw]; exact hp
-            · rw [hget, ← hw, ite_eq_left rfl]
-          · rw [← hw] at hl4; rw [hl4] at hp; exact absurd hp (by simp)
-        · -- Another lease's: nothing to the view.
-          have hne : id ≠ vmIdOf x.s v := ne_vmIdOf' hf.entries hid hv
-          simp only [mineStep, href, hv, decide_false, Bool.false_eq_true, ↓reduceIte]
-          rw [hget, ite_eq_right hne]
-          exact h.leases
-      · show ((mine v (acc.rejections ++ _)).exits = [] ∧ (Quint.Map.get y.s.vms _).exit = _) ∨ _
-        rw [mine_snoc]
-        have hm : ∀ e, (mineStep v (mine v acc.rejections) (.RFailed e)).exits = (mine v acc.rejections).exits := by
-          intro e; simp only [mineStep]; split <;> rfl
-        have hx : (Quint.Map.get y.s.vms (vmIdOf x.s v)).exit = (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).exit := by
-          rw [hget]; split
-          · rename_i e; rw [← e]
-          · rfl
-        rw [hm, hx]
-        exact h.exits
-    · exact h
+      obtain ⟨h1, h2⟩ := hupd (fun y => { y with lease := .LFailed (failureOf x.s) })
+        (.RFailed { failure := failureOf x.s, id := (Quint.Map.get acc.st.s.vms id).ref }) (fun _ => rfl) (fun _ => rfl) rfl
+      refine ⟨h1, h2.trans ?_⟩
+      by_cases e' : id = vmIdOf x.s v
+      · rw [← e']; simp [settleLocal, of_decide_eq_true hp, mineStep, href.trans (hiff.mpr e')]
+      · simp [e']
+    · rename_i hp
+      refine ⟨h, ?_⟩
+      by_cases e' : id = vmIdOf x.s v
+      · rw [← e']; simp [settleLocal, show ¬ (Quint.Map.get acc.st.s.vms id).lease = .LPending from fun h => hp (decide_eq_true h)]
+      · simp [e']
   | DisposeReq id =>
-    have hid : id ∈ vmIds x.s := hreq
+    simp only [reqId] at hk href hiff hupd ⊢
     simp only [settleStep, «host_session::vmOf»]
     split
     · rename_i hp
-      have hp : (Quint.Map.get acc.st.s.vms id).exit = .NoExit := of_decide_eq_true hp
-      rw [markExited_silent _ _ _ ((hids id).mpr hid) hp]
-      let y := «host_session::updVm» acc.st id fun y => { y with exit := .Ended (reasonOf x.s) }
-      have hsk : Skel y.s acc.st.s := skel_updVm _ _ _ (mem_vmIds ((hids id).mpr hid)) (fun _ => rfl) (fun _ => rfl)
-      have hget : ∀ k, Quint.Map.get y.s.vms k = if id = k then
-          { Quint.Map.get acc.st.s.vms id with exit := .Ended (reasonOf x.s) } else Quint.Map.get acc.st.s.vms k :=
-        fun k => Quint.Map.get_setBy _ _ _ _
-      have href : (Quint.Map.get acc.st.s.vms id).ref = (Quint.Map.get x.s.vms id).ref := h.skel.ref id
-      refine ⟨hsk.trans h.skel, h.ending, h.lost, h.posts, ?_, ?_, ?_⟩
-      · intro e he
-        rcases List.mem_append.mp he with he | he
-        · exact h.refs e he
-        · rw [List.mem_singleton.mp he]; show 0 ≤ (Quint.Map.get acc.st.s.vms id).ref; rw [href]; exact hf.refs id hid
-      · show ((mine v (acc.rejections ++ _)).leases = [] ∧ (Quint.Map.get y.s.vms _).lease = _) ∨ _
-        rw [mine_snoc]
-        have hm : ∀ e, (mineStep v (mine v acc.rejections) (.RExited e)).leases = (mine v acc.rejections).leases := by
-          intro e; simp only [mineStep]; split <;> rfl
-        have hx : (Quint.Map.get y.s.vms (vmIdOf x.s v)).lease = (Quint.Map.get acc.st.s.vms (vmIdOf x.s v)).lease := by
-          rw [hget]; split
-          · rename_i e; rw [← e]
-          · rfl
-        rw [hm, hx]
-        exact h.leases
-      · show ((mine v (acc.rejections ++ _)).exits = [] ∧ (Quint.Map.get y.s.vms _).exit = _) ∨ _
-        rw [mine_snoc]
-        by_cases hv : (Quint.Map.get x.s.vms id).ref = v
-        · -- The view's VM: ended now, as it had not, and not before.
-          have hw : id = vmIdOf x.s v := hf.unique id hid hv
-          have hw0 : 0 ≤ vmIdOf x.s v := hw ▸ ((mem_vmIds_iff _ _).mp hid).2.1
-          rcases h.exits with ⟨hl, hle⟩ | ⟨_, _, _, hl4⟩
-          · refine .inr ⟨hw0, ?_, ?_, ?_⟩
-            · simp only [mineStep, href, hv, decide_true, ↓reduceIte, hl, List.nil_append]
-            · rw [← hle, ← hw]; exact hp
-            · rw [hget, ← hw, ite_eq_left rfl]
-          · rw [← hw] at hl4; rw [hl4] at hp; exact absurd hp (by simp)
-        · have hne : id ≠ vmIdOf x.s v := ne_vmIdOf' hf.entries hid hv
-          simp only [mineStep, href, hv, decide_false, Bool.false_eq_true, ↓reduceIte]
-          rw [hget, ite_eq_right hne]
-          exact h.exits
-    · exact h
+      rw [markExited_silent _ _ _ ((h.skel.vmIds id).mpr hreq) (of_decide_eq_true hp)]
+      obtain ⟨h1, h2⟩ := hupd (fun y => { y with exit := .Ended (reasonOf x.s) })
+        (.RExited { id := (Quint.Map.get acc.st.s.vms id).ref, reason := reasonOf x.s }) (fun _ => rfl) (fun _ => rfl) rfl
+      refine ⟨h1, h2.trans ?_⟩
+      by_cases e' : id = vmIdOf x.s v
+      · rw [← e']; simp [settleLocal, of_decide_eq_true hp, mineStep, href.trans (hiff.mpr e')]
+      · simp [e']
+    · rename_i hp
+      refine ⟨h, ?_⟩
+      by_cases e' : id = vmIdOf x.s v
+      · rw [← e']; simp [settleLocal, show ¬ (Quint.Map.get acc.st.s.vms id).exit = .NoExit from fun h => hp (decide_eq_true h)]
+      · simp [e']
+
+def isLeaseReq (req : Req) : Bool := match req with | .LeaseReq _ => true | .DisposeReq _ => false
+
+/-- The handlers of the failed requests about one VM: its lease fails if one was a lease and it was pending,
+its VM ends if one was a disposal and it had not, and each is told once. -/
+theorem settleLocal_fold (x : SS) (l : List Req) : ∀ (vm : SVm) (m : LeaseRejections),
+    l.foldl (settleLocal x) (vm, m) =
+      ({ vm with lease := if l.any isLeaseReq ∧ vm.lease = .LPending then .LFailed (failureOf x.s) else vm.lease,
+                 exit := if l.any (!isLeaseReq ·) ∧ vm.exit = .NoExit then .Ended (reasonOf x.s) else vm.exit },
+       { leases := m.leases ++ (if l.any isLeaseReq ∧ vm.lease = .LPending then [failureOf x.s] else []),
+         exits := m.exits ++ (if l.any (!isLeaseReq ·) ∧ vm.exit = .NoExit then [reasonOf x.s] else []) }) := by
+  induction l with
+  | nil => intro vm m; simp
+  | cons r l ih =>
+    intro vm m
+    rw [List.foldl_cons]
+    cases r <;> simp only [settleLocal] <;> split <;> rw [ih] <;> simp_all [isLeaseReq]
+
+/-- `settle`'s fold, as view `v` sees it: what it keeps, and its VM's record and its part of the batch, from
+whether a lease (`L`), and a disposal (`D`), of its VM failed. -/
+theorem settle_fold (x : SS) (v : Int) (hf : Finds x.s v) (hrej : ∀ req ∈ x.s.rejected, reqId req ∈ vmIds x.s) :
+    SettleKeeps x (Quint.List.foldl x.s.rejected (settleStart x) (settleStep x)) ∧
+    ∃ L D : Bool, (¬ 0 ≤ vmIdOf x.s v → L = false ∧ D = false) ∧
+      Quint.Map.get (Quint.List.foldl x.s.rejected (settleStart x) (settleStep x)).st.s.vms (vmIdOf x.s v) =
+        { Quint.Map.get x.s.vms (vmIdOf x.s v) with
+          lease := if L = true ∧ (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease = .LPending then .LFailed (failureOf x.s)
+            else (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease,
+          exit := if D = true ∧ (Quint.Map.get x.s.vms (vmIdOf x.s v)).exit = .NoExit then .Ended (reasonOf x.s)
+            else (Quint.Map.get x.s.vms (vmIdOf x.s v)).exit } ∧
+      mine v (Quint.List.foldl x.s.rejected (settleStart x) (settleStep x)).rejections =
+        { leases := [] ++ (if L = true ∧ (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease = .LPending then [failureOf x.s] else []),
+          exits := [] ++ (if D = true ∧ (Quint.Map.get x.s.vms (vmIdOf x.s v)).exit = .NoExit then [reasonOf x.s] else []) } := by
+  have h0 : SettleKeeps x (settleStart x) := ⟨Skel.rfl' _, rfl, rfl, rfl, fun _ h => absurd h List.not_mem_nil⟩
+  refine ⟨foldl_induction (P := SettleKeeps x) h0 fun acc req hreq h => (settleStep_view x v acc req hf (hrej req hreq) h).1, ?_⟩
+  have hV := Quint.List.foldl_view
+    (π := fun acc : Rec_rejections_st => (Quint.Map.get acc.st.s.vms (vmIdOf x.s v), mine v acc.rejections))
+    (g := settleLocal x) (I := SettleKeeps x) (fun req => decide (reqId req = vmIdOf x.s v)) x.s.rejected
+    (fun acc req hreq h => (settleStep_view x v acc req hf (hrej req hreq) h).1)
+    (fun acc req hreq h => (settleStep_view x v acc req hf (hrej req hreq) h).2) (settleStart x) h0
+  rw [show (Quint.Map.get (settleStart x).st.s.vms (vmIdOf x.s v), mine v (settleStart x).rejections) =
+    (Quint.Map.get x.s.vms (vmIdOf x.s v), ⟨[], []⟩) from rfl, settleLocal_fold] at hV
+  obtain ⟨hvm, hm⟩ := Prod.mk.inj hV
+  refine ⟨_, _, fun hi => ?_, hvm, hm⟩
+  -- No request is about a VM the view hasn't.
+  have : (x.s.rejected.filter fun req => decide (reqId req = vmIdOf x.s v)) = [] := List.filter_eq_nil_iff.mpr fun req hr he => by
+    have := ((mem_vmIds_iff _ _).mp (hrej req hr)).2.1; simp at he; omega
+  rw [this]; exact ⟨rfl, rfl⟩
 
 /-- `settle`: the batch tells each view the failure of its lease, and its VM's end, if it was among the
 requests that failed, and only once the channel closed. -/
@@ -563,74 +586,45 @@ theorem told_sSettle (st : SessionState) (c : Bool) (v : Int) (x : SS)
     (hrej : ∀ req ∈ x.s.rejected, reqId req ∈ vmIds x.s) (hc : x.s.rejected ≠ [] → c = true)
     (hg : Quint.Set.mem v st.gaveUp = true → («host_session::vmOfLease» x.s v).lease ≠ .LPending) :
     Told st c v x («host_session::sSettle» x) := by
-  have hP : SettleInv x v (Quint.List.foldl x.s.rejected (settleStart x) (settleStep x)) :=
-    foldl_induction (P := SettleInv x v) (settleInv_start x v)
-      (fun acc req hreq h => settleInv_step x v acc req hf (hrej req hreq) h)
+  obtain ⟨hK, L, D, hnone, hvm, hm⟩ := settle_fold x v hf hrej
+  obtain ⟨i, hi_eq⟩ : ∃ i, i = vmIdOf x.s v := ⟨_, rfl⟩
+  rw [← hi_eq] at hnone hvm hm
   rw [sSettle_eq]
-  generalize hd : Quint.List.foldl x.s.rejected (settleStart x) (settleStep x) = d at hP ⊢
-  have hidv : vmIdOf d.st.s v = vmIdOf x.s v := (hP.skel.vmIdOf v).trans (vmIdOf_vms rfl rfl rfl v)
-  -- Nothing about the view in the batch: its VM as it was.
-  have hsame : (mine v d.rejections).leases = [] → (mine v d.rejections).exits = [] →
-      A st d.st.s c v = A st x.s c v := fun hl he => by
-    refine A_congr hidv (fun _ => ⟨?_, ?_⟩) hP.ending hP.lost
-    · rcases hP.leases with ⟨_, h⟩ | ⟨_, h, _⟩
-      · exact h
-      · rw [hl] at h; exact absurd h (by simp)
-    · rcases hP.exits with ⟨_, h⟩ | ⟨_, h, _⟩
-      · exact h
-      · rw [he] at h; exact absurd h (by simp)
+  generalize hd : Quint.List.foldl x.s.rejected (settleStart x) (settleStep x) = d at hK hvm hm ⊢
+  have hidv : vmIdOf d.st.s v = i := ((hK.skel.vmIdOf v).trans (vmIdOf_vms rfl rfl rfl v)).trans hi_eq.symm
   split
   · -- Told in one batch: the channel closed, as requests failed.
     rename_i hlen
     have hne : x.s.rejected ≠ [] := fun h => by
       rw [← hd, h] at hlen; simp [Quint.List.foldl, settleStart, Quint.List.length_eq] at hlen
     have hct := hc hne
-    refine ⟨[.JRejected d.rejections], by rw [«host_session::post», jobsOf_post, hP.posts], ?_⟩
+    refine ⟨[.JRejected d.rejections], by rw [«host_session::post», jobsOf_post, hK.posts], ?_⟩
     show Quint.List.foldl _ _ (tell v) = { k := A st d.st.s c v, ok := true }
-    simp only [Quint.List.foldl, List.foldl, tell_eq, alpha_rejected, anyNegative_false _ hP.refs, Bool.false_eq_true,
-      ↓reduceIte]
-    -- The view's lease was not given up, if it is failed now.
-    have hgv : (Quint.Map.get x.s.vms (vmIdOf x.s v)).lease = .LPending → 0 ≤ vmIdOf x.s v → v ∉ st.gaveUp :=
-      fun hlp hw0 h => hg (by simp [h]) (by rw [vmOfLease_eq _ _ hw0]; exact hlp)
-    have hA : 0 ≤ vmIdOf x.s v → A st d.st.s c v =
-        { asked := true, givenUp := Quint.Set.mem v st.gaveUp,
-          answered := decide ((Quint.Map.get d.st.s.vms (vmIdOf x.s v)).lease ≠ .LPending),
-          exitReported := decide ((Quint.Map.get d.st.s.vms (vmIdOf x.s v)).exit ≠ .NoExit),
-          closed := c, stopped := decide (x.s.ending = .Stopped), lostReported := x.s.lostReported } := fun hw0 => by
-      rw [A_def, vmOfLease_eq d.st.s v (by rw [hidv]; exact hw0), hidv, hP.ending, hP.lost]
-      simp [hw0]
-    have hAx : 0 ≤ vmIdOf x.s v → A st x.s c v =
-        { asked := true, givenUp := Quint.Set.mem v st.gaveUp,
-          answered := decide ((Quint.Map.get x.s.vms (vmIdOf x.s v)).lease ≠ .LPending),
-          exitReported := decide ((Quint.Map.get x.s.vms (vmIdOf x.s v)).exit ≠ .NoExit),
-          closed := c, stopped := decide (x.s.ending = .Stopped), lostReported := x.s.lostReported } := fun hw0 => by
-      rw [A_def, vmOfLease_eq x.s v hw0]
-      simp [hw0]
-    rcases hP.leases with ⟨hl, hle⟩ | ⟨hw0, hl, hlp, hlf⟩ <;> rcases hP.exits with ⟨he, hee⟩ | ⟨hw0, he, hep, hef⟩
-    · -- Nothing about the view.
-      simp only [hl, he, Quint.List.length_eq, List.length_nil, Int.natCast_zero, Int.add_zero, decide_true,
-        ↓reduceIte, List.foldl]
-      rw [hsame hl he]
-    · -- Its VM's end.
-      rw [hA hw0, hAx hw0, hle, hef, hep]
-      simp [List.foldl, step1, hl, he, «by_lease_session::may_toJob», «by_lease_session::send_toJob»,
-        «by_lease_session::closedReason», hct, reasonOf, Quint.List.length_eq]
-    · -- Its lease's failure.
-      rw [hA hw0, hAx hw0, hlf, hee, hlp]
-      simp [List.foldl, step1, hl, he, «by_lease_session::may_toJob», «by_lease_session::send_toJob»,
-        «by_lease_session::closedFailure», «by_lease_session::answerable», hct, hgv hlp hw0, failureOf,
-        Quint.List.length_eq]
-    · -- Both.
-      rw [hA hw0, hAx hw0, hlf, hef, hlp, hep]
-      simp [List.foldl, step1, hl, he, «by_lease_session::may_toJob», «by_lease_session::send_toJob»,
-        «by_lease_session::closedFailure», «by_lease_session::closedReason», «by_lease_session::answerable», hct,
-        hgv hlp hw0, failureOf, reasonOf, Quint.List.length_eq]
+    rw [A_get, A_get, hidv, ← hi_eq, hvm, hK.ending, hK.lost]
+    simp only [Quint.List.foldl, List.foldl, tell_eq, alpha_rejected, anyNegative_false _ hK.refs, Bool.false_eq_true,
+      ↓reduceIte, hm]
+    have hgv : (Quint.Map.get x.s.vms i).lease = .LPending → 0 ≤ i → v ∉ st.gaveUp :=
+      fun hlp hw0 h => hg (by simp [h]) (by rw [hi_eq] at hw0 hlp; rw [vmOfLease_eq _ _ hw0]; exact hlp)
+    by_cases hi : 0 ≤ i
+    · have hgv' : L = true ∧ (Quint.Map.get x.s.vms i).lease = .LPending → v ∉ st.gaveUp := fun h => hgv h.2 hi
+      by_cases hl : L = true ∧ (Quint.Map.get x.s.vms i).lease = .LPending <;>
+        by_cases he : D = true ∧ (Quint.Map.get x.s.vms i).exit = .NoExit <;>
+        simp [hl, he, hi, hct, hgv', List.foldl, step1, «by_lease_session::may_toJob», «by_lease_session::send_toJob»,
+          «by_lease_session::closedFailure», «by_lease_session::closedReason», «by_lease_session::answerable»,
+          failureOf, reasonOf, Quint.List.length_eq]
+    · obtain ⟨h1, h2⟩ := hnone hi
+      simp [h1, h2, hi, Quint.List.length_eq]
   · -- Nothing told: no request failed.
     rename_i hlen
     have hnil : d.rejections = [] := by
       simp only [Quint.List.length_eq, gt_iff_lt, decide_eq_true_eq, Int.natCast_pos, Nat.pos_iff_ne_zero] at hlen
       exact List.eq_nil_of_length_eq_zero (Classical.not_not.mp hlen)
-    exact Told.same (by rw [hP.posts]) (hsame (by rw [hnil]; rfl) (by rw [hnil]; rfl))
+    refine Told.same (by rw [hK.posts]) ?_
+    rw [A_get, A_get, hidv, ← hi_eq, hvm, hK.ending, hK.lost]
+    have hLD : ¬ (L = true ∧ (Quint.Map.get x.s.vms i).lease = .LPending) ∧
+        ¬ (D = true ∧ (Quint.Map.get x.s.vms i).exit = .NoExit) := by
+      rw [hnil] at hm; simp [mine, Quint.List.foldl] at hm; exact ⟨fun h => by simp [h] at hm, fun h => by simp [h] at hm⟩
+    simp [hLD.1, hLD.2]
 
 /-! ## Ending the host -/
 
@@ -950,9 +944,7 @@ theorem settle_holds (st : SessionState) (rest : List SMsg) {job : JobRequestsSt
   have hq := tame_sSettle x0
   obtain ⟨hst, hout⟩ := stepOnWith_tame { st with own := rest } { st.s with rejected := [] } _ _ hq
   have htj := stepOnWith_toJob { st with own := rest } («host_session::sSettle» x0)
-  have hP : SettleInv x0 v (Quint.List.foldl x0.s.rejected (settleStart x0) (settleStep x0)) :=
-    foldl_induction (P := SettleInv x0 v) (settleInv_start x0 v)
-      (fun acc req hreq h => settleInv_step x0 v acc req hI.finds (hI.rejectedOk req hreq) h)
+  obtain ⟨hP, L, D, -, hvm, -⟩ := settle_fold x0 v hI.finds hI.rejectedOk
   have hss := sSettle_s x0
   have hg := hq.grows
   -- Its VMs: those it had, the failed requests being about some of them.
@@ -979,9 +971,8 @@ theorem settle_holds (st : SessionState) (rest : List SMsg) {job : JobRequestsSt
       by_cases hw : 0 ≤ vmIdOf st.s v
       · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv, hss]
         rw [vmOfLease_eq _ v hw] at hb
-        rcases hP.leases with ⟨_, hle⟩ | ⟨_, _, hlp, _⟩
-        · exact fun h => hb (hle.symm.trans h)
-        · exact absurd hlp hb
+        have hb' : (Quint.Map.get x0.s.vms (vmIdOf x0.s v)).lease ≠ .LPending := hb
+        rw [show vmIdOf st.s v = vmIdOf x0.s v from rfl, hvm]; simp [hb']
       · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
         rw [vmOfLease_none _ v (by omega)] at hb
         exact hb

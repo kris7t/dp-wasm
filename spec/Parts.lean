@@ -32,6 +32,21 @@ theorem foldl_or {α : Type} (p : α → Bool) (l : _root_.List α) : ∀ b,
   | nil => intro b; simp [Quint.List.foldl]
   | cons y l ih => intro b; simp only [Quint.List.foldl, _root_.List.foldl] at ih ⊢; rw [ih]; simp [Bool.or_assoc]
 
+/-- A fold seen through `π`, along an invariant `I` of its states: if each step changes what `π` sees only
+on the elements `p` holds of, and there as `g` does, then `π` of the fold is `g`'s fold over those elements. -/
+theorem foldl_view {α β γ : Type} {f : β → α → β} {π : β → γ} {g : γ → α → γ} {I : β → Prop} (p : α → Bool)
+    (l : _root_.List α) (hI : ∀ b, ∀ a ∈ l, I b → I (f b a))
+    (h : ∀ b, ∀ a ∈ l, I b → π (f b a) = if p a then g (π b) a else π b) :
+    ∀ b, I b → π (Quint.List.foldl l b f) = (l.filter p).foldl g (π b) := by
+  induction l with
+  | nil => intro b _; rfl
+  | cons a l ih =>
+    intro b hb
+    simp only [Quint.List.foldl, _root_.List.foldl] at ih ⊢
+    rw [ih (fun b a' ha' => hI b a' (.tail _ ha')) (fun b a' ha' => h b a' (.tail _ ha')) _ (hI b a (.head _) hb),
+      h b a (.head _) hb, _root_.List.filter_cons]
+    cases p a <;> rfl
+
 end Quint.List
 
 /-! A fold over, or an append of, a list chosen by an `if` (what a step sends, when it may send nothing),
