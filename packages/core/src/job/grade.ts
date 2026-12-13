@@ -130,7 +130,7 @@ async function gradeTest(
   jobDeadline: Deadline,
 ): Promise<GradeOutcome> {
   for (;;) {
-    if (jobDeadline.expired) {
+    if (jobDeadline.remaining() === 0) {
       await session.close("Grading timed out.");
       return { kind: "ok" };
     }
@@ -151,6 +151,13 @@ async function gradeTest(
         await session.close("No grader VM was available.");
       }
       throw error;
+    }
+
+    // The lease can settle at the deadline before the timer callback runs.
+    if (jobDeadline.remaining() === 0) {
+      await session.close("Grading timed out.");
+      await vms.release(vm, false);
+      return { kind: "ok" };
     }
 
     // The test's grader deadline runs from beginTest; this one also covers

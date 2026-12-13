@@ -13,7 +13,7 @@ import {
   vmOptions,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
-import { explore } from "./simulation.ts";
+import { explore } from "../../core/test/simulation.ts";
 
 /** All events are attempted, even if a previous one disconnected the host. */
 async function race(clock: Clock, actions: Record<string, () => void>) {

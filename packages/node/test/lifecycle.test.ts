@@ -18,7 +18,7 @@ import { JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
 import { JobSandbox } from "../src/confinement.ts";
 import { VM_STOP_MS } from "../src/hosted-vm.ts";
 import { Pool, type PoolEnvironment } from "../src/process-pool.ts";
-import { explore, replay } from "./simulation.ts";
+import { explore, replay } from "../../core/test/simulation.ts";
 
 const options = vmOptions("student", DEFAULT_LIMITS);
 const owner = (): VmOwner => ({ signal: new AbortController().signal, adopt: (vm) => vm });

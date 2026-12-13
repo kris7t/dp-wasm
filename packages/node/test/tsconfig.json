@@ -8,6 +8,6 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["."],
+  "include": [".", "../../core/test/simulation.ts"],
   "references": [{ "path": ".." }]
 }

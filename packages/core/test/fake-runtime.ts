@@ -14,11 +14,10 @@
  *   isn't reusable) if the runtime can't reset (`canReset`), or if the
  *   grader's test says so (`reset`).
  */
-import { setTimeout as delay } from "node:timers/promises";
-
 import type { Required } from "@dp-wasm/model";
 import {
   type Artifact,
+  type Clock,
   ExecutionBudget,
   EXPIRED,
   type GraderBuild,
@@ -28,6 +27,7 @@ import {
   type Outcome,
   type Recycled,
   type RuntimeAdapter,
+  systemClock,
   type Vm,
   type VmCallOutcome,
   type VmExit,
@@ -58,6 +58,18 @@ export const str = (value: Uint8Array): string => text.decode(value);
 
 export class FakeRuntime implements RuntimeAdapter {
   readonly id = "fake";
+  readonly clock: Clock;
+
+  constructor(clock: Clock = systemClock) {
+    this.clock = clock;
+  }
+
+  delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.clock.after(ms, resolve);
+    });
+  }
+
   boots = 0;
   readonly vms: FakeVm[] = [];
   readonly graders = new Map<string, GraderScript>();
@@ -97,7 +109,7 @@ export class FakeRuntime implements RuntimeAdapter {
     this.#booting[role]++;
     try {
       // Its boot stops with it, as a worker's does.
-      if (this.bootMs[role] > 0) await Promise.race([delay(this.bootMs[role]), vm.exited]);
+      if (this.bootMs[role] > 0) await Promise.race([this.delay(this.bootMs[role]), vm.exited]);
     } finally {
       this.#booting[role]--;
     }
@@ -153,7 +165,7 @@ export class FakeVm implements Vm {
     };
     const teardownMs = this.#runtime.teardownMs[this.options.role];
     if (teardownMs === 0) tornDown();
-    else setTimeout(tornDown, teardownMs);
+    else this.#runtime.clock.after(teardownMs, tornDown);
   }
 
   #dead<T>(): Outcome<T> | undefined {
@@ -193,7 +205,7 @@ export class FakeVm implements Vm {
     if (dead !== undefined) return Promise.resolve(dead);
     this.loaded = str(artifact);
     this.loads++;
-    this.#executionBudget = new ExecutionBudget(executionBudgetMs);
+    this.#executionBudget = new ExecutionBudget(executionBudgetMs, this.#runtime.clock);
     return Promise.resolve({ ok: true, value: undefined });
   }
 
@@ -220,7 +232,9 @@ export class FakeVm implements Vm {
 
   #execute(command: string): Promise<Outcome<Uint8Array>> {
     if (command.startsWith("delay:")) {
-      return delay(Number(command.slice(6)), { ok: true, value: bytes("ok") });
+      return this.#runtime
+        .delay(Number(command.slice(6)))
+        .then(() => ({ ok: true, value: bytes("ok") }));
     }
     if (command === "hang") {
       return new Promise((resolve) => {

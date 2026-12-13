@@ -309,7 +309,7 @@ export class TestSession implements GraderHost {
       graderDeadline: new Deadline(
         graderTimeoutMs,
         () => {
-          this.#expireGrader(test);
+          if (this.#isOpen(test)) this.#checkDeadlines(test);
         },
         this.#jobDeadline.clock,
       ),
@@ -372,13 +372,15 @@ export class TestSession implements GraderHost {
       break;
     }
 
-    if (this.#jobDeadline.remaining() === 0) return { ok: false, error: "grading timed out" };
     if (!this.#isOpen(test)) return { ok: false, error: "test closed while loading" };
-    if (loaded === EXPIRED) {
-      this.#fail(test, "timeout", { outcome: "timeout" }, "Loading the submission timed out.");
-    } else if (!loaded.ok && loaded.failure.kind === "host_lost") {
+    if (loaded !== EXPIRED && !loaded.ok && loaded.failure.kind === "host_lost") {
       this.loseHosts({ student: loaded.failure.detail ?? HOST_EXITED });
       return { ok: false, error: "the sandbox host process was lost" };
+    }
+    const expired = this.#checkDeadlines(test);
+    if (expired) return { ok: false, error: expired };
+    if (loaded === EXPIRED) {
+      this.#fail(test, "timeout", { outcome: "timeout" }, "Loading the submission timed out.");
     } else if (!loaded.ok) {
       this.#fail(
         test,
@@ -432,7 +434,8 @@ export class TestSession implements GraderHost {
   }
 
   async #callStudent(test: OpenTest, payload: Uint8Array): Promise<CallReply> {
-    if (!this.#isOpen(test) || this.#jobDeadline.remaining() === 0) return { outcome: "crashed" };
+    if (!this.#isOpen(test)) return { outcome: "crashed" };
+    this.#checkDeadlines(test);
     const { student } = test;
     if (student.state === "failed") return student.failure.reply;
     if (student.state !== "ready") return { outcome: "crashed" };
@@ -443,10 +446,17 @@ export class TestSession implements GraderHost {
     // A VM exit or job closure may have decided the outcome while we waited.
     const decided = test.student;
     if (decided.state === "failed") return decided.failure.reply;
-    if (!this.#isOpen(test) || this.#jobDeadline.expired) return { outcome: "crashed" };
+    if (!this.#isOpen(test)) return { outcome: "crashed" };
+    // Losing the host invalidates the whole attempt, even at a deadline.
+    if ((result.ok || result.failure.kind !== "host_lost") && this.#checkDeadlines(test)) {
+      return { outcome: "crashed" };
+    }
     if (!result.ok) {
       const { failure } = result;
       switch (failure.kind) {
+        case "host_lost":
+          this.loseHosts({ student: failure.detail ?? HOST_EXITED });
+          return { outcome: "crashed" };
         case "timeout":
           return this.#timedOut(test);
         case "output_limit":
@@ -466,9 +476,6 @@ export class TestSession implements GraderHost {
             { outcome: "crashed" },
             `The VM crashed: ${failure.detail ?? "unknown"}.`,
           );
-        case "host_lost":
-          this.loseHosts({ student: failure.detail ?? HOST_EXITED });
-          return { outcome: "crashed" };
       }
     }
     if (result.value.byteLength > this.#spec.limits.payloadBytes) {
@@ -486,6 +493,8 @@ export class TestSession implements GraderHost {
     const test = this.#openTest();
     if (test?.id !== request.testId)
       return Promise.resolve({ ok: false, error: "no such open test" });
+    const expired = this.#checkDeadlines(test);
+    if (expired) return Promise.resolve({ ok: false, error: expired });
     this.#fail(
       test,
       "crashed",
@@ -498,10 +507,8 @@ export class TestSession implements GraderHost {
   async endTest(request: EndTestRequest): Promise<EndTestReply> {
     const test = this.#openTest();
     if (test?.id !== request.testId) return { ok: false, error: "no such open test" };
-    if (test.graderDeadline.remaining() === 0) {
-      this.#expireGrader(test);
-      return { ok: false, error: "grader timed out" };
-    }
+    const expired = this.#checkDeadlines(test);
+    if (expired) return { ok: false, error: expired };
     const { outcome, feedback } = request;
     await this.#record(
       test,
@@ -524,6 +531,7 @@ export class TestSession implements GraderHost {
         this.#recordUnrun(detail);
         return;
       case "open":
+        this.#checkDeadlines(phase.test);
         await this.#record(phase.test, { kind: "closed", detail });
         return;
       case "ended":
@@ -605,14 +613,25 @@ export class TestSession implements GraderHost {
     );
   }
 
-  #expireGrader(test: OpenTest): void {
-    if (!this.#isOpen(test)) return;
+  /**
+   * A reply may be dispatched before an already due timer. Check the clock
+   * while the test is open. At a tie the job deadline takes precedence over
+   * the grader's, then the student reply. An earlier failure stands (#fail).
+   */
+  #checkDeadlines(test: OpenTest): string | undefined {
+    if (this.#jobDeadline.remaining() === 0) {
+      this.#fail(test, "error", { outcome: "crashed" }, "Grading timed out.");
+      return "grading timed out";
+    }
+    if (test.graderDeadline.remaining() > 0) return undefined;
     const detail = `Grader timed out in test "${test.name}" (${String(test.graderTimeoutMs)} ms).`;
     this.#fail(test, "grader_timeout", { outcome: "crashed" }, detail);
     this.#resolveGraderTimeout(detail);
+    return "grader timed out";
   }
 
   #onExit(test: OpenTest, exit: VmExit): void {
+    if (this.#isOpen(test)) this.#checkDeadlines(test);
     if (exit.reason === "disposed") return;
     if (exit.reason === "host_lost") {
       this.loseHosts({ student: exit.detail ?? HOST_EXITED });
