@@ -662,32 +662,19 @@ theorem end_shape (x : SS) (e : Ending) :
       («host_session::end» x e).s.pending = x.s.pending ∧ («host_session::end» x e).s.rejected = x.s.rejected ∧
       («host_session::end» x e).s.peerClosed = x.s.peerClosed ∧
       («host_session::end» x e).s.ending = (if x.s.ending = .NoEnding then e else x.s.ending) := by
-  rw [end_eq, close_eq]
-  unfold «host_session::reportLost» recorded
-  by_cases h : x.s.ending = .NoEnding <;> simp only [h, decide_true, decide_false, ↓reduceIte, Bool.false_eq_true] <;>
-    split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [end_nf]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- It reports the host lost exactly if that is how it ends. -/
 theorem end_lost (x : SS) (e : Ending) (h : x.s.lostReported = true ↔ x.s.ending = .Lost) :
     («host_session::end» x e).s.lostReported = true ↔ («host_session::end» x e).s.ending = .Lost := by
-  rw [end_eq, close_eq]
-  unfold «host_session::reportLost» recorded
-  by_cases he : x.s.ending = .NoEnding <;> simp only [he, decide_true, decide_false, ↓reduceIte, Bool.false_eq_true] <;>
-    split <;> rename_i hr <;> split <;> simp_all
+  rw [end_nf]; simp only [Bool.or_eq_true, decide_eq_true_eq]; grind only
 
 /-- Ending the host, failing every request waiting, and sending a request keep each lease's entry. -/
-theorem end_ids (x : SS) (e : Ending) : («host_session::end» x e).s.ids = x.s.ids := (end_s x e).1.ids
+theorem end_ids (x : SS) (e : Ending) : («host_session::end» x e).s.ids = x.s.ids := by rw [end_nf]
 
-theorem stopPeer_ids (z : SS) : («host_session::stopPeer» z).s.ids = z.s.ids := by
-  rw [stopPeer_eq]; split <;> rfl
 
 theorem request_ids (p : SS) (req : Req) (m : C2H) : («host_session::request» p req m).s.ids = p.s.ids := by
-  rw [request_eq]
-  split
-  · rw [reject_eq]
-  · rw [send_eq]; split
-    · rw [close_eq]; split <;> exact stopPeer_ids _
-    · rfl
+  rw [request_nf]
 
 /-- The view's state once how the host ends is recorded. -/
 theorem A_recorded (st : SessionState) (x : SS) (e : Ending) (c : Bool) (v : Int) :
@@ -1403,12 +1390,6 @@ theorem stepOnWith_calm (st : SessionState) (r : SS) (hc : r.chanClosed = st.cha
   cases st; simp only [SessionState.mk.injEq, true_and, and_true]
   exact ⟨by simp, ho⟩
 
-/-- Failing every request waiting keeps the VMs, how the host ends, and the channel. -/
-theorem stopPeer_keeps (z : SS) :
-    («host_session::stopPeer» z).s.vms = z.s.vms ∧ («host_session::stopPeer» z).s.nextId = z.s.nextId ∧
-      («host_session::stopPeer» z).s.ending = z.s.ending ∧
-      («host_session::stopPeer» z).s.lostReported = z.s.lostReported := by
-  rw [stopPeer_eq]; split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
 theorem settle_only' (c : Prop) [Decidable c] : ∀ m ∈ (if c then [SMsg.SSettle] else []), m = .SSettle := by
   intro m hm
@@ -1460,30 +1441,24 @@ theorem received_holds (st : SessionState) {job : JobRequestsState} (v : Int) (h
       (if y.s.rejected = [] ∧ y.s.pending ≠ [] then [SMsg.SSettle] else []) (by rw [hbposts, hyp0]; split <;> simp [x, input])
     rw [hbc, hcc] at hst hout
     -- What the breach keeps: the VMs of `y`, how the host ends recorded.
-    have hsp := stopPeer_keeps («host_session::end» y .Lost)
-    obtain ⟨hev, hen, -, -, -, -⟩ := end_shape y .Lost
-    have hvb : («host_session::breach» y).s.vms = y.s.vms := hsp.1.trans hev
-    have hnb : («host_session::breach» y).s.nextId = y.s.nextId := hsp.2.1.trans hen
-    have hlb : («host_session::breach» y).s.lostReported = true ↔ («host_session::breach» y).s.ending = .Lost := by
-      show («host_session::stopPeer» _).s.lostReported = true ↔ («host_session::stopPeer» _).s.ending = .Lost
-      rw [hsp.2.2.2, hsp.2.2.1]
-      exact end_lost y .Lost (by rw [hA.lost, hA.ending]; exact hI.lost)
-    have hids : ∀ w, w ∈ vmIds («host_session::breach» y).s ↔ w ∈ vmIds st.s := fun w => by
-      rw [mem_vmIds_iff, mem_vmIds_iff, hvb, hnb, ← mem_vmIds_iff, ← mem_vmIds_iff]; exact hA.same.mem w
-    have hr : ∀ w, (Quint.Map.get («host_session::breach» y).s.vms w).ref = (Quint.Map.get st.s.vms w).ref :=
-      fun w => by rw [hvb]; exact hA.same.ref w
-    have hsb : SameVms («host_session::breach» y).s st.s := ⟨hids, hr, ((stopPeer_ids _).trans (end_ids _ _)).trans hA.same.ids⟩
+    have hq : «host_session::breach» y = «host_session::stopPeer» («host_session::end» y .Lost) := rfl
+    have hsb : SameVms («host_session::breach» y).s st.s :=
+      (⟨fun _ => by rw [hq, stopPeer_nf, end_nf]; exact Iff.rfl, fun _ => by rw [hq, stopPeer_nf, end_nf],
+        by rw [hq, stopPeer_nf, end_nf]⟩ : SameVms _ y.s).trans hA.same
     have hidv : vmIdOf («host_session::breach» y).s v = vmIdOf st.s v := hsb.vmIdOf v
     refine ⟨?_, ?_⟩
     · rw [hst]
-      refine hI.keepIds hsb (by rw [hnb, hA.nextId]; exact Int.le_refl _) rfl (fun hgv => ?_) hlb
+      refine hI.keepIds hsb (by rw [hq, stopPeer_nf, end_nf, hA.nextId]; exact Int.le_refl _) rfl
+        (fun hgv => gaveUp_kept hidv (fun hb => by rw [hq, stopPeer_nf, end_nf]; exact hA.keptLease _ hb) (hI.gaveUp hgv))
+        (by have hyl : y.s.lostReported = st.s.lostReported := hA.lost
+            have hye : y.s.ending = st.s.ending := hA.ending
+            rw [hq, stopPeer_nf, end_nf]; simp; grind only [hI.lost])
         (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (fun _ hr => by rw [hbp] at hr; exact absurd hr List.not_mem_nil)
         (fun req hr' => ?_) ?_
-      · exact gaveUp_kept hidv (fun hb => by rw [hvb]; exact hA.keptLease _ hb) (hI.gaveUp hgv)
       · rw [hbrj] at hr'
         rcases List.mem_append.mp hr' with hr' | hr'
-        · exact (hids _).mpr (hI.rejectedOk req (hA.rejected ▸ hr'))
-        · exact (hids _).mpr (hI.pendingOk req (hA.pending req hr'))
+        · exact (hsb.mem _).mpr (hI.rejectedOk req (hA.rejected ▸ hr'))
+        · exact (hsb.mem _).mpr (hI.pendingOk req (hA.pending req hr'))
       · intro m hm; rw [hown, hA.rejected, show y.s.pending = y.s.pending from rfl] at hm
         exact hI.ownSettle (settle_only' _) m hm
     · refine check_of v (K0 := { fL st v with closed := true }) ?_ ?_

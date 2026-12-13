@@ -153,6 +153,32 @@ theorem request_eq (st : SS) (req : Req) (m : C2H) : «host_session::request» s
 attribute [-simp] «host_session::reject» «host_session::stopPeer» «host_session::close» «host_session::send»
   «host_session::request»
 
+/-- `stopPeer`, field by field: every request waiting fails, `settle` posted with the first, once. -/
+theorem stopPeer_nf (z : SS) : «host_session::stopPeer» z =
+    { z with s := { z.s with peerClosed := true,
+                             pending := if z.s.peerClosed = true then z.s.pending else [],
+                             rejected := if z.s.peerClosed = true then z.s.rejected else z.s.rejected ++ z.s.pending },
+             posts := if z.s.peerClosed = false ∧ z.s.rejected = [] ∧ z.s.pending ≠ [] then
+               z.posts ++ [.ToSession .SSettle] else z.posts } := by
+  obtain ⟨cc, posts, ⟨closed, ended, ending, ids, lr, nextId, pc, pending, rejected, vms⟩, sent⟩ := z
+  rw [stopPeer_eq]
+  cases pc <;> by_cases hr : rejected = [] <;> by_cases hp : pending = [] <;> simp [hr, hp]
+
+/-- `end`, field by field: how the host ends recorded unless decided before, its loss told once, and the
+session and its channel closed. -/
+theorem end_nf (x : SS) (e : Ending) : «host_session::end» x e =
+    { s := { x.s with ending := if x.s.ending = .NoEnding then e else x.s.ending,
+                      lostReported := x.s.lostReported || decide ((if x.s.ending = .NoEnding then e else x.s.ending) = .Lost),
+                      closed := true },
+      posts := if x.s.lostReported = false ∧ (if x.s.ending = .NoEnding then e else x.s.ending) = .Lost then
+        x.posts ++ [.ToJob .JHostLost] else x.posts,
+      sent := x.sent,
+      chanClosed := x.chanClosed || !x.s.closed } := by
+  obtain ⟨cc, posts, ⟨closed, ended, ending, ids, lr, nextId, pc, pending, rejected, vms⟩, sent⟩ := x
+  unfold «host_session::end» «host_session::reportLost» «host_session::post»
+  rw [close_eq]
+  cases ending <;> cases e <;> cases lr <;> cases closed <;> simp
+
 /-- `request`, field by field: failed at once if the session is closing, failed with every request waiting
 if the channel is closed, sent otherwise; `settle` posted with the first failure. -/
 theorem request_nf (p : SS) (req : Req) (m : C2H) : «host_session::request» p req m =
@@ -341,9 +367,10 @@ theorem Silent.trans {a b c : SS} (h₁ : Silent a b) (h₂ : Silent b c) : Sile
 
 /-- Ending the host: how it ends recorded, its loss told, the channel closed; nothing sent. -/
 theorem silent_end (st : SS) (e : Ending) : Silent st («host_session::end» st e) := by
-  unfold «host_session::end»
-  refine Silent.trans ?_ (Silent.trans (silent_reportLost _) (silent_close _))
-  split <;> exact ⟨rfl, ⟨[], by simp⟩⟩
+  rw [end_nf]; refine ⟨rfl, ?_⟩
+  by_cases hc : st.s.lostReported = false ∧ (if st.s.ending = .NoEnding then e else st.s.ending) = .Lost
+  · exact ⟨[.JHostLost], by rw [ite_eq_left hc]; rfl⟩
+  · exact ⟨[], by rw [ite_eq_right hc]; simp⟩
 
 /-- What ending the host does to the session: closed (and the channel with it), the rest of the
 skeleton as it was. -/
@@ -351,10 +378,7 @@ theorem end_s (st : SS) (e : Ending) :
     Skel { («host_session::end» st e).s with closed := st.s.closed } st.s ∧
       («host_session::end» st e).s.closed = true ∧
       («host_session::end» st e).chanClosed = (st.chanClosed || !st.s.closed) := by
-  unfold «host_session::end» «host_session::reportLost»
-  rw [close_eq]
-  split <;> split <;> split <;>
-    simp_all [«host_session::post»] <;> constructor <;> intros <;> simp_all
+  rw [end_nf]; exact ⟨⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
 
 /-! Leasing a VM: `sLease` creates the VM numbered `nextId` for the lease, ended at once if the session is
 closing, then asks the host for it as any request. -/
@@ -586,19 +610,8 @@ theorem stopPeer_spec (z : SS) (hpe : z.s.peerClosed = true → z.s.pending = []
       («host_session::stopPeer» z).posts =
         z.posts ++ (if z.s.rejected = [] ∧ z.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) ∧
       («host_session::stopPeer» z).chanClosed = z.chanClosed ∧ («host_session::stopPeer» z).sent = z.sent := by
-  rw [stopPeer_eq]
-  by_cases hpc : z.s.peerClosed = true
-  · have hp := hpe hpc
-    rw [ite_eq_left hpc]
-    refine ⟨?_, by simp [hp], rfl, rfl⟩
-    rw [hp, List.append_nil, ← hpc]
-    have eta : ∀ s : Session, s.pending = [] →
-        s = { s with peerClosed := s.peerClosed, pending := [], rejected := s.rejected } := fun s h => by
-      cases s; cases h; rfl
-    exact eta _ hp
-  · rw [ite_eq_right hpc]
-    refine ⟨rfl, ?_, rfl, rfl⟩
-    split <;> simp
+  rw [stopPeer_nf]
+  by_cases hpc : z.s.peerClosed = true <;> simp_all
 
 /-- A breach, of a session not closing: it ends, lost, the channel closes, and every request waiting
 fails. -/
@@ -612,16 +625,12 @@ theorem breach_spec (y : SS) (hcl : y.s.closed = false) (hpc : y.s.peerClosed = 
       («host_session::breach» y).chanClosed = true ∧ («host_session::breach» y).sent = y.sent ∧
       («host_session::breach» y).posts = y.posts ++ js.map Msg.ToJob ++
         (if y.s.rejected = [] ∧ y.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) := by
-  obtain ⟨hsk, hcl', hch⟩ := end_s y .Lost
-  obtain ⟨hsent, js, hposts⟩ := silent_end y .Lost
-  have hpc' : («host_session::end» y .Lost).s.peerClosed = false := hsk.peerClosed.trans hpc
-  obtain ⟨hs, hp, hc, hse⟩ := stopPeer_spec («host_session::end» y .Lost) (fun h => absurd (hpc' ▸ h) Bool.false_ne_true)
-  have hrj : («host_session::end» y .Lost).s.rejected = y.s.rejected := hsk.rejected
-  have hpd : («host_session::end» y .Lost).s.pending = y.s.pending := hsk.pending
   unfold «host_session::breach»
-  rw [hs, hp, hc, hse, hrj, hpd, hposts, hch, hcl]
-  exact ⟨js, ⟨hsk.keys, hsk.disposing, hsk.ref, hsk.nextId, rfl, rfl, hcl.symm, rfl, hsk.ended, hsk.ids⟩, hcl', rfl, rfl, rfl,
-    Bool.or_true _, hsent, rfl⟩
+  rw [stopPeer_nf, end_nf]
+  by_cases hl : y.s.lostReported = false ∧ (if y.s.ending = .NoEnding then Ending.Lost else y.s.ending) = .Lost <;>
+    [refine ⟨[.JHostLost], ?_⟩; refine ⟨[], ?_⟩] <;>
+    exact ⟨⟨fun _ => .rfl, fun _ => rfl, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, by
+      (first | rw [ite_eq_left hl] | rw [ite_eq_right hl]); simp [hcl, hpc]⟩
 
 /-- A step that answers requests, read from outside: its session, and nothing sent. -/
 theorem stepOnWith_answer (st : SessionState) (s : Session) (r : SS) (hq : Answer (input st s) r) :
