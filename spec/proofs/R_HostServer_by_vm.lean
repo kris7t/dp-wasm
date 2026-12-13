@@ -172,7 +172,7 @@ theorem keys_nonneg {st : HostServerState} {e : HostRequestsState} {v : Int} (h 
   intro x hx
   unfold «by_vm::inv_HostServer» at h
   simp only [Bool.and_eq_true, Quint.Set.forall_eq_true, Quint.Map.mem_keys, decide_eq_true_eq] at h
-  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.2 x hx
+  exact h.1.2 x hx
 
 theorem mem_picks {s : HostServerState} {p : HostServerPick} (hp : p ∈ «host_server::picks» s) :
     p.id ∈ s.h.recs := by

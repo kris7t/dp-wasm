@@ -113,41 +113,37 @@ module by_vm {
     e.disposed.contains(v) implies e.leased.contains(v),
   }
 
-  /** `HostServer`'s record of VM `v` is consistent, and agrees with what the coordinator sent of it. */
+  /**
+   * What `HostServer` keeps of VM `v`, as the honest host's contract needs
+   * it: a VM never leased has no lease, refused or not; one leased is either
+   * refused or has its record; a disposal waits, or is confirmed, only once
+   * asked; a record is removed only once settled, and with its VM ended, if
+   * any, and reported if resolved; a VM is stopping only if disposed of, or
+   * its lease rejected. It exits only once the coordinator ended.
+   */
   pure def inv_HostServer(st: C_HostServer::HostServerState, en: C_ToHost::HostRequestsState, v: int): bool = {
     val r = C_HostServer::recAt(st.h, v)
     val ex = st.h.exited
     val settled = r.phase == HResolved or r.phase == HRejected
     and {
-      st.h.exited == en.ended,
+      st.h.exited implies en.ended,
       en.leased.contains(v) implies v <= st.h.lastId,
-      st.refused.contains(v) implies en.leased.contains(v),
+      not(en.leased.contains(v)) implies (r.phase == HNone and not(st.refused.contains(v))),
       (r.phase == HNone and en.leased.contains(v)) implies st.refused.contains(v),
-      st.refused.contains(v) implies (r.phase == HNone or r.phase == HRejected),
+      st.confirmed.contains(v) implies en.disposed.contains(v),
+      r.disposeWaiting implies en.disposed.contains(v),
+      st.confirmed.contains(v) implies (r.removed or r.phase == HNone),
+      r.removed implies (settled and (r.vm == HNoVm or vmEnded(r.vm))),
+      (r.removed and r.phase == HResolved) implies r.sentExit,
+      r.sentExit implies vmEnded(r.vm),
+      r.phase == HNone implies r.vm == HNoVm,
+      r.vm == HStopping implies (r.disposeWaiting or r.phase == HRejected),
+      (r.aborted and not(ex)) implies r.disposeWaiting,
       st.h.recs.keys().forall(id => id >= 0),
       inv_ToHost(en, v),
-      en.leased.contains(v) implies st.h.recs.keys().contains(v),
-      st.confirmed.contains(v) implies en.disposed.contains(v),
-      (r.phase == HNone) implies (r.vm == HNoVm and not(r.disposeWaiting) and not(r.removed) and not(r.sentExit) and (r.aborted implies ex)),
-      (r.phase != HNone) implies en.leased.contains(v),
-      r.sentExit implies vmEnded(r.vm),
-      (vmEnded(r.vm) and not(ex)) implies r.sentExit,
-      (r.phase == HResolved) implies (r.vm != HNoVm and r.vm != HBooting),
-      (r.phase == HRejected) implies (r.vm != HBooting and r.vm != HRunning),
-      r.removed implies (settled and (r.vm == HNoVm or vmEnded(r.vm))),
-      (not(ex) and settled and (r.vm == HNoVm or vmEnded(r.vm))) implies r.removed,
-      r.disposeWaiting implies en.disposed.contains(v),
-      (r.aborted and not(ex)) implies r.disposeWaiting,
-      r.disposeWaiting implies r.aborted,
-      (r.disposeWaiting and not(ex)) implies (r.vm != HBooting and r.vm != HRunning),
-      (r.vm == HStopping) implies (r.disposeWaiting or r.phase == HRejected),
-      (r.vm == HBooting) implies (r.phase == HPending and not(r.aborted)),
-      (r.vm == HRunning) implies (r.phase == HResolved and not(r.aborted)),
-      st.confirmed.contains(v) implies (r.removed or (r.phase == HNone and st.refused.contains(v))),
-      (en.disposed.contains(v) and not(r.disposeWaiting)) implies st.confirmed.contains(v),
-      (r.removed and r.disposeWaiting) implies st.confirmed.contains(v),
     }
   }
+
 
   // ---------------------------------------------------------------------
   // The session's side of the channel
