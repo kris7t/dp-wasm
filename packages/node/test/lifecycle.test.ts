@@ -1,6 +1,7 @@
 /** Exercise the coordinator through its process, channel, confinement and timer adapters. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 import * as z from "zod";
 
 import {
@@ -16,7 +17,7 @@ import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 
 import { VM_STOP_MS } from "../src/hosted-vm.ts";
 import { simulatedPool, type SandboxScenario } from "./simulated-pool.ts";
-import { explore, replay } from "../../core/test/simulation.ts";
+import { explore, simulate, type SimulationClock } from "../../core/test/simulation.ts";
 
 const options = vmOptions("student", DEFAULT_LIMITS);
 const owner = (): VmOwner => ({ signal: new AbortController().signal, adopt: (vm) => vm });
@@ -185,8 +186,8 @@ void describe("sandbox lifecycle under determined", () => {
 
   for (const ignore of ["ping", "lease"] as const) {
     void it(`stops a host ignoring ${ignore}`, async () => {
-      await replay(1, async (clock) => {
-        const { pool, events, log } = fixture(clock, { ignore });
+      await simulate(1, async (clock) => {
+        const { pool, events } = fixture(clock, { ignore });
         const job = pool.forJob();
         const lease = job.lease("fake", options, owner());
         if (ignore === "ping") {
@@ -198,7 +199,6 @@ void describe("sandbox lifecycle under determined", () => {
         assert.equal(events.filter((e) => e === "kill").length, 1);
         assert.ok(events.includes("release"));
         assert.ok(clock.now() >= 10000);
-        return { events, log };
       });
     });
   }
@@ -210,11 +210,11 @@ void describe("sandbox lifecycle under determined", () => {
     { ignore: "dispose", processExitAfter: "never" },
   ] as const satisfies readonly Scenario[]) {
     void it(`grades and releases a job with ${JSON.stringify(script)}`, async () => {
-      const outcome = await replay(2, async (clock) => {
-        const { pool, events, log } = fixture(clock, script);
+      const outcome = await simulate(2, async (clock) => {
+        const { pool, events } = fixture(clock, script);
         const result = await runJob(pool, spec, clock);
         await pool.close();
-        return { events, log, result, failed: pool.failed.aborted };
+        return { events, result, failed: pool.failed.aborted };
       });
       const { events, result, failed } = outcome;
       if ("removalFails" in script) {
@@ -325,7 +325,6 @@ void describe("evidence for sandbox reuse", () => {
         await pool.close();
         assert.equal(events.filter((e) => e === "spawn").length, 1);
         assert.equal(events.filter((e) => e === "user").length, 1);
-        return events;
       });
     });
   }
@@ -335,7 +334,7 @@ void describe("isolation between concurrent jobs", () => {
   for (const firstHostOnly of ["unexpected exit", "grader request"] as const) {
     void it(`retries only the job whose student host broke the protocol (${firstHostOnly})`, async () => {
       const neighbor = { ...spec, submission: "neighbor" };
-      const alone = await replay(1, async (clock) => {
+      const alone = await simulate(1, async (clock) => {
         const { pool } = fixture(clock, {});
         const result = await runJob(pool, neighbor, clock);
         await pool.close();
@@ -358,12 +357,53 @@ void describe("isolation between concurrent jobs", () => {
         assert.deepEqual(other, alone);
         assert.equal(events.filter((e) => e === "spawn").length, 3);
         assert.equal(events.filter((e) => e === "release").length, 3);
-        return { affected, other, events };
       });
       assert.ok(runs.length > 1);
     });
   }
 });
+
+// The first host exits in 1 ms and removal takes 2 ms. A waiter cancelled
+// at handoff can start a host, but can't yet have received its lease.
+const handoff = 3;
+
+async function checkQueue(clock: SimulationClock, cancelAt: readonly (number | null)[]) {
+  const { pool, events } = fixture(clock, {});
+  const first = pool.forJob();
+  await first.lease("fake", options, owner());
+  // Always leave a final waiter to detect a lost turn.
+  const waiters = [...cancelAt, null].map(async (at) => {
+    const job = pool.forJob();
+    const lease = job.lease("fake", options, owner());
+    if (at === null) {
+      await lease;
+      await job.close();
+    } else {
+      const rejected = assert.rejects(lease);
+      await new Promise<void>((resolve) => {
+        clock.after(at, resolve);
+      });
+      await job.close();
+      await rejected;
+    }
+  });
+  await Promise.all([first.close(), ...waiters]);
+  await pool.close();
+  assert.equal(pool.failed.aborted, false);
+  assert.equal(clock.pendingTimers, 0);
+
+  const spawns = events.filter((event) => event === "spawn");
+  const survivors = 2 + cancelAt.filter((at) => at === null).length;
+  assert.ok(
+    spawns.length === survivors || (cancelAt.includes(handoff) && spawns.length === survivors + 1),
+  );
+  const lifecycle = ["user", "spawn", "removed", "release", "job removed"];
+  assert.deepEqual(
+    events.filter((event) => lifecycle.includes(event)),
+    spawns.flatMap(() => lifecycle),
+  );
+  return events;
+}
 
 void describe("pool shutdown and progress", () => {
   void it("stops a running neighbor and rejects the queue on the first failed teardown", async () => {
@@ -396,48 +436,26 @@ void describe("pool shutdown and progress", () => {
         ["spawn", "spawn", "kill", "remains", "failed", "kill", "removed", "release"],
       );
       assert.equal(clock.pendingTimers, 0);
-      return events;
     });
   });
 
   void it("passes the turn to a surviving waiter when the first waiter cancels at handoff", async () => {
-    const runs = await explore(async (clock) => {
-      const { pool, events } = fixture(clock, {});
-      const first = pool.forJob();
-      const cancelled = pool.forJob();
-      const last = pool.forJob();
-      await first.lease("fake", options, owner());
-      const rejected = assert.rejects(cancelled.lease("fake", options, owner()));
-      const next = last.lease("fake", options, owner());
-      // The first host exits in 1 ms and removal takes 2 ms. Race the
-      // cancellation with handing out the free turn.
-      const cancel = new Promise<void>((resolve) => {
-        clock.after(3, resolve);
-      }).then(() => {
-        events.push("cancel");
-        return cancelled.close();
-      });
-      await Promise.all([first.close(), cancel, rejected, next]);
-      await last.close();
-      await pool.close();
-      assert.equal(pool.failed.aborted, false);
-      assert.equal(clock.pendingTimers, 0);
-      return events;
-    });
-    const counts = new Set<number>();
-    for (const events of runs) {
-      let active = 0;
-      for (const event of events) {
-        if (event === "user") active++;
-        if (event === "job removed") active--;
-        assert.ok(active === 0 || active === 1, events.join());
-      }
-      assert.equal(active, 0);
-      const spawns = events.filter((e) => e === "spawn").length;
-      assert.equal(events.filter((e) => e === "release").length, spawns);
-      counts.add(spawns);
-    }
+    const runs = await explore((clock) => checkQueue(clock, [handoff]));
+    const counts = new Set(runs.map((events) => events.filter((e) => e === "spawn").length));
     assert.deepEqual(counts, new Set([2, 3]));
+  });
+
+  void it("drains the queue after cancellations before and during handoff", async () => {
+    const waiter = fc.oneof(fc.constant(null), fc.constant(handoff), fc.nat(handoff));
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(waiter, { minLength: 1, maxLength: 16, size: "max" }),
+        fc.nat(),
+        async (queue, seed) => {
+          await simulate(seed, (clock) => checkQueue(clock, queue));
+        },
+      ),
+    );
   });
 
   void it("unwinds once when pool close, job close and VM disposal coincide", async () => {
@@ -480,8 +498,8 @@ void describe("pool shutdown and progress", () => {
         ],
       );
       assert.equal(clock.pendingTimers, 0);
-      return { order, events };
+      return order;
     });
-    assert.equal(new Set(runs.map(({ order }) => order.join())).size, 6);
+    assert.equal(new Set(runs.map((order) => order.join())).size, 6);
   });
 });

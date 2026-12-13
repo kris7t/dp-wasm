@@ -1,6 +1,7 @@
 /** The grader's observable contract, independent of how TestSession implements it. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 
 import {
   type Clock,
@@ -21,7 +22,7 @@ import { Leases } from "../src/job/leases.ts";
 import { TestSession } from "../src/job/test-session.ts";
 import { VmPool } from "../src/job/vm-pool.ts";
 import { bytes, FakeRuntime, str } from "./fake-runtime.ts";
-import { explore, replay } from "./simulation.ts";
+import { explore, simulate } from "./simulation.ts";
 
 const spec: JobSpec<GraderSource> = {
   submission: "s",
@@ -89,8 +90,18 @@ function fixture(clock: Clock) {
   };
 }
 
-type Action =
-  "begin" | "call" | "crash" | "reject" | "pass" | "partial" | "close" | "student" | "grader";
+const commands = [
+  "begin",
+  "call",
+  "crash",
+  "reject",
+  "pass",
+  "partial",
+  "close",
+  "student",
+  "grader",
+] as const;
+type Action = (typeof commands)[number];
 
 /** A trace oracle. The first accepted ending fixes the record. A host loss
  * also invalidates the attempt, even if a result was already recorded. */
@@ -148,7 +159,7 @@ function model(actions: readonly Action[]) {
   };
 }
 
-async function checkRace(clock: Clock, actions: readonly Action[]) {
+async function checkRace(clock: Clock, events: readonly { action: Action; at: number }[]) {
   const { runtime, session, finish } = fixture(clock);
   runtime.teardownMs.student = 2;
   const host = session();
@@ -186,8 +197,8 @@ async function checkRace(clock: Clock, actions: readonly Action[]) {
   // Collect replies in issue order, regardless of which promise settles first.
   const pending: ReturnType<typeof issue>[] = [];
   await Promise.all(
-    actions.map(async (action) => {
-      await runtime.delay(1);
+    events.map(async ({ action, at }) => {
+      await runtime.delay(at);
       order.push(action);
       pending.push(issue(action));
     }),
@@ -203,7 +214,7 @@ async function checkRace(clock: Clock, actions: readonly Action[]) {
   const { calls, score, status, grader, name, maxScore, required } = record;
   assert.deepEqual({ grader, name, maxScore, required }, { grader: "g", ...planned }, trace);
   assert.deepEqual({ replies, result: { calls, score, status }, conclusion }, model(order), trace);
-  return { order, tests, replies, conclusion };
+  return order;
 }
 
 void describe("TestSession grading integrity", () => {
@@ -213,10 +224,31 @@ void describe("TestSession grading integrity", () => {
     ["begin", "pass", "close", "student", "grader"],
   ] as const) {
     void it(`matches the reference model for every ordering of ${actions.join(", ")}`, async () => {
-      const runs = await explore((clock) => checkRace(clock, actions));
-      assert.equal(new Set(runs.map(({ order }) => order.join())).size, 120);
+      const events = actions.map((action) => ({ action, at: 1 }));
+      const runs = await explore((clock) => checkRace(clock, events));
+      assert.equal(new Set(runs.map((order) => order.join())).size, 120);
     });
   }
+
+  void it("matches the model for repeated commands during and after a test", async () => {
+    // Start open so every trace exercises a live session. Keep events close
+    // enough to race teardown and well before any deadline.
+    const event = fc.record({
+      action: fc.constantFrom(...commands),
+      at: fc.integer({ min: 1, max: 6 }),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(event, { minLength: 1, maxLength: 24, size: "max" }),
+        fc.nat(),
+        async (events, seed) => {
+          await simulate(seed, (clock) =>
+            checkRace(clock, [{ action: "begin", at: 0 }, ...events]),
+          );
+        },
+      ),
+    );
+  });
 });
 
 void describe("grading at a deadline", () => {
@@ -329,7 +361,6 @@ void describe("grading at a deadline", () => {
       await provider.close();
       assert.equal(result.tests[0]?.status, "crashed");
       assert.equal(result.score, 0);
-      return result;
     });
   });
 });
@@ -364,13 +395,13 @@ void describe("calls across test boundaries", () => {
         tests.map((t) => t.calls),
         [reused ? 3 : 1, 1],
       );
-      return { result, reused, tests };
+      return reused;
     });
-    assert.deepEqual(new Set(runs.map((r) => r.reused)), new Set([true, false]));
+    assert.deepEqual(new Set(runs), new Set([true, false]));
   });
 
   void it("ignores stale requests on both sessions when a VM is reused", async () => {
-    await replay(1, async (clock) => {
+    await simulate(1, async (clock) => {
       const { session, runtime, finish, tests } = fixture(clock);
       const first = session();
       const old = await begin(first);
@@ -399,14 +430,13 @@ void describe("calls across test boundaries", () => {
           ["passed", 1],
         ],
       );
-      return tests;
     });
   });
 });
 
 void describe("scores and retries", () => {
   void it("clamps and rounds each verdict and sums exactly, even with repeated test names", async () => {
-    await replay(1, async (clock) => {
+    await simulate(1, async (clock) => {
       const runtime = new FakeRuntime(clock);
       const provider = new LocalVmProvider({ adapters: [runtime] });
       const cases = [
@@ -443,12 +473,11 @@ void describe("scores and retries", () => {
       assert.equal(result.graders[0]?.score, result.score);
       assert.equal(result.maxScore, 14);
       assert.equal(result.verdict.kind, "error");
-      return result;
     });
   });
 
   void it("reports the fresh attempt alone after losing a host during release", async () => {
-    await replay(2, async (clock) => {
+    await simulate(2, async (clock) => {
       function attempt(lost: boolean) {
         const runtime = new FakeRuntime(clock);
         const provider = new LocalVmProvider({ adapters: [runtime] });
@@ -503,7 +532,6 @@ void describe("scores and retries", () => {
       assert.equal(attempts, 2);
       assert.match(retried ?? "", /disconnected/);
       assert.deepEqual(result, baseline);
-      return result;
     });
   });
 });

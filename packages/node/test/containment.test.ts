@@ -17,7 +17,7 @@ import {
 } from "@dp-wasm/core";
 import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 import { bytes, FakeRuntime, str } from "../../core/test/fake-runtime.ts";
-import { explore, replay } from "../../core/test/simulation.ts";
+import { explore, simulate } from "../../core/test/simulation.ts";
 import { streamChannel, type StreamChannelOptions } from "../src/ipc-channel.ts";
 import { simulatedPool } from "./simulated-pool.ts";
 
@@ -217,7 +217,7 @@ async function compile(job: VmProvider, source: string) {
 
 void describe("sandbox containment under determined", () => {
   void it("rejects foreign and stale references locally even with identical artifact ids", async () => {
-    await replay(1, async (clock) => {
+    await simulate(1, async (clock) => {
       const {
         pool,
         traffic: { loads },
@@ -247,13 +247,12 @@ void describe("sandbox containment under determined", () => {
       assert.equal(str(answer.value), "loaded=blue");
       await b.close();
       await finish();
-      return loads;
     });
   });
 
   for (const fault of ["student request", "disconnect", "invalid reply", "invalid exit"] as const) {
     void it(`isolates concurrent grades during a student call (${fault})`, async () => {
-      const baseline = await replay(1, async (clock) => {
+      const baseline = await simulate(1, async (clock) => {
         const { pool, finish } = fixture(clock);
         const alone = await runJob(pool, spec("blue"), clock);
         await finish();
@@ -282,12 +281,9 @@ void describe("sandbox containment under determined", () => {
         assert.equal(affected.status, fault === "invalid exit" ? "infrastructure_error" : "graded");
         if (retry) assert.equal(affected.tests[0]?.status, "failed");
         if (fault === "invalid reply") assert.equal(affected.tests[0]?.status, "crashed");
-        return { affected, neighbor, traffic };
+        return traffic.calls.slice(0, 2).join();
       });
-      assert.deepEqual(
-        new Set(runs.map(({ traffic }) => traffic.calls.slice(0, 2).join())),
-        new Set(["1,2", "2,1"]),
-      );
+      assert.deepEqual(new Set(runs), new Set(["1,2", "2,1"]));
     });
   }
 
@@ -301,7 +297,7 @@ void describe("sandbox containment under determined", () => {
       [8, "aé", "😀z"],
       [9, "aée", "😀z"],
     ] as const) {
-      await replay(1, async (clock) => {
+      await simulate(1, async (clock) => {
         const { pool, finish } = fixture(clock, "excess output");
         const limits = { ...DEFAULT_LIMITS, outputBytes };
         const result = await runJob(pool, { ...spec("blue"), limits }, clock);
@@ -311,15 +307,14 @@ void describe("sandbox containment under determined", () => {
         assert.equal(test.score, 0);
         assert.equal(test.stdout, stdout);
         assert.equal(test.stderr, stderr);
-        return result;
       });
     }
   });
 
   for (const count of [16, 17]) {
     void it(`enforces the grader channel limit with ${String(count)} simultaneous requests`, async () => {
-      await replay(1, async (clock) => {
-        const { pool, traffic, finish } = fixture(clock, undefined, count);
+      await simulate(1, async (clock) => {
+        const { pool, finish } = fixture(clock, undefined, count);
         const result = await runJob(pool, spec("blue"), clock);
         await finish();
         if (count === 16) {
@@ -333,7 +328,6 @@ void describe("sandbox containment under determined", () => {
           assert.match(result.retried ?? "", /more than 16 requests/);
           assert.match(result.error ?? "", /more than 16 requests/);
         }
-        return { result, traffic };
       });
     });
   }

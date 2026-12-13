@@ -1,6 +1,7 @@
 /** Compare the coordinator's observations with the order of external events. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 import * as z from "zod";
 
 import {
@@ -15,7 +16,7 @@ import {
   vmOptions,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
-import { explore } from "../../core/test/simulation.ts";
+import { explore, simulate } from "../../core/test/simulation.ts";
 
 /** All events are attempted, even if a previous one disconnected the host. */
 async function race(clock: Clock, actions: Record<string, () => void>) {
@@ -77,6 +78,56 @@ function connection(deferClose = false) {
     deliver({ t: "evt", name: "exited", params: { vmId, exit: { reason } } });
   };
   return { peer, sent, close, reply, report };
+}
+
+function graderHost() {
+  const { peer, sent, reply, report, close } = connection();
+  const provider = new RemoteVmProvider(peer, { role: "grader" });
+  const losses: HostLosses[] = [];
+  provider.onHostLost((loss) => losses.push(loss));
+  const lease = async () => {
+    const leasing = provider.lease("fake", vmOptions("grader", DEFAULT_LIMITS), {
+      signal: new AbortController().signal,
+      adopt: (vm) => vm,
+    });
+    const request = sent.at(-1);
+    assert.equal(request?.method, "lease");
+    const { vmId } = z.object({ vmId: z.int().nonnegative() }).parse(request.params);
+    reply(request.id, null);
+    return { vm: await leasing, vmId };
+  };
+  return { peer, provider, losses, lease, report, close };
+}
+
+async function checkVmHistory(clock: Clock, references: readonly number[], id: number) {
+  const { peer, provider, losses, lease, report } = graderHost();
+  const first = await lease();
+  report(first.vmId, "disposed");
+  assert.equal((await first.vm.exited).reason, "disposed");
+  const retired = [first.vmId];
+  for (const ref of references) {
+    const stale = retired[ref % retired.length];
+    assert.ok(stale !== undefined);
+    const { vm, vmId } = await lease();
+    assert.ok(!retired.includes(vmId));
+    await race(clock, {
+      stale: () => {
+        report(stale, "crashed");
+      },
+      current: () => {
+        report(vmId, "disposed");
+      },
+    });
+    assert.equal((await vm.exited).reason, "disposed");
+    retired.push(vmId);
+  }
+  assert.equal(peer.closed, false);
+  assert.equal(losses.length, 0);
+  // Test both the first unissued id and distant ids up to MAX_SAFE_INTEGER.
+  const next = Math.max(...retired) + 1;
+  report(Math.max(next, id), "crashed");
+  assert.equal(peer.closed, true);
+  assert.deepEqual(losses, [{ grader: provider.lostReason }]);
 }
 
 void describe("sandbox protocol under determined", () => {
@@ -176,29 +227,25 @@ void describe("sandbox protocol under determined", () => {
       }
       await assert.rejects(lease());
       assert.equal(sent.length, 2, trace);
-      return { order, exit, losses };
+      return order;
     });
-    assert.equal(new Set(runs.map(({ order }) => order.join())).size, 24);
+    assert.equal(new Set(runs.map((order) => order.join())).size, 24);
+  });
+
+  void it("ignores exits for retired VM ids but reports an unissued id even while idle", async () => {
+    const history = fc.array(fc.nat(), { minLength: 1, maxLength: 32, size: "max" });
+    const unknown = fc.oneof(fc.constant(0), fc.maxSafeNat());
+    await fc.assert(
+      fc.asyncProperty(history, unknown, fc.nat(), async (references, id, seed) => {
+        await simulate(seed, (clock) => checkVmHistory(clock, references, id));
+      }),
+    );
   });
 
   for (const fault of ["malformed", "unknown", "duplicate"] as const) {
     void it(`keeps VM exits separate and attributes host loss once (${fault} report)`, async () => {
       const runs = await explore(async (clock) => {
-        const { peer, sent, reply, report, close } = connection();
-        const provider = new RemoteVmProvider(peer, { role: "grader" });
-        const losses: HostLosses[] = [];
-        provider.onHostLost((loss) => losses.push(loss));
-        const lease = async () => {
-          const leasing = provider.lease("fake", vmOptions("grader", DEFAULT_LIMITS), {
-            signal: new AbortController().signal,
-            adopt: (vm) => vm,
-          });
-          const request = sent.at(-1);
-          assert.equal(request?.method, "lease");
-          const { vmId } = z.object({ vmId: z.int().nonnegative() }).parse(request.params);
-          reply(request.id, null);
-          return { vm: await leasing, vmId };
-        };
+        const { peer, provider, losses, lease, report, close } = graderHost();
         const a = await lease();
         const b = await lease();
         assert.notEqual(a.vmId, b.vmId);
@@ -235,9 +282,9 @@ void describe("sandbox protocol under determined", () => {
         const late: HostLosses[] = [];
         provider.onHostLost((loss) => late.push(loss));
         assert.deepEqual(late, losses, trace);
-        return { order, losses };
+        return order;
       });
-      assert.equal(new Set(runs.map(({ order }) => order.join())).size, 24);
+      assert.equal(new Set(runs.map((order) => order.join())).size, 24);
     });
   }
 });
