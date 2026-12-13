@@ -207,6 +207,16 @@ theorem vmOfLease_none (s : Session) (v : Int) (h : vmIdOf s v < 0) :
   dsimp only
   rw [ite_eq_left (by simp only [decide_eq_true_eq]; exact h)]
 
+/-- A lease given up was answered, so it has a VM; it stays answered through a step that finds the same
+VM, and keeps its lease answered. -/
+theorem gaveUp_kept {s s' : Session} {v : Int} (hid : vmIdOf s' v = vmIdOf s v)
+    (hl : (Quint.Map.get s.vms (vmIdOf s v)).lease ≠ .LPending → (Quint.Map.get s'.vms (vmIdOf s v)).lease ≠ .LPending)
+    (hb : («host_session::vmOfLease» s v).lease ≠ .LPending) : («host_session::vmOfLease» s' v).lease ≠ .LPending := by
+  have hw : 0 ≤ vmIdOf s v := by
+    by_contra h; rw [vmOfLease_none _ v (by omega)] at hb; exact hb rfl
+  rw [vmOfLease_eq _ v hw] at hb
+  rw [vmOfLease_eq _ v (by rw [hid]; exact hw), hid]; exact hl hb
+
 /-- The view reads the record its lease's entry names, which it ignores if there is none. -/
 theorem A_get (st : SessionState) (s : Session) (c : Bool) (v : Int) :
     A st s c v =
@@ -966,16 +976,9 @@ theorem settle_holds (st : SessionState) (rest : List SMsg) {job : JobRequestsSt
   · rw [hst]
     refine hI.keepIds hsv (Int.le_of_eq hg.nextId.symm) rfl (fun h => ?_) ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · -- A lease given up was answered, before as after.
-      have hb := hI.gaveUp h
-      show («host_session::vmOfLease» («host_session::sSettle» x0).s v).lease ≠ .LPending
-      by_cases hw : 0 ≤ vmIdOf st.s v
-      · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv, hss]
-        rw [vmOfLease_eq _ v hw] at hb
-        have hb' : (Quint.Map.get x0.s.vms (vmIdOf x0.s v)).lease ≠ .LPending := hb
-        rw [show vmIdOf st.s v = vmIdOf x0.s v from rfl, hvm]; simp [hb']
-      · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
-        rw [vmOfLease_none _ v (by omega)] at hb
-        exact hb
+      refine gaveUp_kept hidv (fun hb => ?_) (hI.gaveUp h)
+      have hb' : (Quint.Map.get x0.s.vms (vmIdOf x0.s v)).lease ≠ .LPending := hb
+      rw [hss, show vmIdOf st.s v = vmIdOf x0.s v from rfl, hvm]; simp [hb']
     · show («host_session::sSettle» x0).s.lostReported = true ↔ («host_session::sSettle» x0).s.ending = .Lost
       rw [hss, hP.lost, hP.ending]; exact hI.lost
     · intro h; exact hI.closed (hg.closed ▸ h)
@@ -1157,13 +1160,7 @@ theorem ended_holds (st : SessionState) {job : JobRequestsState} (v : Int) (hI :
     refine hI.keepIds hsz (by rw [hnz, hs2.nextId, hn0]; exact Int.le_refl _) rfl (fun h => ?_) ?_
       (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) ?_ ?_ ?_
     · -- A lease given up was answered: its VM's lease as it was.
-      have hb := hI.gaveUp h
-      show («host_session::vmOfLease» («host_session::sEnded» x0).s v).lease ≠ .LPending
-      by_cases hw : 0 ≤ vmIdOf st.s v
-      · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv, hleasez]
-        rw [vmOfLease_eq _ v hw] at hb; exact hb
-      · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
-        rw [vmOfLease_none _ v (by omega)] at hb; exact hb
+      exact gaveUp_kept hidv (fun hb => by rw [hleasez]; exact hb) (hI.gaveUp h)
     · -- It reported the host lost exactly if lost, as it reports it now if lost and not yet reported.
       show («host_session::sEnded» x0).s.lostReported = true ↔ («host_session::sEnded» x0).s.ending = .Lost
       rw [hlz, hez, hk2.lost, hk2.ending, hlr0, hend0]
@@ -1270,6 +1267,11 @@ theorem Ans.trans {x y z : SS} (h₁ : Ans x y) (h₂ : Ans y z) : Ans x z := by
   · exact .inr h'
   · exact .inr (h'.symm.trans h)
   · exact .inr h'
+
+/-- An answer keeps a lease answered. -/
+theorem Ans.keptLease {x y : SS} (h : Ans x y) (w : Int)
+    (hb : (Quint.Map.get x.s.vms w).lease ≠ .LPending) : (Quint.Map.get y.s.vms w).lease ≠ .LPending :=
+  (h.lease w).elim (fun e => by rw [e]; exact hb) (fun e => absurd e hb)
 
 theorem ans_markExited (x : SS) (id : Int) (r : Reason) (b : Bool) : Ans x («host_session::markExited» x id r b) := by
   have hq := quiet_markExited x id r b
@@ -1439,16 +1441,7 @@ theorem received_holds (st : SessionState) {job : JobRequestsState} (v : Int) (h
         (fun h => hI.rejected (hA.rejected ▸ h)) (fun req hr => (hA.same.mem _).mpr (hI.pendingOk req (hA.pending req hr)))
         (fun req hr => (hA.same.mem _).mpr (hI.rejectedOk req (hA.rejected ▸ hr))) hI.own
       -- A lease given up was answered: not pending, so not answered now.
-      have hb := hI.gaveUp hgv
-      show («host_session::vmOfLease» («host_session::sReceived» x h).s v).lease ≠ .LPending
-      by_cases hw : 0 ≤ vmIdOf st.s v
-      · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv]
-        rw [vmOfLease_eq _ v hw] at hb
-        rcases hA.lease (vmIdOf st.s v) with h | h
-        · rw [h]; exact hb
-        · exact absurd h hb
-      · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
-        rw [vmOfLease_none _ v (by omega)] at hb; exact hb
+      exact gaveUp_kept hidv (hA.keptLease _) (hI.gaveUp hgv)
     · refine check_of v (K0 := fL st v) (by rw [hout]; rfl) ?_
       rw [htj]
       have hf := hT.fold rfl
@@ -1486,16 +1479,7 @@ theorem received_holds (st : SessionState) {job : JobRequestsState} (v : Int) (h
       refine hI.keepIds hsb (by rw [hnb, hA.nextId]; exact Int.le_refl _) rfl (fun hgv => ?_) hlb
         (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (fun _ hr => by rw [hbp] at hr; exact absurd hr List.not_mem_nil)
         (fun req hr' => ?_) ?_
-      · have hb := hI.gaveUp hgv
-        show («host_session::vmOfLease» («host_session::breach» y).s v).lease ≠ .LPending
-        by_cases hw : 0 ≤ vmIdOf st.s v
-        · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv, hvb]
-          rw [vmOfLease_eq _ v hw] at hb
-          rcases hA.lease (vmIdOf st.s v) with h | h
-          · rw [h]; exact hb
-          · exact absurd h hb
-        · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
-          rw [vmOfLease_none _ v (by omega)] at hb; exact hb
+      · exact gaveUp_kept hidv (fun hb => by rw [hvb]; exact hA.keptLease _ hb) (hI.gaveUp hgv)
       · rw [hbrj] at hr'
         rcases List.mem_append.mp hr' with hr' | hr'
         · exact (hids _).mpr (hI.rejectedOk req (hA.rejected ▸ hr'))
@@ -1849,15 +1833,7 @@ theorem giveUp_holds (st : SessionState) {job job' : JobRequestsState} (v : Int)
     rw [hs']
     rcases (hmem v).mp hgv with hgv | hgv
     · -- Given up before: answered before, and so still.
-      have hb := hI.gaveUp hgv
-      by_cases hw : 0 ≤ vmIdOf st.s v
-      · rw [vmOfLease_eq _ v (by rw [hidv]; exact hw), hidv]
-        rw [vmOfLease_eq _ v hw] at hb
-        rcases hA.lease (vmIdOf st.s v) with h | h
-        · rw [h]; exact hb
-        · exact absurd h hb
-      · rw [vmOfLease_none _ v (by rw [hidv]; omega)]
-        rw [vmOfLease_none _ v (by omega)] at hb; exact hb
+      exact gaveUp_kept hidv (hA.keptLease _) (hI.gaveUp hgv)
     · -- Given up now.
       subst hgv
       exact hpend rfl
@@ -1951,20 +1927,9 @@ theorem lease_holds (st : SessionState) {job job' : JobRequestsState} (v : Int) 
   have hn0 := hI.nextIdNonneg
   have hnin : n ∉ vmIds st.s := fun h => by have := ((mem_vmIds_iff _ _).mp h).2.2; omega
   have hids1 : ∀ w, w ∈ vmIds st1.s ↔ w ∈ vmIds st.s ∨ w = n := fun w => by
-    rw [mem_vmIds_iff, mem_vmIds_iff, hkeys1, hn1]
-    constructor
-    · rintro ⟨h | h, h0, hlt⟩
-      · by_cases e : w = n
-        · exact .inr e
-        · exact .inl ⟨h, h0, by omega⟩
-      · exact .inr h
-    · rintro (⟨h, h0, hlt⟩ | h)
-      · exact ⟨.inl h, h0, by omega⟩
-      · exact ⟨.inr h, by omega, by omega⟩
+    rw [mem_vmIds_iff, mem_vmIds_iff, hkeys1, hn1]; grind only
   have hr1 : ∀ w, (Quint.Map.get st1.s.vms w).ref = if w = n then r else (Quint.Map.get st.s.vms w).ref := fun w => by
-    rw [hget1]; by_cases e : w = n
-    · rw [ite_eq_left e.symm, ite_eq_left e]
-    · rw [ite_eq_right (Ne.symm e), ite_eq_right e]
+    rw [hget1]; grind only
   have hi1 : st1.s.ids = Quint.Map.put st.s.ids r n := by
     show Quint.Map.put («session_component::withNext» st.s).ids r x.s.nextId = _; rw [hxn, hw]
   obtain ⟨hq1, hf1⟩ := finds_new hI.finds hr0 hnin hids1 hr1 hi1 hfr
@@ -1978,13 +1943,7 @@ theorem lease_holds (st : SessionState) {job job' : JobRequestsState} (v : Int) 
     · rw [← e]; exact hm)
   have hst1 : st1.s.closed = st.s.closed ∧ st1.s.peerClosed = st.s.peerClosed ∧ st1.s.rejected = st.s.rejected ∧
       st1.s.pending = st.s.pending ∧ st1.s.ending = st.s.ending ∧ st1.s.lostReported = st.s.lostReported := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · show («session_component::withNext» st.s).closed = _; rw [hw]
-    · show («session_component::withNext» st.s).peerClosed = _; rw [hw]
-    · show («session_component::withNext» st.s).rejected = _; rw [hw]
-    · show («session_component::withNext» st.s).pending = _; rw [hw]
-    · show («session_component::withNext» st.s).ending = _; rw [hw]
-    · show («session_component::withNext» st.s).lostReported = _; rw [hw]
+    simp only [st1, x, input', «host_session::updVm», hw, and_self]
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hst1
   -- What the view saw then: the lease asked, if it is `r`, and nothing more.
   have hK1 : (if r = v then { fL st v with asked := true } else fL st v) = A st st1.s st.chanClosed v := by
@@ -2039,11 +1998,7 @@ theorem lease_holds (st : SessionState) {job job' : JobRequestsState} (v : Int) 
     exact {
       nextIdNonneg := by rw [hn, hAp.nextId, hn1]; omega
       finds := hf1.congr hsq
-      asked := by
-        rw [hjob, hvq, hv1]
-        by_cases e : v = r
-        · rw [ite_eq_left e]; exact ⟨fun _ => hn0, fun _ => .inr e⟩
-        · rw [ite_eq_right e, ← hI.asked]; exact ⟨fun h => h.resolve_right e, .inl⟩
+      asked := by rw [hjob, hvq, hv1]; grind only [hI.asked]
       gaveUp := fun hgv => by
         have hb := hI.gaveUp hgv
         have hvr : r ≠ v := fun e => by
@@ -2057,30 +2012,11 @@ theorem lease_holds (st : SessionState) {job job' : JobRequestsState} (v : Int) 
         · rw [h, hget1, ite_eq_right (Ne.symm (hold hvr hw0))]; exact hb
         · rw [hget1, ite_eq_right (Ne.symm (hold hvr hw0))] at h; exact absurd h hb
       lost := by rw [hl, he, hAp.lost, hAp.ending, h6, h5]; exact hI.lost
-      closed := fun h => by
-        rcases hcl h with h | h
-        · rw [hAp.closed, h1] at h; exact hI.closed h
-        · rw [hAp.chan] at h; exact h
-      peerClosed := fun h => by
-        rcases hpc h with h | h
-        · rw [hAp.peerClosed, h2] at h; exact hI.peerClosed h
-        · rw [hAp.chan] at h; exact h
-      rejected := fun h => by
-        rcases hrc h with h | h | h
-        · rw [hAp.rejected, h3] at h; exact hI.rejected h
-        · rw [hAp.peerClosed, h2] at h; exact hI.peerClosed h
-        · rw [hAp.chan] at h; exact h
-      pendingOk := fun req h => by
-        rcases hpend req h with h | h
-        · have := hAp.pending req h; rw [h4] at this
-          exact (hidsq _).mpr ((hids1 _).mpr (.inl (hI.pendingOk req this)))
-        · rw [h]; exact (hidsq _).mpr ((hids1 _).mpr (.inr rfl))
-      rejectedOk := fun req h => by
-        rcases hrej req h with h | h | h
-        · rw [hAp.rejected, h3] at h; exact (hidsq _).mpr ((hids1 _).mpr (.inl (hI.rejectedOk req h)))
-        · have := hAp.pending req h; rw [h4] at this
-          exact (hidsq _).mpr ((hids1 _).mpr (.inl (hI.pendingOk req this)))
-        · rw [h]; exact (hidsq _).mpr ((hids1 _).mpr (.inr rfl))
+      closed := fun h => by grind only [hAp.closed, hAp.chan, hI.closed]
+      peerClosed := fun h => by grind only [hAp.peerClosed, hAp.chan, hI.peerClosed]
+      rejected := fun h => by grind only [hAp.rejected, hAp.peerClosed, hAp.chan, hI.rejected, hI.peerClosed]
+      pendingOk := fun req h => by grind only [reqId, hAp.pending, hI.pendingOk]
+      rejectedOk := fun req h => by grind only [reqId, hAp.rejected, hAp.pending, hI.rejectedOk, hI.pendingOk]
       own := hI.ownSettle ho }
   · -- The lease asked of the host only while the channel is open.
     rw [hK1, hout, hsent, hAp.sent, hAp.chan]
