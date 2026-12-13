@@ -6,6 +6,8 @@ import * as z from "zod";
 import {
   type Channel,
   type Clock,
+  HOST_EXITED,
+  HostLostError,
   type HostLosses,
   RemoteVmProvider,
   RpcClosedError,
@@ -40,7 +42,7 @@ const Request = z.object({
   params: z.unknown(),
 });
 
-function connection() {
+function connection(deferClose = false) {
   let receive: (message: unknown) => void;
   let end: () => void;
   let closed = false;
@@ -60,7 +62,9 @@ function connection() {
     onClose(handler) {
       end = handler;
     },
-    close,
+    close() {
+      if (!deferClose) close();
+    },
   };
   const peer = new RpcPeer(channel, { maxIncomingRequests: 0 });
   const deliver = (message: unknown) => {
@@ -116,6 +120,65 @@ void describe("sandbox protocol under determined", () => {
       return order;
     });
     assert.equal(new Set(runs.map((order) => order.join())).size, 120);
+  });
+
+  void it("keeps the first shutdown cause while the channel drains", async () => {
+    const runs = await explore(async (clock) => {
+      const { peer, sent, close, reply } = connection(true);
+      const provider = new RemoteVmProvider(peer, { role: "student" });
+      const lease = () =>
+        provider.lease("fake", vmOptions("student", DEFAULT_LIMITS), {
+          signal: new AbortController().signal,
+          adopt: (vm) => vm,
+        });
+      const first = lease();
+      const request = sent[0];
+      assert.ok(request);
+      reply(request.id, null);
+      const vm = await first;
+      const waiting = lease().catch((error: unknown) => error);
+      const losses: HostLosses[] = [];
+      provider.onHostLost((loss) => losses.push(loss));
+      const lose = (cause: string) => {
+        provider.lose(cause);
+        peer.close();
+      };
+      // Local close rejects RPCs immediately. The transport notifies both
+      // ends of closure separately, when the last write finishes.
+      const order = await race(clock, {
+        heartbeat: () => {
+          lose("heartbeat");
+        },
+        protocol: () => {
+          lose("protocol");
+        },
+        stop: () => {
+          provider.stop();
+          peer.close();
+        },
+        disconnect: close,
+      });
+      const error = await waiting;
+      const exit = await vm.exited;
+      const trace = order.join();
+      const cause = order[0] === "disconnect" ? HOST_EXITED : order[0];
+      assert.ok(cause);
+      if (cause === "stop") {
+        assert.equal(exit.reason, "disposed", trace);
+        assert.ok(error instanceof Error && !(error instanceof HostLostError), trace);
+        assert.deepEqual(losses, [], trace);
+      } else {
+        const expected = { student: cause };
+        assert.deepEqual(exit, { reason: "host_lost", detail: cause }, trace);
+        assert.ok(error instanceof HostLostError, trace);
+        assert.deepEqual(error.losses, expected, trace);
+        assert.deepEqual(losses, [expected], trace);
+      }
+      await assert.rejects(lease());
+      assert.equal(sent.length, 2, trace);
+      return { order, exit, losses };
+    });
+    assert.equal(new Set(runs.map(({ order }) => order.join())).size, 24);
   });
 
   for (const fault of ["malformed", "unknown", "duplicate"] as const) {

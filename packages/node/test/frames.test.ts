@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 
+import { explore } from "../../core/test/simulation.ts";
 import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "../src/frames.ts";
 import { streamChannel } from "../src/ipc-channel.ts";
 
@@ -88,6 +89,68 @@ void describe("streamChannel", () => {
     stream.write(Buffer.concat([header, body]));
     await closed;
     assert.deepEqual(reasons, ["invalid message"]);
+  });
+
+  void it("counts the next frame against the waiting byte limit even as a write completes", async () => {
+    // The first write is exempt, however large. Behind it two 7-byte
+    // frames fit exactly, while 7 + 8 is one byte too many.
+    const limit = 14;
+    const runs = await explore(async (clock) => {
+      let complete!: () => void;
+      const output = new Writable({
+        write(_chunk, _encoding, done) {
+          complete = done;
+        },
+      });
+      const reasons: string[] = [];
+      let closes = 0;
+      const channel = streamChannel(new PassThrough(), output, {
+        maxMessageBytes: Infinity,
+        maxQueuedBytes: limit,
+        onInvalid: (reason) => reasons.push(reason),
+      });
+      channel.onClose(() => {
+        closes++;
+      });
+      channel.send("a large message");
+      channel.send("a");
+      const order: string[] = [];
+      const accepted: string[] = [];
+      await Promise.all(
+        ["complete", "b", "cc"].map(async (action) => {
+          await new Promise<void>((resolve) => {
+            clock.after(1, resolve);
+          });
+          order.push(action);
+          if (action === "complete") {
+            complete();
+            return;
+          }
+          try {
+            channel.send(action);
+            accepted.push(action);
+          } catch (error) {
+            assert.match(String(error), /channel closed/);
+          }
+        }),
+      );
+      assert.deepEqual(reasons, ["the other end is not reading its messages"], order.join());
+      assert.equal(closes, 1);
+      assert.ok(output.destroyed);
+      assert.throws(() => {
+        channel.send("after close");
+      }, /channel closed/);
+      channel.close();
+      assert.equal(closes, 1);
+      return { order, accepted };
+    });
+    assert.equal(new Set(runs.map(({ order }) => order.join())).size, 6);
+    for (const { order, accepted } of runs) {
+      // If the 8-byte frame comes first the channel closes immediately.
+      // Otherwise exactly one of the two new frames can be accepted.
+      const firstSend = order.find((e) => e !== "complete");
+      assert.deepEqual(accepted, order[0] === "cc" ? [] : [firstSend], order.join());
+    }
   });
 
   void it("closes when the other end doesn't read, reporting why", () => {

@@ -14,10 +14,8 @@ import {
 } from "@dp-wasm/core";
 import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 
-import { JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
-import { JobSandbox } from "../src/confinement.ts";
 import { VM_STOP_MS } from "../src/hosted-vm.ts";
-import { Pool, type PoolEnvironment } from "../src/process-pool.ts";
+import { simulatedPool, type SandboxScenario } from "./simulated-pool.ts";
 import { explore, replay } from "../../core/test/simulation.ts";
 
 const options = vmOptions("student", DEFAULT_LIMITS);
@@ -34,16 +32,11 @@ const spec: JobSpec = {
   graders: [],
 };
 
-interface Scenario {
-  userAfter?: number;
+interface Scenario extends SandboxScenario {
   exitAfter?: number;
   ignore?: "lease" | "ping" | "compile" | "dispose";
   breach?: boolean;
   firstHostOnly?: "unexpected exit" | "grader request";
-  removalFails?: boolean;
-  jobRemovalFails?: boolean;
-  confinement?: "none" | "failed" | "confined";
-  processExitAfter?: number | "never";
 }
 
 const Request = z.object({
@@ -109,104 +102,8 @@ function channel(clock: Clock, script: Scenario, events: string[], pid: number):
   };
 }
 
-/** The OS confirms process exit and cgroup removal separately, even after a VM reported exit. */
 function fixture(clock: Clock, script: Scenario, jobs = 1) {
-  const events: string[] = [];
-  const log: string[] = [];
-  let nextPid = 1;
-  let nextUid = 42;
-  class Group extends SandboxCgroup {
-    override add() {
-      if (script.confinement === "failed") return Promise.reject(new Error("not confined"));
-      events.push("confined");
-      return Promise.resolve();
-    }
-  }
-  class Job extends JobCgroup {
-    override kill() {
-      return Promise.resolve();
-    }
-    override remove() {
-      events.push(script.jobRemovalFails ? "job remains" : "job removed");
-      return Promise.resolve(!script.jobRemovalFails);
-    }
-  }
-  const env: PoolEnvironment = {
-    clock,
-    heartbeat(ms, handler) {
-      const beat = () => {
-        cancel = clock.after(ms, beat);
-        handler();
-      };
-      let cancel = clock.after(ms, beat);
-      return () => {
-        cancel();
-      };
-    },
-    landlock: () => Promise.resolve({ unavailable: "simulation" }),
-    confiner: () => ({
-      confinement: () => Promise.resolve({ users: null, cgroup: { unavailable: "simulation" } }),
-      forJob: () =>
-        new JobSandbox({
-          user: () => {
-            events.push("user");
-            const uid = nextUid++;
-            const user = { uid, gid: uid };
-            const delay = script.userAfter;
-            if (delay === undefined) return Promise.resolve(user);
-            return new Promise<typeof user>((resolve) => {
-              clock.after(delay, () => {
-                resolve(user);
-              });
-            });
-          },
-          releaseUser: () => events.push("release"),
-          jobCgroup: () => Promise.resolve(script.confinement === "none" ? null : new Job("job")),
-          hostCgroup: () => Promise.resolve(new Group("host")),
-          removeHostCgroup: () =>
-            new Promise<boolean>((resolve) => {
-              events.push("removing");
-              clock.after(2, () => {
-                events.push(script.removalFails ? "remains" : "removed");
-                resolve(!script.removalFails);
-              });
-            }),
-          log: (message) => log.push(message),
-        }),
-    }),
-    spawn() {
-      events.push("spawn");
-      const pid = nextPid++;
-      let exited: () => void;
-      return {
-        pid,
-        onExit(handler) {
-          exited = handler;
-        },
-        kill() {
-          events.push("kill");
-          if (script.processExitAfter !== "never")
-            clock.after(script.processExitAfter ?? 1, () => {
-              events.push("exit");
-              exited();
-            });
-        },
-        connect: () => channel(clock, script, events, pid),
-      };
-    },
-  };
-  const pool = new Pool(
-    {
-      jobs,
-      readPaths: [],
-      confine: "none",
-      user: "none",
-      leaseTimeoutMs: 15000,
-      log: (message) => log.push(message),
-    },
-    env,
-  );
-  return { pool, events, log };
+  return simulatedPool(clock, script, jobs, (pid, events) => channel(clock, script, events, pid));
 }
 
 void describe("sandbox lifecycle under determined", () => {
@@ -466,4 +363,125 @@ void describe("isolation between concurrent jobs", () => {
       assert.ok(runs.length > 1);
     });
   }
+});
+
+void describe("pool shutdown and progress", () => {
+  void it("stops a running neighbor and rejects the queue on the first failed teardown", async () => {
+    await explore(async (clock) => {
+      const script = { removalFails: true };
+      const { pool, events } = fixture(clock, script, 2);
+      const first = pool.forJob();
+      const neighbor = pool.forJob();
+      const waiting = pool.forJob();
+      const [, vm] = await Promise.all([
+        first.lease("fake", options, owner()),
+        neighbor.lease("fake", options, owner()),
+      ]);
+      pool.failed.addEventListener("abort", () => {
+        events.push("failed");
+        // Only the first host's removal fails. The neighbor can clean up.
+        script.removalFails = false;
+      });
+      const queued = assert.rejects(waiting.lease("fake", options, owner()), TeardownError);
+      await assert.rejects(first.close(), TeardownError);
+      assert.equal((await vm.exited).reason, "host_lost");
+      await queued;
+      await waiting.close();
+      await assert.rejects(neighbor.close(), TeardownError);
+      await pool.close();
+      assert.deepEqual(
+        events.filter((e) =>
+          ["spawn", "kill", "remains", "failed", "removed", "release"].includes(e),
+        ),
+        ["spawn", "spawn", "kill", "remains", "failed", "kill", "removed", "release"],
+      );
+      assert.equal(clock.pendingTimers, 0);
+      return events;
+    });
+  });
+
+  void it("passes the turn to a surviving waiter when the first waiter cancels at handoff", async () => {
+    const runs = await explore(async (clock) => {
+      const { pool, events } = fixture(clock, {});
+      const first = pool.forJob();
+      const cancelled = pool.forJob();
+      const last = pool.forJob();
+      await first.lease("fake", options, owner());
+      const rejected = assert.rejects(cancelled.lease("fake", options, owner()));
+      const next = last.lease("fake", options, owner());
+      // The first host exits in 1 ms and removal takes 2 ms. Race the
+      // cancellation with handing out the free turn.
+      const cancel = new Promise<void>((resolve) => {
+        clock.after(3, resolve);
+      }).then(() => {
+        events.push("cancel");
+        return cancelled.close();
+      });
+      await Promise.all([first.close(), cancel, rejected, next]);
+      await last.close();
+      await pool.close();
+      assert.equal(pool.failed.aborted, false);
+      assert.equal(clock.pendingTimers, 0);
+      return events;
+    });
+    const counts = new Set<number>();
+    for (const events of runs) {
+      let active = 0;
+      for (const event of events) {
+        if (event === "user") active++;
+        if (event === "job removed") active--;
+        assert.ok(active === 0 || active === 1, events.join());
+      }
+      assert.equal(active, 0);
+      const spawns = events.filter((e) => e === "spawn").length;
+      assert.equal(events.filter((e) => e === "release").length, spawns);
+      counts.add(spawns);
+    }
+    assert.deepEqual(counts, new Set([2, 3]));
+  });
+
+  void it("unwinds once when pool close, job close and VM disposal coincide", async () => {
+    const runs = await explore(async (clock) => {
+      const { pool, events } = fixture(clock, {});
+      const job = pool.forJob();
+      const vm = await job.lease("fake", options, owner());
+      const order: string[] = [];
+      const actions = {
+        pool: () => pool.close(),
+        job: () => job.close(),
+        dispose: () => {
+          vm.dispose();
+        },
+      };
+      await Promise.all(
+        Object.entries(actions).map(async ([name, act]) => {
+          await new Promise<void>((resolve) => {
+            clock.after(1, resolve);
+          });
+          order.push(name);
+          await act();
+        }),
+      );
+      assert.equal((await vm.exited).reason, "disposed");
+      await Promise.all([pool.close(), job.close()]);
+      assert.deepEqual(
+        events.filter((e) => e !== "dispose"),
+        [
+          "user",
+          "spawn",
+          "confined",
+          "lease",
+          "kill",
+          "exit",
+          "removing",
+          "removed",
+          "release",
+          "job removed",
+        ],
+      );
+      assert.equal(clock.pendingTimers, 0);
+      return { order, events };
+    });
+    assert.equal(new Set(runs.map(({ order }) => order.join())).size, 6);
+  });
 });

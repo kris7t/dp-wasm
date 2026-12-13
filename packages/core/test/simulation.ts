@@ -1,6 +1,7 @@
 /** Deterministic time for one coordinator. Leave Node's globals and microtasks alone. */
 import assert from "node:assert/strict";
 import {
+  type Deadline,
   type EntropySource,
   RecordingTraceSource,
   ReplayingTraceSource,
@@ -10,17 +11,28 @@ import {
 
 import type { Clock } from "@dp-wasm/core";
 
-function simulationClock(task: SimulationTask): Clock {
+interface SimulationClock extends Clock {
+  /** Check before determined cleans up timers belonging to a finished task. */
+  readonly pendingTimers: number;
+}
+
+function simulationClock(task: SimulationTask): SimulationClock {
+  const pending = new Set<Deadline>();
   return {
+    get pendingTimers() {
+      return pending.size;
+    },
     now: () => task.monotonicNow(),
     after(ms, handler) {
       const timer = task.createDeadline(ms, "timer");
+      pending.add(timer);
       // determined forbids scheduling from its abort listeners. Dispatch after the
       // listener returns, before the next timer is chosen at quiescence.
       timer.signal.addEventListener(
         "abort",
         () => {
           queueMicrotask(() => {
+            if (!pending.delete(timer)) return;
             timer.cancel();
             handler();
           });
@@ -28,13 +40,14 @@ function simulationClock(task: SimulationTask): Clock {
         { once: true },
       );
       return () => {
+        pending.delete(timer);
         timer.cancel();
       };
     },
   };
 }
 
-type Scenario<T> = (clock: Clock) => Promise<T>;
+type Scenario<T> = (clock: SimulationClock) => Promise<T>;
 
 /** A seed samples ties. A path chooses one timer at each tie, defaulting to the first. */
 async function checkTrace<T>(schedule: number | readonly number[], scenario: Scenario<T>) {

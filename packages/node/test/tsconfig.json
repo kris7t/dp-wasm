@@ -8,6 +8,6 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": [".", "../../core/test/simulation.ts"],
+  "include": [".", "../../core/test/simulation.ts", "../../core/test/fake-runtime.ts"],
   "references": [{ "path": ".." }]
 }

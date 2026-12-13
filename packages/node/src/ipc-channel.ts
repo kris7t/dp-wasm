@@ -117,11 +117,12 @@ export function streamChannel(
   return {
     send: (message) => {
       if (closed) throw new Error("channel closed");
-      if (queuedBytes - (queued[0] ?? 0) > maxQueuedBytes) {
+      const frame = encodeFrame(message);
+      const writing = queued[0];
+      if (writing !== undefined && queuedBytes - writing + frame.byteLength > maxQueuedBytes) {
         invalid("the other end is not reading its messages");
         throw new Error("channel closed");
       }
-      const frame = encodeFrame(message);
       queued.push(frame.byteLength);
       queuedBytes += frame.byteLength;
       output.write(frame, written);
