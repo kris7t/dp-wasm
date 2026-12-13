@@ -222,11 +222,12 @@ export class HostSession<R> implements Core<SessionMessage<R>> {
     }));
   }
 
-  /** The requests waiting for replies, and those failed, and how far the channel closed (as `host_session.qnt` has it). */
+  /** Each lease's VM id, the requests waiting for replies, and those failed, and how far the channel closed (as `host_session.qnt` has it). */
   snapshot() {
     const request = (pending: Pending) =>
       pending.kind === "ping" ? { kind: "ping" } : { kind: pending.kind, vmId: pending.vmId };
     return {
+      ids: new Map(this.#ids),
       nextId: this.#nextId,
       pending: [...this.#pending.values()].map(request),
       rejected: this.#rejected.map(request),
