@@ -33,7 +33,7 @@ export interface Trace {
 export function modelTraces(instance: string, seed: number): Trace[] {
   const out = mkdtempSync(join(tmpdir(), "dp-wasm-replay-"));
   // Each sample is hundreds of megabytes, and the mutants replay many.
-  if (process.env.DP_WASM_KEEP_TRACES === undefined) {
+  if (process.env["DP_WASM_KEEP_TRACES"] === undefined) {
     process.on("exit", () => {
       rmSync(out, { recursive: true, force: true });
     });
