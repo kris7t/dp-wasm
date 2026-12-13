@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 import * as z from "zod";
 
 import {
@@ -13,6 +14,7 @@ import {
   runJob,
   serveVmProvider,
   vmOptions,
+  type VmOutputChunk,
   type VmProvider,
 } from "@dp-wasm/core";
 import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
@@ -50,7 +52,8 @@ interface Traffic {
 
 const Reply = z.object({ t: z.literal("res") });
 
-type Fault = "student request" | "disconnect" | "invalid reply" | "invalid exit" | "excess output";
+type Fault =
+  "student request" | "disconnect" | "invalid reply" | "invalid exit" | { output: VmOutputChunk[] };
 
 /** Only the first student call on the designated channel is disturbed. */
 function connect(
@@ -111,25 +114,6 @@ function connect(
           case "invalid reply":
             server.send({ t: "res", id, ok: true, result: { ok: true, value: "not bytes" } });
             break;
-          case "excess output": {
-            const output = [
-              ["stdout", "aé"],
-              ["stderr", "😀z"],
-              ["stdout", "end"],
-            ];
-            server.send({
-              t: "evt",
-              name: "exited",
-              params: { vmId, exit: { reason: "output_limit", output } },
-            });
-            server.send({
-              t: "res",
-              id,
-              ok: true,
-              result: { ok: false, failure: { kind: "output_limit" } },
-            });
-            break;
-          }
           case "invalid exit":
             server.send({
               t: "evt",
@@ -139,6 +123,19 @@ function connect(
             break;
           case undefined:
             client.send(message);
+            break;
+          default:
+            server.send({
+              t: "evt",
+              name: "exited",
+              params: { vmId, exit: { reason: "output_limit", output: action.output } },
+            });
+            server.send({
+              t: "res",
+              id,
+              ok: true,
+              result: { ok: false, failure: { kind: "output_limit" } },
+            });
         }
       });
     },
@@ -215,6 +212,19 @@ async function compile(job: VmProvider, source: string) {
   return artifact;
 }
 
+function retainedOutput(output: VmOutputChunk[], outputBytes: number) {
+  return simulate(1, async (clock) => {
+    const { pool, finish } = fixture(clock, { output });
+    const limits = { ...DEFAULT_LIMITS, outputBytes };
+    const result = await runJob(pool, { ...spec("blue"), limits }, clock);
+    await finish();
+    const [test] = result.tests;
+    assert.equal(test?.status, "crashed");
+    assert.equal(test.score, 0);
+    return [test.stdout, test.stderr];
+  });
+}
+
 void describe("sandbox containment under determined", () => {
   void it("rejects foreign and stale references locally even with identical artifact ids", async () => {
     await simulate(1, async (clock) => {
@@ -288,6 +298,11 @@ void describe("sandbox containment under determined", () => {
   }
 
   void it("retains one UTF-8 prefix across both student output streams", async () => {
+    const output: VmOutputChunk[] = [
+      ["stdout", "aé"],
+      ["stderr", "😀z"],
+      ["stdout", "end"],
+    ];
     for (const [outputBytes, stdout, stderr] of [
       [1, "a", undefined],
       [2, "a", undefined],
@@ -297,18 +312,37 @@ void describe("sandbox containment under determined", () => {
       [8, "aé", "😀z"],
       [9, "aée", "😀z"],
     ] as const) {
-      await simulate(1, async (clock) => {
-        const { pool, finish } = fixture(clock, "excess output");
-        const limits = { ...DEFAULT_LIMITS, outputBytes };
-        const result = await runJob(pool, { ...spec("blue"), limits }, clock);
-        await finish();
-        const [test] = result.tests;
-        assert.equal(test?.status, "crashed");
-        assert.equal(test.score, 0);
-        assert.equal(test.stdout, stdout);
-        assert.equal(test.stderr, stderr);
-      });
+      assert.deepEqual(await retainedOutput(output, outputBytes), [stdout, stderr]);
     }
+  });
+
+  void it("stops both streams at the first character that exceeds the shared budget", async () => {
+    const chunk = fc.tuple(
+      fc.constantFrom("stdout", "stderr"),
+      fc.string({ unit: "binary", maxLength: 8 }),
+    );
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(chunk, { maxLength: 12 }),
+        fc.integer({ min: 1, max: 64 }),
+        async (output, limit) => {
+          // Count complete code points in arrival order, independently of the VM's chunks.
+          const kept = { stdout: "", stderr: "" };
+          let used = 0;
+          chunks: for (const [stream, text] of output) {
+            for (const character of text) {
+              used += Buffer.byteLength(character);
+              if (used > limit) break chunks;
+              kept[stream] += character;
+            }
+          }
+          assert.deepEqual(await retainedOutput(output, limit), [
+            kept.stdout || undefined,
+            kept.stderr || undefined,
+          ]);
+        },
+      ),
+    );
   });
 
   for (const count of [16, 17]) {

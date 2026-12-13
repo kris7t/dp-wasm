@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 
-import { explore } from "../../core/test/simulation.ts";
+import { explore, simulate, type SimulationClock } from "../../core/test/simulation.ts";
 import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "../src/frames.ts";
 import { streamChannel } from "../src/ipc-channel.ts";
 
@@ -35,7 +36,119 @@ void describe("frames", () => {
       read(header);
     }, FrameTooLargeError);
   });
+
+  void it("delivers the same prefix at any chunk boundaries before an oversized header", () => {
+    const message = fc.tuple(fc.string({ unit: "binary" }), fc.uint8Array());
+    const messages = fc.array(message, { minLength: 1, maxLength: 8 });
+    const sizes = fc.array(fc.integer({ min: 1, max: 64 }), { maxLength: 24, size: "max" });
+    fc.assert(
+      fc.property(messages, sizes, (values, chunks) => {
+        const frames = values.map(encodeFrame);
+        const limit = Math.max(...frames.map((frame) => frame.length - 4));
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(limit + 1);
+        const wire = Buffer.concat([...frames, header]);
+        const seen: unknown[] = [];
+        const read = frameReader(limit, (body) => {
+          seen.push(decodeFrame(body));
+          return true;
+        });
+        let offset = 0;
+        for (const size of chunks) {
+          if (offset + size >= wire.length) break;
+          read(wire.subarray(offset, offset + size));
+          offset += size;
+        }
+        assert.throws(() => {
+          read(wire.subarray(offset));
+        }, FrameTooLargeError);
+        assert.deepEqual(seen, values);
+      }),
+    );
+  });
 });
+
+/** A null action lets the current write finish, if any. */
+async function checkWrites(
+  clock: SimulationClock,
+  actions: readonly (string | null)[],
+  limit: number,
+  initial: readonly string[] = [],
+) {
+  const started: Buffer[] = [];
+  let complete!: () => void;
+  const output = new Writable({
+    write(frame: Buffer, _encoding, done) {
+      started.push(frame);
+      complete = done;
+    },
+  });
+  const reasons: string[] = [];
+  const channel = streamChannel(new PassThrough(), output, {
+    maxMessageBytes: Infinity,
+    maxQueuedBytes: limit,
+    onInvalid: (reason) => reasons.push(reason),
+  });
+  let closes = 0;
+  const closed = new Promise<void>((resolve) => {
+    channel.onClose(() => {
+      closes++;
+      resolve();
+    });
+  });
+
+  const order: (string | null)[] = [];
+  const accepted: string[] = [];
+  const state = { completed: 0, aborted: false };
+  function send(message: string) {
+    // Measure the actual bytes behind the active write, including the candidate.
+    const waiting = [...accepted, message].slice(state.completed + 1).map(encodeFrame);
+    if (state.aborted || Buffer.concat(waiting).length > limit) {
+      assert.throws(() => {
+        channel.send(message);
+      }, /channel closed/);
+      state.aborted = true;
+      assert.ok(output.destroyed);
+      assert.equal(closes, 1);
+    } else {
+      channel.send(message);
+      accepted.push(message);
+    }
+  }
+
+  for (const message of initial) send(message);
+  await Promise.all(
+    actions.map(async (action) => {
+      await new Promise<void>((resolve) => {
+        clock.after(1, resolve);
+      });
+      order.push(action);
+      if (action !== null) send(action);
+      else if (!state.aborted && state.completed < accepted.length) {
+        complete();
+        state.completed++;
+      }
+    }),
+  );
+
+  channel.close();
+  assert.throws(() => {
+    channel.send("after close");
+  }, /channel closed/);
+  if (!state.aborted) {
+    for (let i = state.completed; i < accepted.length; i++) {
+      assert.equal(closes, 0);
+      complete();
+    }
+    assert.deepEqual(started, accepted.map(encodeFrame));
+  } else {
+    assert.deepEqual(started, accepted.slice(0, state.completed + 1).map(encodeFrame));
+  }
+  assert.deepEqual(reasons, state.aborted ? ["the other end is not reading its messages"] : []);
+  await closed;
+  assert.equal(closes, 1);
+  return { order, accepted: accepted.slice(initial.length) };
+}
 
 void describe("streamChannel", () => {
   void it("refuses limits that would limit nothing", () => {
@@ -94,61 +207,14 @@ void describe("streamChannel", () => {
   void it("counts the next frame against the waiting byte limit even as a write completes", async () => {
     // The first write is exempt, however large. Behind it two 7-byte
     // frames fit exactly, while 7 + 8 is one byte too many.
-    const limit = 14;
-    const runs = await explore(async (clock) => {
-      let complete!: () => void;
-      const output = new Writable({
-        write(_chunk, _encoding, done) {
-          complete = done;
-        },
-      });
-      const reasons: string[] = [];
-      let closes = 0;
-      const channel = streamChannel(new PassThrough(), output, {
-        maxMessageBytes: Infinity,
-        maxQueuedBytes: limit,
-        onInvalid: (reason) => reasons.push(reason),
-      });
-      channel.onClose(() => {
-        closes++;
-      });
-      channel.send("a large message");
-      channel.send("a");
-      const order: string[] = [];
-      const accepted: string[] = [];
-      await Promise.all(
-        ["complete", "b", "cc"].map(async (action) => {
-          await new Promise<void>((resolve) => {
-            clock.after(1, resolve);
-          });
-          order.push(action);
-          if (action === "complete") {
-            complete();
-            return;
-          }
-          try {
-            channel.send(action);
-            accepted.push(action);
-          } catch (error) {
-            assert.match(String(error), /channel closed/);
-          }
-        }),
-      );
-      assert.deepEqual(reasons, ["the other end is not reading its messages"], order.join());
-      assert.equal(closes, 1);
-      assert.ok(output.destroyed);
-      assert.throws(() => {
-        channel.send("after close");
-      }, /channel closed/);
-      channel.close();
-      assert.equal(closes, 1);
-      return { order, accepted };
-    });
+    const runs = await explore((clock) =>
+      checkWrites(clock, [null, "b", "cc"], 14, ["a large message", "a"]),
+    );
     assert.equal(new Set(runs.map(({ order }) => order.join())).size, 6);
     for (const { order, accepted } of runs) {
       // If the 8-byte frame comes first the channel closes immediately.
       // Otherwise exactly one of the two new frames can be accepted.
-      const firstSend = order.find((e) => e !== "complete");
+      const firstSend = order.find((e) => e !== null);
       assert.deepEqual(accepted, order[0] === "cc" ? [] : [firstSend], order.join());
     }
   });
@@ -173,6 +239,21 @@ void describe("streamChannel", () => {
     // The first message, then what fits behind it.
     assert.ok(sent > 1 && sent <= 12, `sent ${String(sent)}`);
     assert.ok(stuck.destroyed);
+  });
+
+  void it("bounds queued bytes and drains accepted frames in order on normal close", async () => {
+    const action = fc.option(fc.string({ unit: "binary", maxLength: 10 }), { freq: 3 });
+    const actions = fc.array(action, { minLength: 2, maxLength: 20, size: "max" });
+    await fc.assert(
+      fc.asyncProperty(
+        actions,
+        fc.integer({ min: 1, max: 128 }),
+        fc.nat(),
+        async (events, limit, seed) => {
+          await simulate(seed, (clock) => checkWrites(clock, events, limit));
+        },
+      ),
+    );
   });
 
   void it("sends a message of any size to an end that reads", async () => {
