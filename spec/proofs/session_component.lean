@@ -164,6 +164,14 @@ theorem stopPeer_nf (z : SS) : «host_session::stopPeer» z =
   rw [stopPeer_eq]
   cases pc <;> by_cases hr : rejected = [] <;> by_cases hp : pending = [] <;> simp [hr, hp]
 
+/-- `reportLost`, field by field: the host's loss told once, if lost. -/
+theorem reportLost_nf (x : SS) : «host_session::reportLost» x =
+    { x with s := { x.s with lostReported := x.s.lostReported || decide (x.s.ending = .Lost) },
+             posts := if x.s.lostReported = false ∧ x.s.ending = .Lost then x.posts ++ [.ToJob .JHostLost] else x.posts } := by
+  obtain ⟨cc, posts, ⟨closed, ended, ending, ids, lr, nextId, pc, pending, rejected, vms⟩, sent⟩ := x
+  unfold «host_session::reportLost» «host_session::post»
+  cases lr <;> cases ending <;> simp
+
 /-- `end`, field by field: how the host ends recorded unless decided before, its loss told once, and the
 session and its channel closed. -/
 theorem end_nf (x : SS) (e : Ending) : «host_session::end» x e =
@@ -352,8 +360,6 @@ theorem stepOnWith_silent (st : SessionState) (s : Session) (r : SS) (hq : Silen
   cases st; simp only [SessionState.mk.injEq, true_and, and_true]
   exact ho
 
-theorem silent_close (st : SS) : Silent st («host_session::close» st) := by
-  rw [close_eq]; split <;> exact ⟨rfl, ⟨[], by simp⟩⟩
 
 theorem silent_reportLost (st : SS) : Silent st («host_session::reportLost» st) := by
   unfold «host_session::reportLost»; split
@@ -602,16 +608,6 @@ theorem sReceived_cases (x : SS) (h : H2C) :
 
 /-! Breaching the protocol, and what a step that sends nothing does. -/
 
-/-- `stopPeer`: every request waiting fails, `settle` posted with the first; of a session whose requests
-already fail at once, none waits. -/
-theorem stopPeer_spec (z : SS) (hpe : z.s.peerClosed = true → z.s.pending = []) :
-    («host_session::stopPeer» z).s =
-        { z.s with peerClosed := true, pending := [], rejected := z.s.rejected ++ z.s.pending } ∧
-      («host_session::stopPeer» z).posts =
-        z.posts ++ (if z.s.rejected = [] ∧ z.s.pending ≠ [] then [Msg.ToSession .SSettle] else []) ∧
-      («host_session::stopPeer» z).chanClosed = z.chanClosed ∧ («host_session::stopPeer» z).sent = z.sent := by
-  rw [stopPeer_nf]
-  by_cases hpc : z.s.peerClosed = true <;> simp_all
 
 /-- A breach, of a session not closing: it ends, lost, the channel closes, and every request waiting
 fails. -/

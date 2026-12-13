@@ -1054,41 +1054,8 @@ theorem shut_s (y : SS) :
       (∀ req ∈ («host_session::stopPeer» («host_session::reportLost» y)).s.pending, req ∈ y.s.pending) ∧
       (∀ req ∈ («host_session::stopPeer» («host_session::reportLost» y)).s.rejected,
         req ∈ y.s.rejected ∨ req ∈ y.s.pending) := by
-  have hrl : («host_session::reportLost» y).s = y.s ∧ (y.s.lostReported || decide (y.s.ending ≠ .Lost)) = true ∨
-      («host_session::reportLost» y).s = { y.s with lostReported := true } ∧ y.s.lostReported = false ∧
-        y.s.ending = .Lost := by
-    unfold «host_session::reportLost»
-    split
-    · rename_i h; exact .inl ⟨rfl, h⟩
-    · rename_i h
-      have h' := Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h)
-      exact .inr ⟨rfl, h'.1, Classical.not_not.mp (of_decide_eq_false h'.2)⟩
-  rw [stopPeer_eq]
-  rcases hrl with ⟨hs, hc⟩ | ⟨hs, hl, he⟩
-  · have hlr : (y.s.lostReported || decide (y.s.ending = .Lost)) = y.s.lostReported := by
-      cases hl : y.s.lostReported
-      · simp only [hl, Bool.false_or] at hc ⊢; exact decide_eq_false (of_decide_eq_true hc)
-      · rfl
-    split
-    · refine ⟨by rw [hs], by rw [hs], by rw [hs], by rw [hs, hlr], fun _ h => by rw [hs] at h; exact h,
-        fun _ h => by rw [hs] at h; exact .inl h⟩
-    · refine ⟨show («host_session::reportLost» y).s.vms = _ by rw [hs],
-        show («host_session::reportLost» y).s.nextId = _ by rw [hs],
-        show («host_session::reportLost» y).s.ending = _ by rw [hs],
-        show («host_session::reportLost» y).s.lostReported = _ by rw [hs, hlr],
-        fun _ h => absurd h List.not_mem_nil, fun _ h => ?_⟩
-      have h' : _ ∈ («host_session::reportLost» y).s.rejected ++ («host_session::reportLost» y).s.pending := h
-      rw [hs] at h'; exact List.mem_append.mp h'
-  · split
-    · refine ⟨by rw [hs], by rw [hs], by rw [hs], by rw [hs]; show true = _; rw [hl, he]; rfl,
-        fun _ h => by rw [hs] at h; exact h, fun _ h => by rw [hs] at h; exact .inl h⟩
-    · refine ⟨show («host_session::reportLost» y).s.vms = _ by rw [hs],
-        show («host_session::reportLost» y).s.nextId = _ by rw [hs],
-        show («host_session::reportLost» y).s.ending = _ by rw [hs],
-        show («host_session::reportLost» y).s.lostReported = _ by rw [hs]; show true = _; rw [hl, he]; rfl,
-        fun _ h => absurd h List.not_mem_nil, fun _ h => ?_⟩
-      have h' : _ ∈ («host_session::reportLost» y).s.rejected ++ («host_session::reportLost» y).s.pending := h
-      rw [hs] at h'; exact List.mem_append.mp h'
+  rw [stopPeer_nf, reportLost_nf]
+  refine ⟨rfl, rfl, rfl, rfl, fun _ h => ?_, fun _ h => ?_⟩ <;> grind only [List.mem_append, List.not_mem_nil]
 
 /-- The channel's close handlers: each VM ends, told to its lease's view, the host is reported lost if
 it was, and every request waiting fails. -/
@@ -1151,24 +1118,16 @@ theorem ended_holds (st : SessionState) {job : JobRequestsState} (v : Int) (hI :
     · -- It reported the host lost exactly if lost, as it reports it now if lost and not yet reported.
       show («host_session::sEnded» x0).s.lostReported = true ↔ («host_session::sEnded» x0).s.ending = .Lost
       rw [hlz, hez, hk2.lost, hk2.ending, hlr0, hend0]
-      have hl := hI.lostEq
-      simp only [x0, input] at hl ⊢
-      rw [hl]
-      generalize st.s.ending = e
-      cases e <;> decide
+      have hl : st.s.lostReported = true ↔ st.s.ending = .Lost := hI.lost
+      simp only [x0, input]
+      grind only
     · -- What waits, or failed, is what waited, or failed, before.
       have hp0 : y2.s.pending = st.s.pending := hk2.pending.trans hsk0.pending
       have hrj0 : y2.s.rejected = st.s.rejected := hk2.rejected.trans hsk0.rejected
-      intro req hreq
-      have h := hpz req hreq
-      rw [hp0] at h
-      exact (hidsz _).mpr (hI.pendingOk req h)
+      exact fun req hreq => (hidsz _).mpr (by grind only [hI.pendingOk])
     · have hp0 : y2.s.pending = st.s.pending := hk2.pending.trans hsk0.pending
       have hrj0 : y2.s.rejected = st.s.rejected := hk2.rejected.trans hsk0.rejected
-      intro req hreq
-      rcases hrz req hreq with h | h
-      · rw [hrj0] at h; exact (hidsz _).mpr (hI.rejectedOk req h)
-      · rw [hp0] at h; exact (hidsz _).mpr (hI.pendingOk req h)
+      exact fun req hreq => (hidsz _).mpr (by grind only [hI.pendingOk, hI.rejectedOk])
     · intro m hm; rw [hown] at hm; exact hI.ownSettle ho m hm
   · -- What it told the job: each VM's end, and the host's loss.
     rw [htj]
