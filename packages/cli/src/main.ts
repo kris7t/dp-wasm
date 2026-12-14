@@ -18,13 +18,13 @@ import {
   parseConfineMode,
   parseSandboxUser,
 } from "@dp-wasm/node";
-import { type Isolation, IsolationMode, type JobResult } from "@dp-wasm/model";
+import { type Isolation, IsolationMode } from "@dp-wasm/model";
 
-import { gradeBatch } from "./batch.ts";
+import { gradeAndReport } from "./batch.ts";
 import { ReportFile } from "./report-file.ts";
-import { details, needsReview, summary } from "./report.ts";
+import { details, summary } from "./report.ts";
 import { readSubmission, submissionFiles } from "./submissions.ts";
-import { forTerminal, jsonForTerminal, linesForTerminal } from "./terminal.ts";
+import { forTerminal, linesForTerminal } from "./terminal.ts";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
 
@@ -239,9 +239,8 @@ async function main(): Promise<number> {
   const plannedTests = graders.reduce((sum, g) => sum + g.plan.tests.length, 0);
   // Summary lines align on the longest path.
   const width = Math.max(...files.map((file) => forTerminal(file).length));
-  let results: JobResult[];
-  try {
-    results = await gradeBatch({
+  const code = await gradeAndReport(
+    {
       files,
       concurrency,
       graders,
@@ -249,8 +248,6 @@ async function main(): Promise<number> {
       // Identified by its path as given: names alone may repeat across directories.
       grade: (file, source) =>
         runJob(pool, { ...jobSpec(assignment, file, source), graders, isolation }),
-      // A pool that failed runs nothing more (see `ProcessPool.failed`).
-      signal: AbortSignal.any([stop.signal, pool.failed]),
       onResult: (result) => {
         process.stderr.write(`${summary(result, { width, plannedTests })}\n`);
         // A single submission is being worked on: show what it lost points for.
@@ -258,27 +255,19 @@ async function main(): Promise<number> {
           for (const line of details(result)) process.stderr.write(`${line}\n`);
         }
       },
-    });
-  } finally {
-    await pool.close();
-  }
-
-  const json = `${jsonForTerminal(results)}\n`;
-  if (report === undefined) process.stdout.write(json);
-  else await report.commit(json);
-  const left = `${String(files.length - results.length)} of ${String(files.length)}`;
-  if (stopped()) {
-    log(`stopped: ${left} submissions were not graded and are left out of the results`);
-    return stopCode();
-  }
-  if (pool.failed.aborted) {
-    const { message } = pool.failed.reason as Error;
-    log(`stopped, as ${message}: ${left} submissions were not graded and are left out`);
-    poolFailed = true;
-    return 1;
-  }
-  // The report is complete either way; 1 asks to review the grading itself.
-  return results.some(needsReview) ? 1 : 0;
+    },
+    {
+      pool,
+      stop: stop.signal,
+      log,
+      async write(json) {
+        if (report === undefined) process.stdout.write(json);
+        else await report.commit(json);
+      },
+    },
+  );
+  poolFailed = pool.failed.aborted;
+  return code;
 }
 
 /** `undefined` if not given, `null` if invalid. */

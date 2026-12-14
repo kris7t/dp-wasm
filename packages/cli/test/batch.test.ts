@@ -7,7 +7,7 @@ import { checkPlan, type CompiledGrader } from "@dp-wasm/core";
 import type { JobResult, TestResult } from "@dp-wasm/model";
 
 import { explore, race, simulate } from "../../core/test/simulation.ts";
-import { gradeBatch } from "../src/batch.ts";
+import { gradeAndReport, gradeBatch } from "../src/batch.ts";
 import { details, needsReview, summary } from "../src/report.ts";
 
 function graded(submission: string, tests: TestResult[] = []): JobResult {
@@ -234,6 +234,97 @@ void describe("gradeBatch", () => {
       ),
     );
   });
+});
+
+void describe("batch shutdown", () => {
+  for (const [cause, signalCode] of [
+    ["pool failure alone", undefined],
+    ["pool failure and SIGINT", 130],
+    ["pool failure and SIGTERM", 143],
+  ] as const) {
+    void it(`writes one partial report and exits with ${String(signalCode ?? 1)} for ${cause}`, async () => {
+      const runs = await explore(async (clock) => {
+        const stop = new AbortController();
+        const failure = new AbortController();
+        const closed = Promise.withResolvers<undefined>();
+        const first = Promise.withResolvers<JobResult>();
+        const second = Promise.withResolvers<JobResult>();
+        const published: string[] = [];
+        const reports: string[] = [];
+        const logs: string[] = [];
+        let closes = 0;
+        const files = ["a", "b", "ready", "pending"];
+        const code = gradeAndReport(
+          {
+            files,
+            concurrency: files.length,
+            graders: GRADERS,
+            read: (file) => Promise.resolve(file),
+            grade(file) {
+              if (file === "a") return first.promise;
+              if (file === "b") return second.promise;
+              if (file === "ready") return Promise.resolve(graded(file));
+              return new Promise<JobResult>(() => undefined);
+            },
+            onResult(result) {
+              published.push(result.submission);
+            },
+          },
+          {
+            stop: stop.signal,
+            pool: {
+              failed: failure.signal,
+              close() {
+                closes++;
+                return closed.promise;
+              },
+            },
+            write(json) {
+              reports.push(json);
+            },
+            log(message) {
+              logs.push(message);
+            },
+          },
+        );
+        const events: Record<string, () => void> = {
+          a: () => {
+            first.resolve(graded("a"));
+          },
+          b: () => {
+            second.resolve(graded("b"));
+          },
+          failure: () => {
+            failure.abort(new Error("teardown failed"));
+          },
+        };
+        if (signalCode !== undefined) {
+          events["signal"] = () => {
+            stop.abort(signalCode);
+          };
+        }
+        const order = await race(clock, events);
+        const trace = order.join();
+        const cutoff = order.findIndex((e) => e === "failure" || e === "signal");
+        const ready = ["ready", ...order.slice(0, cutoff)];
+        assert.deepEqual(published, ready, trace);
+        assert.equal(closes, 1, trace);
+        assert.deepEqual(reports, [], trace);
+        closed.resolve(undefined);
+        assert.equal(await code, signalCode ?? 1, trace);
+        const expected = files.filter((file) => ready.includes(file)).map((file) => graded(file));
+        assert.deepEqual(
+          reports.map((json) => JSON.parse(json) as unknown),
+          [expected],
+          trace,
+        );
+        assert.equal(logs.length, 1);
+        assert.ok(logs[0]?.includes(`${String(files.length - ready.length)} of 4`), trace);
+        assert.equal(logs[0]?.includes("teardown failed"), signalCode === undefined, trace);
+      });
+      assert.equal(runs.length, signalCode === undefined ? 6 : 24);
+    });
+  }
 });
 
 void describe("report", () => {

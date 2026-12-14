@@ -6,6 +6,10 @@
  */
 import { type CompiledGrader, plansOf, summarize } from "@dp-wasm/core";
 import { type JobResult, sumScores } from "@dp-wasm/model";
+import type { ProcessPool } from "@dp-wasm/node";
+
+import { needsReview } from "./report.ts";
+import { jsonForTerminal } from "./terminal.ts";
 
 export interface Batch {
   /** The submissions, identified by their paths. */
@@ -24,6 +28,43 @@ export interface Batch {
    * Submissions being graded are left out, and so are the ones after them.
    */
   signal?: AbortSignal;
+}
+
+interface BatchHost {
+  pool: Pick<ProcessPool, "failed" | "close">;
+  /** Aborted with the exit code for SIGINT or SIGTERM. */
+  stop: AbortSignal;
+  write: (json: string) => void | Promise<void>;
+  log: (message: string) => void;
+}
+
+/**
+ * The first cancellation freezes the report. A signal received by the
+ * time the report is written takes precedence for the exit code.
+ */
+export async function gradeAndReport(
+  batch: Omit<Batch, "signal">,
+  { pool, stop, write, log }: BatchHost,
+): Promise<number> {
+  let results: JobResult[];
+  try {
+    results = await gradeBatch({ ...batch, signal: AbortSignal.any([stop, pool.failed]) });
+  } finally {
+    await pool.close();
+  }
+
+  await write(`${jsonForTerminal(results)}\n`);
+  const left = `${String(batch.files.length - results.length)} of ${String(batch.files.length)}`;
+  if (stop.aborted) {
+    log(`stopped: ${left} submissions were not graded and are left out of the results`);
+    return stop.reason as number;
+  }
+  if (pool.failed.aborted) {
+    const { message } = pool.failed.reason as Error;
+    log(`stopped, as ${message}: ${left} submissions were not graded and are left out`);
+    return 1;
+  }
+  return results.some(needsReview) ? 1 : 0;
 }
 
 export async function gradeBatch(batch: Batch): Promise<JobResult[]> {

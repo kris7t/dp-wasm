@@ -7,6 +7,7 @@ import * as fc from "fast-check";
 import { explore, race, simulate } from "../../core/test/simulation.ts";
 import { ThreadTree } from "../src/web-worker.ts";
 import type { MainReply, MainRequest } from "../src/worker-scope.ts";
+import { waitForWorkerStop } from "../src/worker-stop.ts";
 
 const url = "file:///bundle/worker.mjs";
 const wasm = { kind: "wasm", href: "file:///bundle/runtime.wasm", id: 7 } as const;
@@ -47,14 +48,15 @@ class Thread extends EventEmitter {
   }
 }
 
-function fixture() {
+function fixture(failingScript?: string) {
   const threads: Thread[] = [];
   const failures: string[] = [];
   const compilation = Promise.withResolvers<typeof compiled>();
   const modules: string[] = [];
   const tree = new ThreadTree(
     {
-      spawn({ link }) {
+      spawn({ link, url: script }) {
+        if (script === failingScript) throw new Error("cannot start thread");
         const thread = new Thread();
         threads.push(thread);
         thread.once("exit", () => link?.close());
@@ -71,6 +73,112 @@ function fixture() {
   );
   return { tree, root: tree.worker, threads, failures, compilation, modules };
 }
+
+void it("propagates a failed root spawn and lets the creator retry a failed nested spawn", async (t) => {
+  assert.throws(() => fixture(url), /cannot start thread/);
+  const script = "file:///bundle/fails.mjs";
+  const { tree, root, threads, failures } = fixture(script);
+  root.start(0);
+  const parent = threads[1];
+  assert.ok(parent);
+  const { port1: link } = new MessageChannel();
+  const close = t.mock.method(link, "close");
+  parent.send({ kind: "start", id: 7, url: script, name: "", link });
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(parent.replies, [
+    { kind: "error", id: 7, message: "Error: cannot start thread" },
+  ]);
+  assert.deepEqual(root.replies, []);
+  assert.equal(threads.length, 2);
+
+  parent.start(7);
+  assert.equal(threads.length, 3);
+  assert.deepEqual(failures, []);
+  tree.terminate();
+  for (const thread of threads) thread.exit();
+  await tree.stopped;
+});
+
+void it("delivers a child error only to its original creator while that creator is running", async () => {
+  const runs = await explore(async (clock) => {
+    const { tree, root, threads, failures } = fixture();
+    root.start(0);
+    root.start(1);
+    const [, parent, sibling] = threads;
+    assert.ok(parent && sibling);
+    parent.start(7);
+    sibling.start(7);
+    const child = threads[3];
+    assert.ok(child);
+    const order = await race(clock, {
+      error: () => {
+        child.emit("error", new Error("boot failed"));
+      },
+      stopParent: () => {
+        root.send({ kind: "terminate", id: 0 });
+      },
+      stopTree: () => {
+        tree.terminate();
+      },
+    });
+    const reply = { kind: "error", id: 7, message: "boot failed" };
+    assert.deepEqual(parent.replies, order[0] === "error" ? [reply] : [], order.join());
+    assert.deepEqual(sibling.replies, []);
+    assert.deepEqual(root.replies, []);
+    assert.deepEqual(failures, []);
+    for (const thread of threads) thread.exit();
+    await tree.stopped;
+  });
+  assert.equal(runs.length, 6);
+});
+
+void it("gives the last thread five seconds to exit before stopping the host", async () => {
+  for (const delay of [4999, 5000, 5001, "never"] as const) {
+    const runs = await explore(async (clock) => {
+      const { tree, root, threads } = fixture();
+      root.start(0);
+      const child = threads[1];
+      assert.ok(child);
+      tree.terminate();
+      const exits: { at: number; code: number; message: string }[] = [];
+      const timedOut = Promise.withResolvers<string>();
+      const waiting = waitForWorkerStop(
+        tree.stopped,
+        (code, message) => {
+          exits.push({ at: clock.now(), code, message });
+          timedOut.resolve("timeout");
+        },
+        clock,
+      );
+      root.exit();
+      if (delay === "never") {
+        assert.equal(await Promise.race([waiting, timedOut.promise]), "timeout");
+        assert.equal(child.exited, false);
+        child.exit(); // release the simulated ports after the host would have exited
+        await waiting;
+      } else {
+        clock.after(delay, () => {
+          child.exit();
+        });
+        await waiting;
+        assert.equal(clock.now(), delay);
+      }
+      assert.equal(clock.pendingTimers, 0);
+      for (const exit of exits) {
+        assert.equal(exit.at, 5000);
+        assert.equal(exit.code, 1);
+        assert.match(exit.message, /5000 ms/);
+      }
+      return exits.length;
+    });
+    if (delay === 5000)
+      assert.deepEqual(
+        runs.sort((a, b) => a - b),
+        [0, 1],
+      );
+    else assert.deepEqual(runs, delay === 4999 ? [0] : [1]);
+  }
+});
 
 void it("admits a nested start only before sealing and while its parent is running", async () => {
   const runs = await explore(async (clock) => {

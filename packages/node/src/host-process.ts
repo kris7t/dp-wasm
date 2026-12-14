@@ -11,9 +11,7 @@ import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 import { compilesStrings, DISABLED_FEATURES, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
 import { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
-
-/** How long a terminated VM's threads may take to stop. */
-const WORKER_STOP_MS = 5_000;
+import { waitForWorkerStop } from "./worker-stop.ts";
 
 // Refuse to serve VMs on a runtime, or with flags, that would let them reach
 // the network or evaluate JS, or as root.
@@ -58,12 +56,10 @@ installWebWorkerGlobals({
  */
 async function workerStopped(worker: Worker): Promise<void> {
   if (!(worker instanceof ShimWorker)) throw new Error("not a worker of this process");
-  const timer = setTimeout(() => {
-    console.error(`[host] a VM's threads didn't stop within ${String(WORKER_STOP_MS)} ms`);
-    process.exit(1);
-  }, WORKER_STOP_MS);
-  await worker.stopped;
-  clearTimeout(timer);
+  await waitForWorkerStop(worker.stopped, (code, message) => {
+    console.error(message);
+    process.exit(code);
+  });
 }
 
 /**
