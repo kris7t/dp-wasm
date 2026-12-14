@@ -1,9 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 
-import { decodeBase64 } from "../src/base64.ts";
+import { decodeBase64, toBase64 } from "../src/base64.ts";
 
 void describe("decodeBase64", () => {
+  void it("round-trips canonical encodings and rejects whitespace and missing padding", () => {
+    fc.assert(
+      fc.property(fc.uint8Array(), fc.nat(), (bytes, position) => {
+        const encoded = Buffer.from(bytes).toString("base64");
+        assert.equal(toBase64(bytes), encoded);
+        assert.deepEqual(decodeBase64(encoded, bytes.length), { kind: "decoded", bytes });
+        const at = position % (encoded.length + 1);
+        const spaced = encoded.slice(0, at) + " " + encoded.slice(at);
+        // Leave room for another group so the size check alone cannot reject it.
+        assert.equal(decodeBase64(spaced, bytes.length + 3).kind, "invalid");
+        if (encoded.endsWith("=")) {
+          assert.equal(decodeBase64(encoded.replace(/=+$/, ""), bytes.length).kind, "invalid");
+        }
+      }),
+    );
+  });
+
   void it("decodes within the limit", () => {
     assert.deepEqual(decodeBase64("AQID", 3), {
       kind: "decoded",

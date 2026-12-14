@@ -5,7 +5,7 @@
  * redefine the server, so no reply is trusted: each is checked against its
  * schema.
  */
-import type { GraderCode, GraderRun, ReportedTest } from "@dp-wasm/core";
+import { type GraderCode, MAX_TEXT, type ReportedTest, truncate } from "@dp-wasm/core";
 import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -18,20 +18,21 @@ export interface RunnerRequest<T> {
   readonly reply: z.ZodType<T>;
 }
 
+const FailureReply = z.strictObject({
+  ok: z.literal(false),
+  error: z.string().transform((error) => truncate(error, MAX_TEXT)),
+});
 const Diagnostics = z.array(z.string());
 const CompileReply = z.union([
-  z.object({ ok: z.literal(true), artifact: z.string(), diagnostics: Diagnostics }),
-  z.object({ ok: z.literal(false), diagnostics: Diagnostics }),
+  z.strictObject({ ok: z.literal(true), artifact: z.string(), diagnostics: Diagnostics }),
+  z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
 ]);
-const LoadReply = z.union([
-  z.object({ ok: z.literal(true) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
-]);
-const CallReply = z.object({ payload: z.string() });
+const StatusReply = z.union([z.strictObject({ ok: z.literal(true) }), FailureReply]);
+const CallReply = z.strictObject({ payload: z.string() });
 // The compiled plan is the only message carrying test settings. Parse its
 // durations like the manifest's. The core checks the plan with checkPlan.
 const PlannedTestReply = z
-  .object({
+  .strictObject({
     name: z.string(),
     max_score: z.number(),
     required: z.union([z.literal(true), z.number()]).optional(),
@@ -46,14 +47,10 @@ const PlannedTestReply = z
     ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
   }));
 const CompileGraderReply = z.union([
-  z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  z.strictObject({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
+  FailureReply,
 ]);
-const GradeReply: z.ZodType<GraderRun> = z.union([
-  z.object({ ok: z.literal(true) }),
-  z.object({ ok: z.literal(false), error: z.string() }),
-]);
-const ResetReply = z.object({ ok: z.boolean() });
+const ResetReply = z.strictObject({ ok: z.boolean() });
 
 /** Compiles a submission (student VM); the artifact is base64. */
 export function compile(source: string, fileName: string) {
@@ -62,7 +59,7 @@ export function compile(source: string, fileName: string) {
 
 /** Loads a compiled submission and starts a test's session (student VM). */
 export function load(artifact: Uint8Array) {
-  return request(LoadReply, "load", toBase64(artifact));
+  return request(StatusReply, "load", toBase64(artifact));
 }
 
 /** A call to the loaded submission (student VM); the reply's payload is base64. */
@@ -84,7 +81,7 @@ export function compileGrader(code: GraderCode) {
 
 /** Runs test number `test` of a compiled grader (grader VM). */
 export function grade(artifact: Uint8Array, test: number) {
-  return request(GradeReply, "grade", toBase64(artifact), test);
+  return request(StatusReply, "grade", toBase64(artifact), test);
 }
 
 /** Undoes what the tests since the last reset left behind (see `DpPopcorn.Reset`). */

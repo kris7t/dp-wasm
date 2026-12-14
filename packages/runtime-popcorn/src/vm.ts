@@ -303,7 +303,10 @@ export class PopcornVm implements Vm {
     if (!result.ok) {
       return {
         ok: false,
-        failure: { kind: "crashed", detail: result.error.message ?? "call failed" },
+        failure: {
+          kind: "crashed",
+          detail: truncate(result.error.message ?? "call failed", MAX_TEXT),
+        },
       };
     }
     const parsed = request.reply.safeParse(result.data);

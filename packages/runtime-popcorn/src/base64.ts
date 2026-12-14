@@ -29,6 +29,9 @@ export function decodeBase64(base64: string, maxBytes: number): Decoded {
     return { kind: "invalid" };
   }
   if (binary.length > maxBytes) return { kind: "too_large" };
+  // atob accepts missing padding, whitespace and nonzero padding bits.
+  // The runner and the grader library both send canonical base64.
+  if (btoa(binary) !== base64) return { kind: "invalid" };
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return { kind: "decoded", bytes };
