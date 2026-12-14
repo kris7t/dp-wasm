@@ -204,6 +204,65 @@ void describe("streamChannel", () => {
     assert.deepEqual(reasons, ["invalid message"]);
   });
 
+  void it("delivers only complete, valid frames before bad encodings, EOF or stream errors", async () => {
+    const fault = fc.constantFrom("utf8", "base64", "eof", "input error", "output error");
+    const sizes = fc.array(fc.integer({ min: 1, max: 16 }), { maxLength: 24 });
+    await fc.assert(
+      fc.asyncProperty(fc.uint8Array(), fault, fc.nat(), sizes, async (bytes, error, n, chunks) => {
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const seen: unknown[] = [];
+        const invalid: string[] = [];
+        const channel = streamChannel(input, output, {
+          maxMessageBytes: 1024,
+          maxQueuedBytes: 1024,
+          onInvalid: (reason) => invalid.push(reason),
+        });
+        channel.onMessage((message) => seen.push(message));
+        let closes = 0;
+        const closed = new Promise<void>((resolve) => {
+          channel.onClose(() => {
+            closes++;
+            resolve();
+          });
+        });
+        const first = encodeFrame(bytes);
+        const next = encodeFrame("next");
+        let tail: Buffer;
+        if (error === "utf8") {
+          const bad = encodeFrame("x");
+          bad[5] = 0xff; // Between quotes, so replacement would produce valid JSON.
+          tail = Buffer.concat([bad, next]);
+        } else if (error === "base64") {
+          const bad = encodeFrame({ $bytes: Buffer.from(bytes).toString("base64") + "!" });
+          tail = Buffer.concat([bad, next]);
+        } else {
+          tail = next.subarray(0, 1 + (n % (next.length - 1)));
+        }
+        const wire = Buffer.concat([first, tail]);
+        let offset = 0;
+        for (const size of chunks) {
+          if (offset >= wire.length || input.destroyed) break;
+          input.write(wire.subarray(offset, offset + size));
+          offset += size;
+        }
+        if (!input.destroyed) input.write(wire.subarray(offset));
+        if (error === "input error") input.destroy(new Error(error));
+        else if (error === "output error") output.destroy(new Error(error));
+        else if (!input.destroyed) input.end();
+        await closed;
+        channel.close();
+        assert.deepEqual(seen, [bytes]);
+        assert.deepEqual(
+          invalid,
+          error === "utf8" || error === "base64" ? ["invalid message"] : [],
+        );
+        assert.equal(closes, 1);
+        assert.ok(input.destroyed && output.destroyed);
+      }),
+    );
+  });
+
   void it("counts the next frame against the waiting byte limit even as a write completes", async () => {
     // The first write is exempt, however large. Behind it two 7-byte
     // frames fit exactly, while 7 + 8 is one byte too many.

@@ -5,11 +5,11 @@
  * redefine the server, so no reply is trusted: each is checked against its
  * schema.
  */
-import type { GraderCode, GraderRun } from "@dp-wasm/core";
+import type { GraderCode, GraderRun, ReportedTest } from "@dp-wasm/core";
+import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { toBase64 } from "./base64.ts";
-import { TestFields, toReportedTest } from "./test-fields.ts";
 
 /** A request, and the schema its reply must match. */
 export interface RunnerRequest<T> {
@@ -28,7 +28,23 @@ const LoadReply = z.union([
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 const CallReply = z.object({ payload: z.string() });
-const PlannedTestReply = TestFields.transform(toReportedTest);
+// The compiled plan is the only message carrying test settings. Parse its
+// durations like the manifest's. The core checks the plan with checkPlan.
+const PlannedTestReply = z
+  .object({
+    name: z.string(),
+    max_score: z.number(),
+    required: z.union([z.literal(true), z.number()]).optional(),
+    timeout: Timeout.optional(),
+    grader_timeout: Timeout.optional(),
+  })
+  .transform((test): ReportedTest => ({
+    name: test.name,
+    maxScore: test.max_score,
+    ...(test.required === undefined ? {} : { required: test.required }),
+    ...(test.timeout === undefined ? {} : { timeoutMs: test.timeout }),
+    ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
+  }));
 const CompileGraderReply = z.union([
   z.object({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
   z.object({ ok: z.literal(false), error: z.string() }),

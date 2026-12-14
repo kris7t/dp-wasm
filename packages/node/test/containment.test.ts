@@ -145,13 +145,8 @@ function fixture(clock: Clock, fault?: Fault, parallelCalls = 1) {
           name: "check",
           maxScore: 3,
           required: true,
-          async run(host) {
-            const started = await host.beginTest({
-              type: "beginTest",
-              name: "check",
-              maxScore: 3,
-              required: true,
-            });
+          async run(host, index) {
+            const started = await host.beginTest({ type: "beginTest", index });
             assert.ok(started.ok);
             const { testId } = started;
             const answers = await Promise.all(

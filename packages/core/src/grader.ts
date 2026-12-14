@@ -18,36 +18,28 @@ export const Bytes = z.custom<Uint8Array>((value) => value instanceof Uint8Array
 });
 export type Bytes = z.infer<typeof Bytes>;
 
-const testFields = {
-  name: z.string().min(1).max(500),
-  maxScore: ExactScore.nonnegative().max(1e6),
-  required: Required.optional(),
-  /** May only lower the assignment's cumulative student VM budget. */
-  timeoutMs: z.int().positive().optional(),
-  /** Overrides the assignment's wall-clock budget for this test case. */
-  graderTimeoutMs: z.int().positive().optional(),
-};
-
-const requiredScoreWithinMax = (test: { maxScore: number; required?: Required | undefined }) =>
-  typeof test.required !== "number" || test.required <= test.maxScore;
-const requiredScoreAboveMax = {
-  error: "a required score must be at most the maximum score",
-  path: ["required"],
-};
-
-export const BeginTestRequest = z
-  .strictObject({ type: z.literal("beginTest"), ...testFields })
-  .refine(requiredScoreWithinMax, requiredScoreAboveMax);
+/** Echo the zero-based index passed to runGrader. Only the plan supplies the test's settings. */
+export const BeginTestRequest = z.strictObject({
+  type: z.literal("beginTest"),
+  index: z.int().nonnegative(),
+});
 export type BeginTestRequest = z.infer<typeof BeginTestRequest>;
 
-/**
- * A test a grader defines, as compiling the grader reports it: what its
- * `beginTest` will request, under the same constraints, so a plan can be
- * checked before any job runs it.
- */
+/** A test a grader declared at compilation, checked before any job runs it. */
 export const PlannedTest = z
-  .strictObject(testFields)
-  .refine(requiredScoreWithinMax, requiredScoreAboveMax);
+  .strictObject({
+    name: z.string().min(1).max(500),
+    maxScore: ExactScore.nonnegative().max(1e6),
+    required: Required.optional(),
+    /** May only lower the assignment's cumulative student VM budget. */
+    timeoutMs: z.int().positive().optional(),
+    /** Overrides the assignment's wall-clock budget for this test case. */
+    graderTimeoutMs: z.int().positive().optional(),
+  })
+  .refine((test) => typeof test.required !== "number" || test.required <= test.maxScore, {
+    error: "a required score must be at most the maximum score",
+    path: ["required"],
+  });
 export type PlannedTest = Readonly<z.infer<typeof PlannedTest>>;
 
 /**

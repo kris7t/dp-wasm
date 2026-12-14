@@ -47,7 +47,7 @@ export interface FakeTest {
   reset?: boolean;
   /** Stops the VM after the test, as if its output had exceeded the limit just then. */
   stop?: boolean;
-  run: (host: GraderHost) => Promise<void>;
+  run: (host: GraderHost, index: number) => Promise<void>;
 }
 
 export type GraderScript = FakeTest[];
@@ -294,7 +294,7 @@ export class FakeVm implements Vm {
     if (test === undefined) return { ok: true, value: { ok: false, error: "no such test" } };
     this.#lastTestResets = test.reset ?? true;
     try {
-      await test.run(host);
+      await test.run(host, index);
       return { ok: true, value: { ok: true } };
     } catch (error) {
       return { ok: true, value: { ok: false, error: String(error) } };

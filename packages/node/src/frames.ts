@@ -9,6 +9,8 @@
  * than V8 serialization, which can describe huge sparse arrays in a few bytes.
  */
 
+import { isUtf8 } from "node:buffer";
+
 const HEADER_BYTES = 4;
 const MAX_FRAME_BYTES = 2 ** 32 - 1;
 
@@ -31,8 +33,9 @@ export function encodeFrame(message: unknown): Buffer {
   return Buffer.concat([header, body]);
 }
 
-/** Throws `SyntaxError` for invalid JSON. */
+/** Refuse malformed encodings instead of silently repairing the message. */
 export function decodeFrame(body: Buffer): unknown {
+  if (!isUtf8(body)) throw new SyntaxError("invalid UTF-8");
   return JSON.parse(body.toString("utf8"), reviveBytes);
 }
 
@@ -96,6 +99,8 @@ function reviveBytes(_key: string, value: unknown): unknown {
     Object.keys(value).length === 1
   ) {
     const bytes = Buffer.from(value.$bytes, "base64");
+    // Buffer.from skips invalid characters and accepts incomplete groups.
+    if (bytes.toString("base64") !== value.$bytes) throw new SyntaxError("invalid base64");
     return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
   return value;

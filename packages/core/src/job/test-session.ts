@@ -85,8 +85,6 @@ type Student =
 
 interface OpenTest {
   id: string;
-  name: string;
-  maxScore: number;
   started: number;
   calls: number;
   /** Calls sent to the student VM and not yet answered. */
@@ -287,24 +285,21 @@ export class TestSession implements GraderHost {
     if (this.#phase.kind !== "waiting") {
       return { ok: false, error: `this grader VM runs only test "${this.#planned.name}"` };
     }
-    if (
-      request.name !== this.#planned.name ||
-      request.maxScore !== this.#planned.maxScore ||
-      request.required !== this.#planned.required
-    ) {
-      return { ok: false, error: `expected test "${this.#planned.name}"` };
+    if (request.index !== this.#index) {
+      return { ok: false, error: `expected test index ${String(this.#index)}` };
     }
     const { limits } = this.#spec;
-    const graderTimeoutMs = request.graderTimeoutMs ?? limits.graderTimeoutMs;
+    const graderTimeoutMs = this.#planned.graderTimeoutMs ?? limits.graderTimeoutMs;
     const test: OpenTest = {
       id: `${this.#grader}:${String(this.#index + 1)}`,
-      name: request.name,
-      maxScore: request.maxScore,
       started: this.#jobDeadline.clock.now(),
       calls: 0,
       inFlight: 0,
       student: { state: "loading", vm: null },
-      executionBudgetMs: Math.min(request.timeoutMs ?? limits.testTimeoutMs, limits.testTimeoutMs),
+      executionBudgetMs: Math.min(
+        this.#planned.timeoutMs ?? limits.testTimeoutMs,
+        limits.testTimeoutMs,
+      ),
       studentVmMs: 0,
       graderDeadline: new Deadline(
         graderTimeoutMs,
@@ -573,16 +568,16 @@ export class TestSession implements GraderHost {
     const failure = student.state === "failed" ? student.failure : endingFailure(ending);
     const { status, score } =
       failure === undefined && ending.kind === "grader"
-        ? verdictOf(ending.outcome, test.maxScore)
+        ? verdictOf(ending.outcome, this.#planned.maxScore)
         : { status: failure?.status ?? "error", score: 0 };
     const feedback = "feedback" in ending ? ending.feedback : undefined;
     const { required } = this.#planned;
     this.#tests.push({
       grader: this.#grader,
-      name: test.name,
+      name: this.#planned.name,
       status,
       score,
-      maxScore: test.maxScore,
+      maxScore: this.#planned.maxScore,
       ...(required === undefined ? {} : { required }),
       ...(feedback === undefined ? {} : { feedback: truncate(feedback, MAX_TEXT) }),
       ...(failure === undefined ? {} : { detail: failure.detail }),
@@ -624,7 +619,7 @@ export class TestSession implements GraderHost {
       return "grading timed out";
     }
     if (test.graderDeadline.remaining() > 0) return undefined;
-    const detail = `Grader timed out in test "${test.name}" (${String(test.graderTimeoutMs)} ms).`;
+    const detail = `Grader timed out in test "${this.#planned.name}" (${String(test.graderTimeoutMs)} ms).`;
     this.#fail(test, "grader_timeout", { outcome: "crashed" }, detail);
     this.#resolveGraderTimeout(detail);
     return "grader timed out";

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
+import * as fc from "fast-check";
 
 import type { Vm, VmOwner } from "@dp-wasm/core";
 
@@ -182,8 +183,9 @@ void describe("PopcornRuntime", () => {
         deinit() {
           this.failBoot?.(new Error("VM exited"));
         }
-        // A call Popcorn never ends, as one whose reply it failed on.
-        tryCall() {
+        tryCall(_server, [operation]) {
+          if (operation === "reset") return Promise.resolve({ ok: true, data: { ok: true } });
+          // A call Popcorn never ends, as one whose reply it failed on.
           return new Promise(() => undefined);
         }
       }`,
@@ -203,6 +205,70 @@ void describe("PopcornRuntime", () => {
     };
     return { runtime, instances, send };
   };
+
+  void it("forwards only the valid prefix of worker messages across boot, reset and shutdown", async (t) => {
+    const { runtime, instances } = await recordingBundle(t);
+    const messages = fc.array(
+      fc.constantFrom(
+        { type: "otp:message", payload: 1 },
+        { type: "otp:stdout", payload: new Uint8Array([65]) },
+        { type: "popcorn:send-end", payload: { id: "a", result: { ok: true } } },
+      ),
+      { minLength: 1, maxLength: 5 },
+    );
+    const invalid = fc.constantFrom(
+      { type: "otp:run_js", payload: {} },
+      { type: "otp:stderr", payload: 1 },
+      { type: "popcorn:send-end", payload: { id: "a" } },
+    );
+    await fc.assert(
+      fc.asyncProperty(
+        fc.tuple(messages, messages, messages, messages),
+        fc.integer({ min: 0, max: 3 }),
+        invalid,
+        async (phases, fault, bad) => {
+          // The fourth phase starts after disposal, so even the bad message is ignored.
+          const send = (phase: number) => {
+            const popcorn = instances.at(-1);
+            assert.ok(popcorn);
+            const events = phases[phase];
+            assert.ok(events);
+            for (const data of events)
+              popcorn.vmWorker.dispatchEvent(new MessageEvent("message", { data }));
+            if (phase === fault)
+              popcorn.vmWorker.dispatchEvent(new MessageEvent("message", { data: bad }));
+          };
+          const { own, adopted } = owner();
+          const booting = runtime.boot(options, {
+            ...own,
+            adopt(vm) {
+              send(0);
+              return own.adopt(vm);
+            },
+          });
+          if (fault === 0) await assert.rejects(booting);
+          else await booting;
+          const [vm] = adopted;
+          assert.ok(vm);
+          send(1);
+          const resetting = vm.recycle(true, 1000);
+          send(2);
+          assert.equal((await resetting).ok, fault === 3);
+          vm.dispose();
+          send(3);
+          assert.equal((await vm.exited).reason, fault === 3 ? "disposed" : "crashed");
+          const expected = phases
+            .slice(0, Math.min(3, fault + 1))
+            .flat()
+            .map((event) => event.type);
+          const popcorn = instances.at(-1);
+          assert.ok(popcorn);
+          assert.deepEqual(popcorn.handled, expected);
+          assert.deepEqual(popcorn.bootListener, expected);
+        },
+      ),
+    );
+  });
 
   void it("stops a VM whose worker sends a malformed or refused message, passing it on to no one", async (t) => {
     const { send } = await recordingBundle(t);

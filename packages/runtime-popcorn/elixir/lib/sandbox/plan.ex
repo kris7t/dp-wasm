@@ -105,7 +105,7 @@ defmodule Sandbox.Plan do
       @doc false
       def run_test(index) do
         {body, name, opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
-        Sandbox.run_test(name, opts, apply(__MODULE__, body, [values]))
+        Sandbox.run_test(index, name, opts, apply(__MODULE__, body, [values]))
       end
     end
   end

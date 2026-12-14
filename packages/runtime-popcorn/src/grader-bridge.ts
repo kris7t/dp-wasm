@@ -15,7 +15,6 @@ import {
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";
-import { TestFields, toReportedTest } from "./test-fields.ts";
 
 const Envelope = z.object({
   id: z.number(),
@@ -28,7 +27,7 @@ const Event = z.discriminatedUnion("type", [
     type: z.literal("beginTest"),
     id: z.number(),
     reply_to: z.unknown(),
-    ...TestFields.shape,
+    index: z.int().nonnegative(),
   }),
   z.strictObject({
     type: z.literal("call"),
@@ -89,7 +88,7 @@ export async function handleGraderEvent(
   if (request === "invalid") {
     return { target, reply: { id, outcome: "invalid", error: "invalid payload" } };
   }
-  // What the host takes, e.g. a test's score within the limits.
+  // Check the converted request before forwarding it to the coordinator.
   const checked = GraderRequest.safeParse(request);
   if (!checked.success) {
     return {
@@ -111,7 +110,7 @@ function toRequest(
 ): z.input<typeof GraderRequest> | "too_large" | "invalid" {
   switch (event.type) {
     case "beginTest":
-      return { type: "beginTest", ...toReportedTest(event) };
+      return { type: "beginTest", index: event.index };
     case "call": {
       const payload = decodeBase64(event.payload, payloadBytes);
       if (payload.kind !== "decoded") return payload.kind;

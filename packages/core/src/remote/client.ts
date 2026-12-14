@@ -3,7 +3,6 @@
  */
 import type * as z from "zod";
 
-import { abortable } from "../deadline.ts";
 import { dispatchGraderRequest, type GraderHost, GraderRequest } from "../grader.ts";
 import { RpcClosedError, type RpcPeer } from "../rpc.ts";
 import {
@@ -168,12 +167,12 @@ export class RemoteVmProvider implements VmProvider {
 
   /**
    * The VM exists here before it is asked for, and is `owner`'s as it is:
-   * whatever
-   * becomes of the lease, it ends, with what the other end reports of it,
+   * whatever becomes of the lease, it ends, with what the other end reports of it,
    * or as lost with the other end. One whose lease fails is disposed of by
    * its owner, which the other end confirms once nothing of it is left.
    */
   async lease(runtime: string, options: VmOptions, owner: VmOwner): Promise<Vm> {
+    owner.signal.throwIfAborted();
     const vmId = this.#nextId++;
     const forget = () => this.#vms.delete(vmId);
     const vm = new RemoteVm(this.#peer, vmId, runtime, forget, this, this.#exportArtifacts);
@@ -181,19 +180,24 @@ export class RemoteVmProvider implements VmProvider {
     if (this.#peer.closed) vm.markExited(this.closedExit);
     // Asked for before it is adopted (nothing is awaited in between): an
     // owner that disposes of it at once asks the other end to after.
-    const leasing = this.#peer.request("lease", { vmId, runtime, options });
+    // Give up the RPC itself when the lease is abandoned. The VM's exit
+    // remains independent and may be reported before a successful lease.
+    const refused = new AbortController();
+    const signal = AbortSignal.any([owner.signal, refused.signal]);
+    const leasing = this.#peer.request("lease", { vmId, runtime, options }, signal);
     let adopted: Vm;
     try {
       adopted = owner.adopt(vm);
     } catch (error) {
       // Handed over to no one: still this end's to dispose of (which fails
       // its lease, now of no one's concern).
+      refused.abort(error);
       leasing.catch(() => undefined);
       vm.dispose();
       throw error;
     }
     try {
-      await abortable(leasing, owner.signal);
+      if ((await leasing) !== null) throw new Error("invalid lease reply");
     } catch (error) {
       if (!(error instanceof RpcClosedError)) throw error;
       const exit = this.closedExit;
@@ -339,8 +343,12 @@ class RemoteVm implements Vm {
     // The other end reports the VM's exit, with its output, before it
     // confirms that nothing of it is left (if it ever had it).
     void this.#peer.request("dispose", { vmId: this.#vmId }, this.#ended.signal).then(
-      () => {
-        this.markExited({ reason: "disposed" });
+      (reply) => {
+        this.markExited(
+          reply === null
+            ? { reason: "disposed" }
+            : { reason: "unconfirmed", detail: "invalid dispose reply" },
+        );
       },
       (error: unknown) => {
         this.markExited(

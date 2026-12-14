@@ -15,13 +15,8 @@ function grader(discard: boolean): GraderScript {
   return ["first", "last"].map((name) => ({
     name,
     required: true,
-    async run(host) {
-      const started = await host.beginTest({
-        type: "beginTest",
-        name,
-        required: true,
-        maxScore: 1,
-      });
+    async run(host, index) {
+      const started = await host.beginTest({ type: "beginTest", index });
       assert.ok(started.ok);
       const { testId } = started;
       const marker = discard ? "discard" : name;

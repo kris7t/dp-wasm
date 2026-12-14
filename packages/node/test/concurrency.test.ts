@@ -29,15 +29,10 @@ function fixture(clock: SimulationClock, submissions: Submission[], script: Sand
       name: "check",
       maxScore: points,
       required: true,
-      async run(host) {
+      async run(host, testIndex) {
         const index = attempts.get(name) ?? 0;
         attempts.set(name, index + 1);
-        const started = await host.beginTest({
-          type: "beginTest",
-          name: "check",
-          required: true,
-          maxScore: points,
-        });
+        const started = await host.beginTest({ type: "beginTest", index: testIndex });
         assert.ok(started.ok);
         const { testId } = started;
         await host.call({ type: "call", testId, payload: bytes(`delay:${String(delay)}`) });

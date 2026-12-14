@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import {
   abortable,
   type Channel,
+  type GraderHost,
   HostLostError,
   LocalVmProvider,
   messagePortChannel,
@@ -263,6 +264,127 @@ void describe("a host process serving VMs", () => {
 });
 
 void describe("the coordinator's end of a host process", () => {
+  void it("abandons a cancelled lease RPC without losing the next lease or the VM's exit", async () => {
+    // Observe the RPC itself, independently of the promise returned to the owner.
+    class Peer extends RpcPeer {
+      pending = 0;
+      override async request(...args: Parameters<RpcPeer["request"]>) {
+        this.pending++;
+        try {
+          return await super.request(...args);
+        } finally {
+          this.pending--;
+        }
+      }
+    }
+    const { channel, sent, deliver, close } = controlledChannel();
+    const peer = new Peer(channel, UNLIMITED);
+    const client = new RemoteVmProvider(peer);
+    const controller = new AbortController();
+    const { own, adopted } = owner(controller.signal);
+    const first = client.lease("fake", options, own);
+    const reason = new Error("cancelled");
+    controller.abort(reason);
+    await assert.rejects(first, reason);
+    assert.equal(peer.pending, 0);
+    await assert.rejects(client.lease("fake", options, own), reason);
+    assert.equal(sent.length, 1);
+    const [vm] = adopted;
+    assert.ok(vm);
+    vm.dispose();
+    deliver({
+      t: "evt",
+      name: "exited",
+      params: { vmId: sent[0]?.params?.vmId, exit: { reason: "disposed" } },
+    });
+    assert.equal((await vm.exited).reason, "disposed");
+    const next = client.lease("fake", options, owner().own);
+    deliver({ t: "res", id: sent[0]?.id, ok: false, error: "late failure" });
+    deliver({ t: "res", id: sent[2]?.id, ok: true, result: null });
+    const live = await next;
+    assert.equal(peer.pending, 0);
+    assert.equal(peer.closed, false);
+    close();
+    assert.equal((await live.exited).reason, "host_lost");
+  });
+
+  void it("validates the reply for each VM operation and ignores a late correction", async () => {
+    const { channel, sent, deliver, close } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const reply = (result: unknown) => {
+      deliver({ t: "res", id: sent.at(-1)?.id, ok: true, result });
+    };
+    const lease = async (role: VmOptions["role"]) => {
+      const leasing = client.lease("fake", { ...options, role }, owner().own);
+      reply(null);
+      return leasing;
+    };
+    const student = await lease("student");
+    const grader = await lease("grader");
+    const unused = () => assert.fail("unexpected grader request");
+    const host: GraderHost = {
+      beginTest: unused,
+      call: unused,
+      endTest: unused,
+      rejectReply: unused,
+    };
+    const bytes = new Uint8Array([1]);
+    const bad = [
+      [
+        "compile",
+        () => student.compile("s", "s", 1),
+        { ok: true, artifact: bytes, diagnostics: [] },
+      ],
+      ["load", () => student.load(bytes, 1, 1), null],
+      ["call", () => student.call(bytes), "not bytes"],
+      [
+        "compileGrader",
+        () => grader.compileGrader({ source: "g", fileName: "g", include: [] }, 1),
+        { ok: true, artifact: bytes, tests: [{}] },
+      ],
+      ["runGrader", () => grader.runGrader(bytes, 0, host, 1), { ok: false }],
+      ["recycle", () => student.recycle(true, 1), { reusable: true, studentVmMs: -1 }],
+    ] as const;
+    for (const [method, run, value] of bad) {
+      const result = run();
+      reply({ ok: true, value });
+      reply({ ok: false, failure: { kind: "timeout" } });
+      assert.deepEqual(await result, {
+        ok: false,
+        failure: { kind: "protocol_error", detail: `invalid ${method} reply` },
+      });
+    }
+    // A previous run's late reply must not end the next run of the same VM.
+    const first = grader.runGrader(bytes, 0, host, 1);
+    const id = sent.at(-1)?.id;
+    const success = { ok: true, value: { ok: true } };
+    reply(success);
+    assert.deepEqual(await first, success);
+    const second = grader.runGrader(bytes, 1, host, 1);
+    deliver({ t: "res", id, ok: true, result: { ok: false, failure: { kind: "timeout" } } });
+    reply(success);
+    assert.deepEqual(await second, success);
+    close();
+  });
+
+  void it("requires a null acknowledgement for lease and disposal", async () => {
+    const { channel, sent, deliver, close } = controlledChannel();
+    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const { own, adopted } = owner();
+    const leasing = client.lease("fake", options, own);
+    const reply = (id: number | undefined) => {
+      deliver({ t: "res", id, ok: true, result: { ok: true } });
+    };
+    reply(sent[0]?.id);
+    await assert.rejects(leasing, /invalid lease reply/);
+    const [vm] = adopted;
+    assert.ok(vm);
+    vm.dispose();
+    reply(sent[1]?.id);
+    assert.equal((await vm.exited).reason, "unconfirmed");
+    close();
+  });
+
   void it("keeps how a VM ended, reported before the reply to its lease", async () => {
     const exit: VmExit = { reason: "output_limit", output: [["stdout", "too much"]] };
     const provider = new ControlledProvider(() => new ControlledVm(() => exit, true));

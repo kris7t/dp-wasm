@@ -213,9 +213,9 @@ defmodule Sandbox do
   # other exception (or throw, or exit) is the grader's: it should check what
   # the student VM returns with assertions, so the host reports it as a
   # grader error, with where it happened in the grader.
-  @spec run_test(String.t(), keyword(), (Test.t() -> term())) :: :ok
-  def run_test(name, opts \\ [], fun) when is_binary(name) and is_function(fun, 1) do
-    test = begin_test(name, opts)
+  @spec run_test(non_neg_integer(), String.t(), keyword(), (Test.t() -> term())) :: :ok
+  def run_test(index, name, opts, fun) when is_binary(name) and is_function(fun, 1) do
+    test = %Test{id: begin_test(index), name: name, max_score: Keyword.get(opts, :max_score, 1)}
     {outcome, feedback} = outcome(fun, test)
     end_test(test, outcome, feedback)
   end
@@ -370,19 +370,9 @@ defmodule Sandbox do
     end
   end
 
-  @doc false
-  @spec begin_test(String.t(), keyword()) :: Test.t()
-  def begin_test(name, opts \\ []) do
-    max_score = Keyword.get(opts, :max_score, 1)
-
-    request =
-      %{type: "beginTest", name: name, max_score: max_score}
-      |> put_present(:required, Keyword.get(opts, :required))
-      |> put_present(:timeout, Keyword.get(opts, :timeout))
-      |> put_present(:grader_timeout, Keyword.get(opts, :grader_timeout))
-
-    case host_request(request) do
-      %{"ok" => true, "test_id" => id} -> %Test{id: id, name: name, max_score: max_score}
+  defp begin_test(index) do
+    case host_request(%{type: "beginTest", index: index}) do
+      %{"ok" => true, "test_id" => id} -> id
       %{"error" => error} -> raise ArgumentError, "begin_test failed: #{error}"
     end
   end

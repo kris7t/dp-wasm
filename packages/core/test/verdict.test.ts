@@ -63,8 +63,8 @@ function award(maxScore: number, outcome: TestOutcome, required?: Required): Fak
   const test = { name: "check", maxScore, ...(required === undefined ? {} : { required }) };
   return {
     ...test,
-    async run(host) {
-      const started = await host.beginTest({ type: "beginTest", ...test });
+    async run(host, index) {
+      const started = await host.beginTest({ type: "beginTest", index });
       assert.ok(started.ok);
       const { testId } = started;
       await host.call({ type: "call", testId, payload: bytes("delay:1") });

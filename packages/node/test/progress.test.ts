@@ -16,8 +16,8 @@ const Pong = z.object({ t: z.literal("res"), ok: z.literal(true), result: z.lite
 function grader(count: number): GraderScript {
   return Array.from({ length: count }, (_, i) => ({
     name: String(i),
-    async run(host) {
-      const started = await host.beginTest({ type: "beginTest", name: String(i), maxScore: 1 });
+    async run(host, index) {
+      const started = await host.beginTest({ type: "beginTest", index });
       assert.ok(started.ok);
       const { testId } = started;
       const reply = await host.call({ type: "call", testId, payload: bytes("echo:x") });

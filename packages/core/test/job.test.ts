@@ -76,13 +76,8 @@ function spec(
   };
 }
 
-async function begin(host: GraderHost, name: string, maxScore = 1, timeoutMs?: number) {
-  const reply = await host.beginTest({
-    type: "beginTest",
-    name,
-    maxScore,
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
-  });
+async function begin(host: GraderHost, index: number) {
+  const reply = await host.beginTest({ type: "beginTest", index });
   assert.ok(reply.ok, "beginTest failed");
   return reply.testId;
 }
@@ -105,6 +100,10 @@ function endWith(host: GraderHost, testId: string, outcome: TestOutcome, feedbac
   });
 }
 
+async function passTest(host: GraderHost, index: number) {
+  await end(host, await begin(host, index), 1);
+}
+
 /** A test of a fake grader; `run` does the grader's part, `beginTest` included. */
 function test(name: string, maxScore: number, run: FakeTest["run"]): FakeTest {
   return { name, maxScore, run };
@@ -121,19 +120,19 @@ void describe("runJob", () => {
   void it("grades tests, each in a fresh student VM with the compiled submission loaded", async () => {
     const { runtime, provider } = setup({
       public: [
-        test("echo", 2, async (host) => {
-          const a = await begin(host, "echo", 2);
+        test("echo", 2, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "echo:hi"), "hi");
           assert.equal(await call(host, a, "state"), "loaded=SOURCE");
           await end(host, a, 2, "good");
         }),
-        test("partial", 4, async (host) => {
-          await end(host, await begin(host, "partial", 4), 1, "meh");
+        test("partial", 4, async (host, index) => {
+          await end(host, await begin(host, index), 1, "meh");
         }),
       ],
       hidden: [
-        test("overscored", 1, async (host) => {
-          await end(host, await begin(host, "overscored", 1), 99);
+        test("overscored", 1, async (host, index) => {
+          await end(host, await begin(host, index), 99);
         }),
       ],
     });
@@ -173,14 +172,14 @@ void describe("runJob", () => {
   void it("times out a test, answers its later calls with timeout, and moves on", async () => {
     const { provider } = setup({
       g: [
-        test("slow", 1, async (host) => {
-          const a = await begin(host, "slow");
+        test("slow", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "hang"), "timeout");
           assert.equal(await call(host, a, "echo:x"), "timeout");
           await end(host, a, 1);
         }),
-        test("fast", 1, async (host) => {
-          const b = await begin(host, "fast");
+        test("fast", 1, async (host, index) => {
+          const b = await begin(host, index);
           assert.equal(await call(host, b, "echo:ok"), "ok");
           await end(host, b, 1);
         }),
@@ -200,8 +199,8 @@ void describe("runJob", () => {
   void it("charges cumulative student calls and pauses the budget between calls", async () => {
     const { provider } = setup({
       g: [
-        test("budget", 1, async (host) => {
-          const t = await begin(host, "budget");
+        test("budget", 1, async (host, index) => {
+          const t = await begin(host, index);
           assert.equal(await call(host, t, "delay:75"), "ok");
           await delay(250);
           assert.equal(await call(host, t, "delay:175"), "timeout");
@@ -219,13 +218,16 @@ void describe("runJob", () => {
   void it("lets the grader lower the test timeout but not raise it", async () => {
     const { provider } = setup({
       g: [
-        test("t", 1, async (host) => {
-          const started = performance.now();
-          const a = await begin(host, "t", 1, 60_000);
-          await call(host, a, "hang");
-          assert.ok(performance.now() - started < 1_000);
-          await end(host, a, 1);
-        }),
+        {
+          ...test("t", 1, async (host, index) => {
+            const started = performance.now();
+            const a = await begin(host, index);
+            await call(host, a, "hang");
+            assert.ok(performance.now() - started < 1_000);
+            await end(host, a, 1);
+          }),
+          timeoutMs: 60_000,
+        },
       ],
     });
     const result = await runJob(provider, spec("S", ["g"], { testTimeoutMs: 100 }));
@@ -235,8 +237,8 @@ void describe("runJob", () => {
   void it("reports crashes with the VM's output", async () => {
     const { provider } = setup({
       g: [
-        test("boom", 1, async (host) => {
-          const a = await begin(host, "boom");
+        test("boom", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "crash"), "crashed");
           assert.equal(await call(host, a, "echo:x"), "crashed");
           await end(host, a, 1);
@@ -254,12 +256,12 @@ void describe("runJob", () => {
     const graderError = "** (KeyError) key :points not found\n    hidden.exs:12";
     const { provider } = setup({
       g: [
-        test("buggy", 2, async (host) => {
-          const a = await begin(host, "buggy", 2);
+        test("buggy", 2, async (host, index) => {
+          const a = await begin(host, index);
           await endWith(host, a, { kind: "grader_error", error: graderError });
         }),
-        test("after a crash", 1, async (host) => {
-          const a = await begin(host, "after a crash");
+        test("after a crash", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "crash"), "crashed");
           await endWith(host, a, { kind: "grader_error", error: graderError });
         }),
@@ -279,8 +281,8 @@ void describe("runJob", () => {
   void it("charges an oversized reply to the submission, like its output", async () => {
     const { provider } = setup({
       g: [
-        test("big", 1, async (host) => {
-          const a = await begin(host, "big");
+        test("big", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "big:100"), "protocol_error");
           await end(host, a, 1);
         }),
@@ -296,8 +298,8 @@ void describe("runJob", () => {
   void it("charges a reply the grader rejects to the submission, and stops its VM", async () => {
     const { provider } = setup({
       g: [
-        test("forged", 1, async (host) => {
-          const a = await begin(host, "forged");
+        test("forged", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "echo:forged"), "forged");
           assert.deepEqual(
             await host.rejectReply({ type: "rejectReply", testId: a, detail: "not a reply" }),
@@ -349,13 +351,13 @@ void describe("runJob", () => {
   void it("records a test its grader fails, and runs the next one", async () => {
     const { provider } = setup({
       g: [
-        test("abandoned", 1, async (host) => {
-          await begin(host, "abandoned");
+        test("abandoned", 1, async (host, index) => {
+          await begin(host, index);
           throw new Error("grader bug");
         }),
         test("never begun", 1, () => Promise.reject(new Error("another bug"))),
-        test("fine", 1, async (host) => {
-          await end(host, await begin(host, "fine"), 1);
+        test("fine", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -374,8 +376,8 @@ void describe("runJob", () => {
 
   void it("enforces the job deadline on graders, still recording every test", async () => {
     const stall = (name: string) =>
-      test(name, 1, async (host) => {
-        await begin(host, name);
+      test(name, 1, async (host, index) => {
+        await begin(host, index);
         await new Promise(() => undefined);
       });
     const { provider } = setup({ g: [stall("grader stalled"), stall("never run")] });
@@ -397,8 +399,8 @@ void describe("runJob", () => {
   void it("reports job expiry during a student call separately from the VM budget", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("pending call", 1, async (host) => {
-          await call(host, await begin(host, "pending call"), "hang");
+        test("pending call", 1, async (host, index) => {
+          await call(host, await begin(host, index), "hang");
         }),
       ],
     });
@@ -417,13 +419,8 @@ void describe("runJob", () => {
     const { provider, runtime } = setup({
       g: [
         {
-          ...test("longer override", 1, async (host) => {
-            const longer = await host.beginTest({
-              type: "beginTest",
-              name: "longer override",
-              maxScore: 1,
-              graderTimeoutMs: 1_000,
-            });
+          ...test("longer override", 1, async (host, index) => {
+            const longer = await host.beginTest({ type: "beginTest", index });
             assert.ok(longer.ok);
             assert.equal(await call(host, longer.testId, "delay:40"), "ok");
             await delay(150);
@@ -431,12 +428,12 @@ void describe("runJob", () => {
           }),
           graderTimeoutMs: 1_000,
         },
-        test("default", 1, async (host) => {
-          await begin(host, "default");
+        test("default", 1, async (host, index) => {
+          await begin(host, index);
           await new Promise(() => undefined);
         }),
-        test("after a grader timeout", 1, async (host) => {
-          await end(host, await begin(host, "after a grader timeout"), 1);
+        test("after a grader timeout", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -457,20 +454,17 @@ void describe("runJob", () => {
   });
 
   void it("runs a grader's tests in its VM while it resets after each", async () => {
-    const pass = (name: string) => async (host: GraderHost) => {
-      await end(host, await begin(host, name), 1);
-    };
     const { provider, runtime } = setup({
       g: [
-        { ...test("no reset", 1, pass("no reset")), reset: false },
-        test("fresh", 1, pass("fresh")),
-        test("reused", 1, pass("reused")),
-        test("stalls", 1, async (host) => {
-          await begin(host, "stalls");
+        { ...test("no reset", 1, passTest), reset: false },
+        test("fresh", 1, passTest),
+        test("reused", 1, passTest),
+        test("stalls", 1, async (host, index) => {
+          await begin(host, index);
           await new Promise(() => undefined);
         }),
-        { ...test("stops after", 1, pass("stops after")), stop: true },
-        test("after a stopped VM", 1, pass("after a stopped VM")),
+        { ...test("stops after", 1, passTest), stop: true },
+        test("after a stopped VM", 1, passTest),
       ],
     });
     const result = await runJob(provider, spec("S", ["g"], { graderTimeoutMs: 100 }));
@@ -487,8 +481,8 @@ void describe("runJob", () => {
   });
 
   void it("keeps a student VM for the job's next test as its isolation allows", async () => {
-    const remember = (name: string, put: string) => async (host: GraderHost) => {
-      const id = await begin(host, name);
+    const remember = (name: string, put: string) => async (host: GraderHost, index: number) => {
+      const id = await begin(host, index);
       const got = await call(host, id, "get");
       await call(host, id, `put:${put}`);
       await call(host, id, `print:${name}`);
@@ -541,37 +535,37 @@ void describe("runJob", () => {
   void it("never reuses a student VM after a failed or unfinished test", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("crashes", 1, async (host) => {
-          const id = await begin(host, "crashes");
+        test("crashes", 1, async (host, index) => {
+          const id = await begin(host, index);
           await call(host, id, "put:x");
           await call(host, id, "crash");
           await end(host, id, 1);
         }),
-        test("times out", 1, async (host) => {
-          const id = await begin(host, "times out");
+        test("times out", 1, async (host, index) => {
+          const id = await begin(host, index);
           await call(host, id, "put:x");
           await call(host, id, "delay:1000");
           await end(host, id, 1);
         }),
-        test("leaves a call running", 1, async (host) => {
-          const id = await begin(host, "leaves a call running");
+        test("leaves a call running", 1, async (host, index) => {
+          const id = await begin(host, index);
           await call(host, id, "put:x");
           void call(host, id, "hang");
           await end(host, id, 1);
         }),
-        test("passes", 1, async (host) => {
-          const id = await begin(host, "passes");
+        test("passes", 1, async (host, index) => {
+          const id = await begin(host, index);
           const got = await call(host, id, "get");
           await call(host, id, "put:x");
           await end(host, id, 1, `got=${got}`);
         }),
-        test("its VM stopped since", 1, async (host) => {
+        test("its VM stopped since", 1, async (host, index) => {
           // The VM kept from the previous test.
           runtime.vms
             .filter((vm) => vm.options.role === "student")
             .at(-1)
             ?.dispose();
-          const id = await begin(host, "its VM stopped since");
+          const id = await begin(host, index);
           const got = await call(host, id, "get");
           await end(host, id, 1, `got=${got}`);
         }),
@@ -596,25 +590,25 @@ void describe("runJob", () => {
   void it("leases a fresh VM only once the last one is torn down", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("passes", 1, async (host) => {
-          const id = await begin(host, "passes");
+        test("passes", 1, async (host, index) => {
+          const id = await begin(host, index);
           await call(host, id, "put:x");
           await end(host, id, 1);
         }),
-        test("its VM stopped since", 1, async (host) => {
+        test("its VM stopped since", 1, async (host, index) => {
           runtime.vms
             .filter((vm) => vm.options.role === "student")
             .at(-1)
             ?.dispose();
-          await end(host, await begin(host, "its VM stopped since"), 1);
+          await end(host, await begin(host, index), 1);
         }),
-        test("closed while leasing", 1, async (host) => {
-          const id = await begin(host, "closed while leasing");
+        test("closed while leasing", 1, async (host, index) => {
+          const id = await begin(host, index);
           await call(host, id, "crash");
           await end(host, id, 1);
         }),
-        test("after", 1, async (host) => {
-          await end(host, await begin(host, "after"), 1);
+        test("after", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -631,18 +625,13 @@ void describe("runJob", () => {
     const { provider, runtime } = setup({
       g: [
         {
-          ...test("times out while booting", 1, async (host) => {
-            await host.beginTest({
-              type: "beginTest",
-              name: "times out while booting",
-              maxScore: 1,
-              graderTimeoutMs: 10,
-            });
+          ...test("times out while booting", 1, async (host, index) => {
+            await host.beginTest({ type: "beginTest", index });
           }),
           graderTimeoutMs: 10,
         },
-        test("after", 1, async (host) => {
-          await end(host, await begin(host, "after"), 1);
+        test("after", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -656,24 +645,26 @@ void describe("runJob", () => {
   });
 
   void it("leases no VM for a test that closed while it waited for one", async () => {
-    const timesOut = (name: string) =>
-      test(name, 1, async (host) => {
-        await host.beginTest({ type: "beginTest", name, maxScore: 1, graderTimeoutMs: 15 });
-      });
+    const timesOut = (name: string): FakeTest => ({
+      name,
+      graderTimeoutMs: 15,
+      async run(host, index) {
+        await host.beginTest({ type: "beginTest", index });
+      },
+    });
     const { provider, runtime } = setup({
       g: [
         timesOut("a"),
         timesOut("b"),
-        test("c", 1, async (host) => {
-          const reply = await host.beginTest({
-            type: "beginTest",
-            name: "c",
-            maxScore: 1,
-            graderTimeoutMs: 250,
-          });
-          assert.ok(reply.ok);
-          await end(host, reply.testId, 1);
-        }),
+        {
+          name: "c",
+          graderTimeoutMs: 250,
+          async run(host, index) {
+            const reply = await host.beginTest({ type: "beginTest", index });
+            assert.ok(reply.ok);
+            await end(host, reply.testId, 1);
+          },
+        },
       ],
     });
     runtime.bootMs.student = 100;
@@ -689,14 +680,13 @@ void describe("runJob", () => {
   void it("finishes a job once a VM still booting for it is torn down", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("times out", 1, async (host) => {
-          await host.beginTest({
-            type: "beginTest",
-            name: "times out",
-            maxScore: 1,
-            graderTimeoutMs: 15,
-          });
-        }),
+        {
+          name: "times out",
+          graderTimeoutMs: 15,
+          async run(host, index) {
+            await host.beginTest({ type: "beginTest", index });
+          },
+        },
       ],
     });
     runtime.bootMs.student = 100;
@@ -721,14 +711,13 @@ void describe("runJob", () => {
   void it("fails a job whose VM, abandoned while it booted, can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("times out", 1, async (host) => {
-          await host.beginTest({
-            type: "beginTest",
-            name: "times out",
-            maxScore: 1,
-            graderTimeoutMs: 15,
-          });
-        }),
+        {
+          name: "times out",
+          graderTimeoutMs: 15,
+          async run(host, index) {
+            await host.beginTest({ type: "beginTest", index });
+          },
+        },
       ],
     });
     runtime.bootMs.student = 100;
@@ -740,11 +729,7 @@ void describe("runJob", () => {
   });
 
   void it("grades no more once a VM of the job can't be torn down", async () => {
-    const pass = (name: string) =>
-      test(name, 1, async (host) => {
-        await end(host, await begin(host, name), 1);
-      });
-    const { provider, runtime } = setup({ g: [pass("a"), pass("b")] });
+    const { provider, runtime } = setup({ g: [test("a", 1, passTest), test("b", 1, passTest)] });
     // The VM that compiles the submission.
     runtime.failTeardown = (role, index) => role === "student" && index === 0;
     const result = await runJob(provider, spec("S", ["g"]));
@@ -760,12 +745,12 @@ void describe("runJob", () => {
     let begun = false;
     const { provider, runtime } = setup({
       g: [
-        test("a", 1, async (host) => {
-          await end(host, await begin(host, "a"), 1);
+        test("a", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
-        test("b", 1, async (host) => {
+        test("b", 1, async (host, index) => {
           begun = true;
-          await end(host, await begin(host, "b"), 1);
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -790,8 +775,8 @@ void describe("runJob", () => {
   void it("fails a job whose last kept grader VM its host can't confirm tearing down", async () => {
     const { provider: local, runtime } = setup({
       g: [
-        test("a", 1, async (host) => {
-          await end(host, await begin(host, "a"), 1);
+        test("a", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -828,8 +813,8 @@ void describe("runJob", () => {
   void it("fails a job whose last kept grader VM can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("a", 1, async (host) => {
-          await end(host, await begin(host, "a"), 1);
+        test("a", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -843,16 +828,15 @@ void describe("runJob", () => {
   void it("records a grader VM's failed teardown as an infrastructure error", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("times out", 1, async (host) => {
-          const reply = await host.beginTest({
-            type: "beginTest",
-            name: "times out",
-            maxScore: 1,
-            graderTimeoutMs: 20,
-          });
-          assert.ok(reply.ok);
-          await call(host, reply.testId, "hang");
-        }),
+        {
+          name: "times out",
+          graderTimeoutMs: 20,
+          async run(host, index) {
+            const reply = await host.beginTest({ type: "beginTest", index });
+            assert.ok(reply.ok);
+            await call(host, reply.testId, "hang");
+          },
+        },
       ],
     });
     // The student VM is still being torn down when the grader VM's teardown fails.
@@ -865,12 +849,9 @@ void describe("runJob", () => {
   });
 
   void it("runs a grader's tests as its isolation allows", async () => {
-    const pass = (name: string) => async (host: GraderHost) => {
-      await end(host, await begin(host, name), 1);
-    };
     const run = async (grader: IsolationMode) => {
       const { provider, runtime } = setup({
-        g: [test("a", 1, pass("a")), test("b", 1, pass("b")), test("c", 1, pass("c"))],
+        g: [test("a", 1, passTest), test("b", 1, passTest), test("c", 1, passTest)],
       });
       const result = await runJob(provider, spec("S", ["g"], {}, { grader }));
       assert.ok(result.tests.every((t) => t.status === "passed"));
@@ -890,8 +871,8 @@ void describe("runJob", () => {
   });
 
   void it("gives each VM a host process of its own with process isolation", async () => {
-    const check = (name: string) => async (host: GraderHost) => {
-      const id = await begin(host, name);
+    const check = (name: string) => async (host: GraderHost, index: number) => {
+      const id = await begin(host, index);
       const loaded = await call(host, id, "state");
       const got = await call(host, id, "get");
       await call(host, id, `put:${name}`);
@@ -939,21 +920,18 @@ void describe("runJob", () => {
   });
 
   void it("never reuses a grader VM after the grader failed or left its test open", async () => {
-    const pass = (name: string) => async (host: GraderHost) => {
-      await end(host, await begin(host, name), 1);
-    };
     const run = async (grader: IsolationMode) => {
       const { provider, runtime } = setup({
         g: [
-          test("fails", 1, async (host) => {
-            const id = await begin(host, "fails");
+          test("fails", 1, async (host, index) => {
+            const id = await begin(host, index);
             await endWith(host, id, { kind: "grader_error", error: "boom" });
           }),
-          test("after a failure", 1, pass("after a failure")),
-          test("left open", 1, async (host) => {
-            await begin(host, "left open");
+          test("after a failure", 1, passTest),
+          test("left open", 1, async (host, index) => {
+            await begin(host, index);
           }),
-          test("after an open test", 1, pass("after an open test")),
+          test("after an open test", 1, passTest),
         ],
       });
       const result = await runJob(provider, spec("S", ["g"], {}, { grader }));
@@ -973,12 +951,12 @@ void describe("runJob", () => {
   void it("rejects protocol misuse by the grader", async () => {
     const { provider } = setup({
       g: [
-        test("a", 1, async (host) => {
+        test("a", 1, async (host, index) => {
           assert.equal(await call(host, "nope", "echo:x"), "invalid");
-          const other = await host.beginTest({ type: "beginTest", name: "b", maxScore: 1 });
-          assert.deepEqual(other, { ok: false, error: 'expected test "a"' });
-          const a = await begin(host, "a");
-          const second = await host.beginTest({ type: "beginTest", name: "a", maxScore: 1 });
+          const other = await host.beginTest({ type: "beginTest", index: index + 1 });
+          assert.deepEqual(other, { ok: false, error: "expected test index 0" });
+          const a = await begin(host, index);
+          const second = await host.beginTest({ type: "beginTest", index });
           assert.equal(second.ok, false);
           assert.deepEqual(await end(host, "nope", 1), { ok: false, error: "no such open test" });
           await end(host, a, 1);
@@ -986,7 +964,7 @@ void describe("runJob", () => {
       ],
     });
     const result = await runJob(provider, spec("S", ["g"]));
-    assert.equal(result.status, "graded");
+    assert.equal(result.tests[0]?.status, "passed");
   });
 });
 
@@ -994,8 +972,8 @@ void describe("compileGraders", () => {
   void it("refuses a compiled grader above the limit, whatever the runtime let through", async () => {
     const { provider } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1014,8 +992,8 @@ void describe("compileGraders", () => {
   void it("fails if a grader's VM can't be torn down", async () => {
     const { provider, runtime } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1027,8 +1005,8 @@ void describe("compileGraders", () => {
   void it("fails if a grader VM's host can't confirm tearing it down", async () => {
     const { provider: local, runtime } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1043,8 +1021,8 @@ void describe("compileGraders", () => {
   void it("fails if the job its grader was compiled in can't be released", async () => {
     const { provider: local } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1066,8 +1044,8 @@ void describe("compileGraders", () => {
   void it("fails with a job that can't be released over a lost host", async () => {
     const { provider: local } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1091,8 +1069,8 @@ void describe("compileGraders", () => {
   void it("compiles each grader once, and jobs only load the result", async () => {
     const { runtime, provider } = setup({
       g: [
-        test("t", 1, async (host) => {
-          await end(host, await begin(host, "t"), 1);
+        test("t", 1, async (host, index) => {
+          await end(host, await begin(host, index), 1);
         }),
       ],
     });
@@ -1110,13 +1088,13 @@ void describe("compileGraders", () => {
   void it("scores a job out of the compiled graders' points, whatever ran", async () => {
     const { provider } = setup({
       a: [
-        test("one", 2, async (host) =>
-          end(host, await begin(host, "one", 2), 2).then(() => undefined),
+        test("one", 2, async (host, index) =>
+          end(host, await begin(host, index), 2).then(() => undefined),
         ),
       ],
       b: [
-        test("two", 3, async (host) =>
-          end(host, await begin(host, "two", 3), 0).then(() => undefined),
+        test("two", 3, async (host, index) =>
+          end(host, await begin(host, index), 0).then(() => undefined),
         ),
       ],
     });
@@ -1191,13 +1169,13 @@ void describe("RemoteVmProvider", () => {
   void it("runs jobs on a provider across a channel", async () => {
     const { provider: local } = setup({
       g: [
-        test("remote", 1, async (host) => {
-          const a = await begin(host, "remote");
+        test("remote", 1, async (host, index) => {
+          const a = await begin(host, index);
           assert.equal(await call(host, a, "echo:over the wire"), "over the wire");
           await end(host, a, 1);
         }),
-        test("slow", 1, async (host) => {
-          const b = await begin(host, "slow");
+        test("slow", 1, async (host, index) => {
+          const b = await begin(host, index);
           await call(host, b, "print:before timeout");
           assert.equal(await call(host, b, "hang"), "timeout");
           await end(host, b, 1);
@@ -1516,8 +1494,8 @@ class SimulatedProcesses implements VmProvider {
 void describe("runJob after losing a host process", () => {
   const graders = {
     g: [
-      test("echo", 1, async (host: GraderHost) => {
-        const a = await begin(host, "echo");
+      test("echo", 1, async (host: GraderHost, index: number) => {
+        const a = await begin(host, index);
         assert.equal(await call(host, a, "echo:hi"), "hi");
         await end(host, a, 1);
       }),
@@ -1652,12 +1630,9 @@ void describe("runJob after losing a host process", () => {
   });
 
   void it("records every planned test when a host is lost again", async () => {
-    const pass = (name: string) => async (host: GraderHost) => {
-      await end(host, await begin(host, name), 1);
-    };
     const scripts = {
-      a: [test("a1", 1, pass("a1")), test("a2", 1, pass("a2"))],
-      b: [test("b1", 1, pass("b1"))],
+      a: [test("a1", 1, passTest), test("a2", 1, passTest)],
+      b: [test("b1", 1, passTest)],
     };
     const job = spec("S", ["a", "b"]);
     const graders = await compileGraders(setup(scripts).provider, "fake", job.graders, job.limits);
@@ -1681,8 +1656,8 @@ void describe("runJob after losing a host process", () => {
     let loseGrader = (): void => undefined;
     const scripts = {
       g: [
-        test("t", 1, async (host: GraderHost) => {
-          const t = await begin(host, "t");
+        test("t", 1, async (host: GraderHost, index: number) => {
+          const t = await begin(host, index);
           assert.equal(await call(host, t, "echo:hi"), "hi");
           loseGrader();
           // The host is gone: the grader never ends the test.
@@ -1757,13 +1732,8 @@ void describe("verdicts", () => {
       name,
       maxScore,
       ...(required === undefined ? {} : { required }),
-      run: async (host) => {
-        const reply = await host.beginTest({
-          type: "beginTest",
-          name,
-          maxScore,
-          ...(required === undefined ? {} : { required }),
-        });
+      run: async (host, index) => {
+        const reply = await host.beginTest({ type: "beginTest", index });
         assert.ok(reply.ok, "beginTest failed");
         await endWith(host, reply.testId, outcome, `feedback of ${name}`);
       },
@@ -1845,13 +1815,8 @@ void describe("verdicts", () => {
     name: "slow",
     maxScore: 1,
     required: true,
-    run: async (host) => {
-      const reply = await host.beginTest({
-        type: "beginTest",
-        name: "slow",
-        maxScore: 1,
-        required: true,
-      });
+    run: async (host, index) => {
+      const reply = await host.beginTest({ type: "beginTest", index });
       assert.ok(reply.ok, "beginTest failed");
       assert.equal(await call(host, reply.testId, "hang"), "timeout");
       await endWith(host, reply.testId, fail);
@@ -1967,25 +1932,6 @@ void describe("verdicts", () => {
       kind: "failed",
       reasons: ["gated: the submission didn't compile"],
     });
-  });
-
-  void it("refuses a test begun with other requirements than planned", async () => {
-    const { provider } = setup({
-      g: [
-        {
-          name: "t",
-          maxScore: 2,
-          required: 1,
-          run: async (host) => {
-            const reply = await host.beginTest({ type: "beginTest", name: "t", maxScore: 2 });
-            assert.deepEqual(reply, { ok: false, error: 'expected test "t"' });
-          },
-        },
-      ],
-    });
-    const result = await runJob(provider, spec("S", ["g"]));
-    assert.equal(result.tests[0]?.status, "error");
-    assert.equal(result.verdict.kind, "error");
   });
 
   void it("passes requirements and verdicts through a remote provider", async () => {

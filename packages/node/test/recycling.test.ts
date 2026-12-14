@@ -72,9 +72,9 @@ function grader(steps: readonly Ending[], processes: FakeRuntime[]) {
   const script: GraderScript = steps.map((ending, i) => ({
     name: String(i),
     reset: ending !== "grader reset refused",
-    async run(host) {
+    async run(host, index) {
       const name = String(i);
-      const started = await host.beginTest({ type: "beginTest", name, maxScore: 1 });
+      const started = await host.beginTest({ type: "beginTest", index });
       assert.ok(started.ok);
       const { testId } = started;
       const call = (command: string) =>

@@ -36,8 +36,8 @@ const spec: JobSpec<GraderSource> = {
 };
 const planned = { name: "one", maxScore: 2, required: true } as const;
 
-async function begin(host: GraderHost, name: string = planned.name) {
-  const reply = await host.beginTest({ type: "beginTest", ...planned, name });
+async function begin(host: GraderHost, index = 0) {
+  const reply = await host.beginTest({ type: "beginTest", index });
   assert.ok(reply.ok);
   return reply.testId;
 }
@@ -168,7 +168,7 @@ async function checkRace(clock: Clock, events: readonly { action: Action; at: nu
   async function issue(action: Action) {
     switch (action) {
       case "begin": {
-        const reply = await host.beginTest({ type: "beginTest", ...planned });
+        const reply = await host.beginTest({ type: "beginTest", index: 0 });
         if (reply.ok) id = reply.testId;
         return reply.ok;
       }
@@ -264,12 +264,8 @@ async function timedCalls(
     {
       ...planned,
       timeoutMs,
-      async run(host) {
-        const started = await host.beginTest({
-          type: "beginTest",
-          ...planned,
-          timeoutMs,
-        });
+      async run(host, index) {
+        const started = await host.beginTest({ type: "beginTest", index });
         assert.ok(started.ok);
         const { testId } = started;
         for (const { work, gap } of calls) {
@@ -311,8 +307,8 @@ void describe("grading at a deadline", () => {
         runtime.graders.set("g", [
           {
             ...planned,
-            async run(host) {
-              const id = await begin(host);
+            async run(host, index) {
+              const id = await begin(host, index);
               if (testTimeoutMs === 5) await call(host, id, "delay:5");
               else await runtime.delay(5);
               await end(host, id);
@@ -321,8 +317,8 @@ void describe("grading at a deadline", () => {
           {
             ...planned,
             name: "next",
-            async run(host) {
-              await end(host, await begin(host, "next"));
+            async run(host, index) {
+              await end(host, await begin(host, index));
             },
           },
         ]);
@@ -452,8 +448,8 @@ void describe("grading at a deadline", () => {
       runtime.graders.set("g", [
         {
           ...planned,
-          async run(host) {
-            const id = await begin(host);
+          async run(host, index) {
+            const id = await begin(host, index);
             await call(host, id, "crash");
             await runtime.delay(5);
             await end(host, id);
@@ -484,7 +480,7 @@ void describe("calls across test boundaries", () => {
       await runtime.delay(4);
       assert.ok((await end(first, id)).ok);
       const second = session(1, "two");
-      const next = await begin(second, "two");
+      const next = await begin(second, 1);
       const answer = await call(second, next, "get");
       assert.deepEqual(answer, { outcome: "ok", payload: bytes("") });
       await end(second, next);
@@ -512,7 +508,7 @@ void describe("calls across test boundaries", () => {
       await end(first, old);
       const snapshot = structuredClone(tests);
       const second = session(1, "two");
-      const id = await begin(second, "two");
+      const id = await begin(second, 1);
       assert.notEqual(old, id);
       assert.equal(runtime.vms.length, 1);
       for (const host of [first, second]) {
@@ -559,8 +555,8 @@ void describe("scores and retries", () => {
         cases.map(([maxScore, outcome]) => ({
           name: "same",
           maxScore,
-          async run(host) {
-            const started = await host.beginTest({ type: "beginTest", name: "same", maxScore });
+          async run(host, index) {
+            const started = await host.beginTest({ type: "beginTest", index });
             assert.ok(started.ok);
             await end(host, started.testId, outcome);
           },
@@ -588,8 +584,8 @@ void describe("scores and retries", () => {
         runtime.graders.set("g", [
           {
             ...planned,
-            async run(host) {
-              const id = await begin(host);
+            async run(host, index) {
+              const id = await begin(host, index);
               await call(host, id, lost ? "print:discard" : "print:keep");
               await host.endTest({
                 type: "endTest",
