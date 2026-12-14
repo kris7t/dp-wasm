@@ -229,17 +229,26 @@ export class PopcornVm implements Vm {
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
-    // Only grader VMs listen to events: requests from student VMs go nowhere.
+    // Unsubscribing stops new requests, but an earlier one can still be
+    // waiting for the host when this VM starts the next test.
+    let active = true;
+    const respond = async (event: unknown) => {
+      const response = await handleGraderEvent(host, event, this.#payloadBytes);
+      if (response === null || !active || this.#stopSignal.exit !== undefined) return;
+      const result = await this.#popcorn.trySend(response.target, response.reply);
+      if (!result.ok) throw new Error(result.error.message ?? "Popcorn refused the reply");
+    };
     const unsubscribe = this.#popcorn.onEvent((event) => {
-      void handleGraderEvent(host, event, this.#payloadBytes).then(async (response) => {
-        if (response !== null && this.#stopSignal.exit === undefined) {
-          await this.#popcorn.trySend(response.target, response.reply);
-        }
+      if (!active || this.#stopSignal.exit !== undefined) return;
+      void respond(event).catch((error: unknown) => {
+        if (active)
+          this.#stop({ reason: "crashed", detail: `grader reply failed: ${describe(error)}` });
       });
     });
     try {
       return await this.#run(runner.grade(artifact, test), timeoutMs);
     } finally {
+      active = false;
       unsubscribe();
     }
   }

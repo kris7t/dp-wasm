@@ -6,9 +6,11 @@ import { describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import * as fc from "fast-check";
 
-import type { Vm, VmOwner } from "@dp-wasm/core";
+import type { Clock, GraderHost, Vm, VmOwner } from "@dp-wasm/core";
 
+import { explore } from "../../core/test/simulation.ts";
 import { PopcornRuntime } from "../src/adapter.ts";
+import type { PopcornInstance } from "../src/popcorn-api.ts";
 
 const MiB = 1024 * 1024;
 
@@ -183,6 +185,10 @@ void describe("PopcornRuntime", () => {
         deinit() {
           this.failBoot?.(new Error("VM exited"));
         }
+        onEvent(handler) {
+          this.handler = handler;
+          return () => { this.handler = undefined; };
+        }
         tryCall(_server, [operation]) {
           if (operation === "reset") return Promise.resolve({ ok: true, data: { ok: true } });
           // A call Popcorn never ends, as one whose reply it failed on.
@@ -192,7 +198,12 @@ void describe("PopcornRuntime", () => {
     );
     const bundleUrl = pathToFileURL(`${dir}/`);
     const { instances } = (await import(new URL("index.mjs", bundleUrl).href)) as {
-      instances: { vmWorker: EventTarget; handled: unknown[]; bootListener: unknown[] }[];
+      instances: (Pick<PopcornInstance, "tryCall" | "trySend"> & {
+        vmWorker: EventTarget;
+        handled: unknown[];
+        bootListener: unknown[];
+        handler?: (event: unknown) => void;
+      })[];
     };
     const runtime = new PopcornRuntime({ bundleUrl });
     /** Boots a VM, and has its worker send `data`. */
@@ -205,6 +216,121 @@ void describe("PopcornRuntime", () => {
     };
     return { runtime, instances, send };
   };
+
+  const unused = () => assert.fail("unexpected grader request");
+  const echo: GraderHost = {
+    beginTest: unused,
+    endTest: unused,
+    rejectReply: unused,
+    call: ({ payload }) => Promise.resolve({ outcome: "ok", payload }),
+  };
+  const success = { ok: true, data: { ok: true } } as const;
+  const tick = (clock: Clock) =>
+    new Promise<void>((resolve) => {
+      clock.after(1, resolve);
+    });
+
+  void it("sends a grader reply only during the run that requested it", async (t) => {
+    const { runtime, instances } = await recordingBundle(t);
+    const runs = await explore(async (clock) => {
+      const vm = await runtime.boot({ ...options, role: "grader" }, owner().own);
+      const popcorn = instances.at(-1);
+      assert.ok(popcorn);
+      const order: string[] = [];
+      const sent: unknown[] = [];
+      popcorn.trySend = (target, reply) => {
+        sent.push({ target, reply });
+        return Promise.resolve({ ok: true, data: null });
+      };
+      const host: GraderHost = {
+        ...echo,
+        async call({ payload }) {
+          await tick(clock);
+          order.push(String(payload[0]));
+          return { outcome: "ok", payload };
+        },
+      };
+      const request = (testId: string, id: number, payload: string) => {
+        assert.ok(popcorn.handler);
+        popcorn.handler({ type: "call", id, reply_to: { pid: id }, test_id: testId, payload });
+      };
+      const original = popcorn.tryCall.bind(popcorn);
+      popcorn.tryCall = async () => {
+        await tick(clock);
+        order.push("finish");
+        return success;
+      };
+      const first = vm.runGrader(new Uint8Array(), 0, host, 1000);
+      request("first", 1, "AQ==");
+      request("first", 2, "Ag==");
+      assert.ok((await first).ok);
+      assert.equal(popcorn.handler, undefined);
+      popcorn.tryCall = original;
+      assert.ok((await vm.recycle(true, 1000)).ok);
+
+      // Reuse both the reply address and the request id.
+      popcorn.tryCall = () => tick(clock).then(() => success);
+      const second = vm.runGrader(new Uint8Array(), 1, echo, 1000);
+      request("next", 1, "Aw==");
+      assert.ok((await second).ok);
+      vm.dispose();
+      await vm.exited;
+      const reply = (id: number, payload: string) => ({
+        target: { pid: id },
+        reply: { id, outcome: "ok", payload },
+      });
+      const expected = order
+        .slice(0, order.indexOf("finish"))
+        .map((event) => (event === "1" ? reply(1, "AQ==") : reply(2, "Ag==")));
+      // The next run sends its own reply immediately after the first ends.
+      assert.deepEqual(sent, [...expected, reply(1, "Aw==")], order.join());
+      return order.join();
+    });
+    assert.equal(new Set(runs).size, 6);
+  });
+
+  void it("attributes a failed send only to its own run", async (t) => {
+    const { runtime, instances } = await recordingBundle(t);
+    for (const failure of ["refused", "rejected"] as const) {
+      const runs = await explore(async (clock) => {
+        const vm = await runtime.boot({ ...options, role: "grader" }, owner().own);
+        const popcorn = instances.at(-1);
+        assert.ok(popcorn);
+        const order: string[] = [];
+        popcorn.trySend = async () => {
+          await tick(clock);
+          order.push("failed");
+          if (failure === "rejected") throw new Error(failure);
+          return { ok: false, error: { message: failure } };
+        };
+        const finished = tick(clock).then(() => {
+          order.push("finished");
+          return success;
+        });
+        popcorn.tryCall = () => finished;
+        const first = vm.runGrader(new Uint8Array(), 0, echo, 1000);
+        assert.ok(popcorn.handler);
+        popcorn.handler({ type: "call", id: 1, reply_to: {}, test_id: "first", payload: "AQ==" });
+        const result = await first;
+        if (order[0] === "failed") {
+          assert.ok(!result.ok);
+          assert.equal(result.failure.kind, "crashed");
+          assert.match(result.failure.detail ?? "", new RegExp(failure));
+        } else {
+          assert.ok(result.ok);
+          popcorn.tryCall = () => tick(clock).then(() => success);
+          const next = await vm.runGrader(new Uint8Array(), 1, echo, 1000);
+          assert.ok(next.ok);
+          vm.dispose();
+        }
+        assert.equal((await vm.exited).reason, result.ok ? "disposed" : "crashed");
+        await finished;
+        assert.equal(clock.pendingTimers, 0);
+        return order[0];
+      });
+      assert.deepEqual(runs.sort(), ["failed", "finished"]);
+    }
+  });
 
   void it("forwards only the valid prefix of worker messages across boot, reset and shutdown", async (t) => {
     const { runtime, instances } = await recordingBundle(t);
