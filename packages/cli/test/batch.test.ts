@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
+import { getEventListeners } from "node:events";
 import { describe, it } from "node:test";
+import * as fc from "fast-check";
 
 import { checkPlan, type CompiledGrader } from "@dp-wasm/core";
 import type { JobResult, TestResult } from "@dp-wasm/model";
 
+import { explore, race, simulate } from "../../core/test/simulation.ts";
 import { gradeBatch } from "../src/batch.ts";
 import { details, needsReview, summary } from "../src/report.ts";
 
@@ -44,6 +46,7 @@ function test(name: string, fields: Partial<TestResult>): TestResult {
 
 void describe("gradeBatch", () => {
   void it("grades the other submissions when one can't be read, in order", async () => {
+    const last = Promise.withResolvers<undefined>();
     const results = await gradeBatch({
       files: ["a.ex", "unreadable.ex", "c.ex"],
       concurrency: 2,
@@ -54,8 +57,11 @@ void describe("gradeBatch", () => {
           : Promise.resolve(file),
       // The first finishes last.
       grade: async (file) => {
-        if (file === "a.ex") await delay(20);
+        if (file === "a.ex") await last.promise;
         return graded(file);
+      },
+      onResult(result) {
+        if (result.submission === "c.ex") last.resolve(undefined);
       },
     });
     assert.deepEqual(
@@ -90,7 +96,6 @@ void describe("gradeBatch", () => {
       grade: async (file) => {
         if (file === "slow.ex") return new Promise<JobResult>(() => undefined);
         if (file === "c.ex") stop.abort();
-        else await delay(5);
         return graded(file);
       },
       signal: stop.signal,
@@ -101,6 +106,133 @@ void describe("gradeBatch", () => {
       ["a.ex"],
     );
     assert.deepEqual(seen, ["a.ex"]);
+  });
+
+  void it("publishes only results ready before cancellation and starts no more grades", async () => {
+    const runs = await explore(async (clock) => {
+      const stop = new AbortController();
+      const grading = Promise.withResolvers<JobResult>();
+      const reading = Promise.withResolvers<string>();
+      const missing = Promise.withResolvers<string>();
+      const started: string[] = [];
+      const published: string[] = [];
+      const batch = gradeBatch({
+        files: ["grading", "reading", "missing"],
+        concurrency: 3,
+        graders: GRADERS,
+        signal: stop.signal,
+        read(file) {
+          if (file === "missing") return missing.promise;
+          if (file === "reading") return reading.promise;
+          return Promise.resolve(file);
+        },
+        grade(file) {
+          started.push(file);
+          return file === "grading" ? grading.promise : Promise.resolve(graded(file));
+        },
+        onResult(result) {
+          published.push(result.submission);
+        },
+      });
+      const order = await race(clock, {
+        grading: () => {
+          grading.resolve(graded("grading"));
+        },
+        reading: () => {
+          reading.resolve("reading");
+        },
+        missing: () => {
+          missing.reject(new Error("missing"));
+        },
+        stop: () => {
+          stop.abort();
+        },
+      });
+      const ready = order.slice(0, order.indexOf("stop"));
+      assert.deepEqual(
+        started,
+        ready.includes("reading") ? ["grading", "reading"] : ["grading"],
+        order.join(),
+      );
+      assert.deepEqual(published, ready, order.join());
+      assert.deepEqual(
+        (await batch).map((r) => r.submission),
+        ["grading", "reading", "missing"].filter((file) => ready.includes(file)),
+        order.join(),
+      );
+      assert.equal(getEventListeners(stop.signal, "abort").length, 0);
+    });
+    assert.equal(runs.length, 24);
+  });
+
+  void it("bounds concurrent reads and grades and reports each input in file order", async () => {
+    const submission = fc.record({
+      readMs: fc.integer({ min: 0, max: 3 }),
+      gradeMs: fc.integer({ min: 0, max: 3 }),
+      readable: fc.boolean(),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(submission, { maxLength: 20 }),
+        fc.integer({ min: 1, max: 6 }),
+        fc.integer(),
+        async (inputs, concurrency, seed) => {
+          await simulate(seed, async (clock) => {
+            const files = inputs.map((_, i) => String(i));
+            const signal = new AbortController().signal;
+            const ready: string[] = [];
+            const published: string[] = [];
+            const read: string[] = [];
+            let busy = 0;
+            let peak = 0;
+            const wait = (ms: number) =>
+              new Promise<void>((resolve) => {
+                clock.after(ms, resolve);
+              });
+            const results = await gradeBatch({
+              files,
+              concurrency,
+              graders: GRADERS,
+              signal,
+              async read(file) {
+                read.push(file);
+                peak = Math.max(peak, ++busy);
+                const input = inputs[Number(file)];
+                assert.ok(input);
+                await wait(input.readMs);
+                if (!input.readable) {
+                  ready.push(file);
+                  throw new Error("unreadable");
+                }
+                return "source " + file;
+              },
+              async grade(file, source) {
+                const input = inputs[Number(file)];
+                assert.ok(input?.readable);
+                assert.equal(source, "source " + file);
+                await wait(input.gradeMs);
+                ready.push(file);
+                return graded(file);
+              },
+              onResult(result) {
+                busy--;
+                published.push(result.submission);
+              },
+            });
+            assert.equal(peak, Math.min(files.length, concurrency));
+            assert.equal(busy, 0);
+            assert.deepEqual(read, files);
+            assert.deepEqual(published, ready);
+            assert.deepEqual(
+              results.map((r) => [r.submission, r.status]),
+              inputs.map((input, i) => [String(i), input.readable ? "graded" : "input_error"]),
+            );
+            assert.equal(clock.pendingTimers, 0);
+            assert.equal(getEventListeners(signal, "abort").length, 0);
+          });
+        },
+      ),
+    );
   });
 });
 

@@ -28,30 +28,35 @@ export interface Batch {
 
 export async function gradeBatch(batch: Batch): Promise<JobResult[]> {
   const { files, signal } = batch;
+  if (signal?.aborted) return [];
   const results = new Array<JobResult | undefined>(files.length);
   const stopped = () => signal?.aborted ?? false;
   let next = 0;
   const worker = async () => {
     for (let i = next++; i < files.length && !stopped(); i = next++) {
       const file = files[i] ?? "";
-      const result = await batch.read(file).then(
-        (source) => batch.grade(file, source),
-        (error: unknown) => unreadable(file, error, batch.graders),
-      );
+      const input = await batch
+        .read(file)
+        .catch((error: unknown) => unreadable(file, error, batch.graders));
+      if (stopped()) return;
+      const result = typeof input === "string" ? await batch.grade(file, input) : input;
       // Graded while stopping, e.g. with its host processes killed.
       if (stopped()) return;
       results[i] = result;
       batch.onResult?.(result);
     }
   };
-  const aborted = new Promise<void>((resolve) => {
-    if (signal?.aborted ?? false) resolve();
-    signal?.addEventListener("abort", () => {
-      resolve();
-    });
-  });
-  const workers = Array.from({ length: Math.min(batch.concurrency, files.length) }, worker);
-  await Promise.race([Promise.all(workers), aborted]);
+  const aborted = Promise.withResolvers<undefined>();
+  const stop = () => {
+    aborted.resolve(undefined);
+  };
+  signal?.addEventListener("abort", stop);
+  try {
+    const workers = Array.from({ length: Math.min(batch.concurrency, files.length) }, worker);
+    await Promise.race([Promise.all(workers), aborted.promise]);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
   return results.filter((result) => result !== undefined);
 }
 
