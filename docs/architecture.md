@@ -255,6 +255,12 @@ The tests check the following properties against the observed order of events.
 
 Enumeration covers the scripted events and ties until the scenario returns. Native promise ordering, arbitrary delays in the OS and other host behaviors remain outside that bound. Stream tests cover byte framing separately, integration tests exercise real processes, and image tests exercise kernel confinement.
 
+### Elixir transfer properties
+
+The [transfer tests](../packages/runtime-popcorn/elixir/test/transfer_test.exs) use StreamData to generate native Elixir terms and check the student encoder against the grader decoder. They cover shape projections, handle ownership, marker tuples and malformed replies. Boundary tests exercise both sides of the depth and term-count limits, including ETF's compact encoding for byte lists.
+
+The [session tests](../packages/runtime-popcorn/elixir/test/session_test.exs) run the student session on the native BEAM. They interleave two cursors over one source, check which items the source produces and when it closes, and fetch values kept by handle. The Wasm integration tests cover the Popcorn bridge and grader-side stream wrapper. To reproduce a property failure, run `mix test --seed N` in `packages/runtime-popcorn/elixir` with the seed printed by ExUnit.
+
 ### Container image
 
 The [Dockerfile](../Dockerfile) builds a distroless Node image (about 240 MB). It requires cgroups (`DP_WASM_CONFINE=cgroup`), distinct sandbox users (`DP_WASM_SANDBOX_USER=required`), and Landlock (`DP_WASM_LANDLOCK=required`).

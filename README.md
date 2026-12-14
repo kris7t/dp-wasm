@@ -117,6 +117,7 @@ npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
 npm run grade -- examples/fib examples/fib/submissions
 npm run check              # format:check + lint + build + unit tests
+(cd packages/runtime-popcorn/elixir && mix test)  # native transfer and session properties
 npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)
