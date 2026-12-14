@@ -93,56 +93,85 @@ function compiledWasm(href: string): Promise<WebAssembly.Module> {
   return module;
 }
 
+interface Thread {
+  once(event: "exit", handler: () => void): void;
+  on(event: "error", handler: (error: Error) => void): void;
+  terminate(): void;
+}
+
+interface ThreadEnvironment<T extends Thread> {
+  spawn(data: Omit<ThreadData, "main">): { thread: T; port: MessagePort };
+  compile: typeof compiledWasm;
+}
+
+const nodeThreads: ThreadEnvironment<NodeWorker> = {
+  spawn(data) {
+    const { port1, port2 } = new MessageChannel();
+    const thread = new NodeWorker(THREAD_ENTRY, {
+      workerData: { ...data, main: port2 } satisfies ThreadData,
+      transferList: data.link === null ? [port2] : [port2, data.link],
+      ...(threadExecArgv === undefined ? {} : { execArgv: [...threadExecArgv] }),
+    });
+    // A running VM must not keep the process alive on its own.
+    thread.unref();
+    return { thread, port: port1 };
+  },
+  compile: compiledWasm,
+};
+
 /**
  * The threads of a {@link ShimWorker}: its own, and those started for it and
  * for them, all by the main thread. Node would stop a thread's nested
  * workers with it; these aren't nested, so the tree stops them itself.
  */
-class ThreadTree {
+export class ThreadTree<T extends Thread> {
+  readonly worker: T;
+  readonly #env: ThreadEnvironment<T>;
   /** Resolves once the tree is terminated and all of its threads have stopped. */
   readonly stopped: Promise<void>;
   /** The directory whose files the tree's threads may load (see `fileRoot`). */
   readonly #root: string | null;
-  readonly #threads = new Set<NodeWorker>();
-  /** Fails the tree's worker: called once at most, and not after it is terminated. */
+  readonly #threads = new Map<T, "running" | "stopping">();
+  /** Reports the first refusal from a running thread. */
   readonly #fail: (reason: string) => void;
   #resolveStopped!: () => void;
   #sealed = false;
-  #closed = false;
 
-  constructor(root: string | null, fail: (reason: string) => void) {
-    this.#root = root;
+  constructor(
+    env: ThreadEnvironment<T>,
+    url: string,
+    name: string,
+    fail: (reason: string) => void,
+  ) {
+    this.#env = env;
+    this.#root = fileRoot(url);
     this.#fail = fail;
     this.stopped = new Promise((resolve) => {
       this.#resolveStopped = resolve;
     });
+    this.worker = this.#start(url, name, null);
   }
 
   /**
    * Starts a thread running `url`, which talks to the thread that asked for
    * it over `link`, or to the main thread over `parentPort` if `null`.
    */
-  start(url: string, name: string, link: MessagePort | null): NodeWorker {
-    const main = new MessageChannel();
-    const data: ThreadData = { url, name, main: main.port2, link, root: this.#root };
-    const thread = new NodeWorker(THREAD_ENTRY, {
-      workerData: data,
-      transferList: link === null ? [main.port2] : [main.port2, link],
-      ...(threadExecArgv === undefined ? {} : { execArgv: [...threadExecArgv] }),
-    });
-    this.#threads.add(thread);
-    const started = this.#serve(main.port1);
+  #start(url: string, name: string, link: MessagePort | null): T {
+    const { thread, port } = this.#env.spawn({ url, name, link, root: this.#root });
+    this.#threads.set(thread, "running");
+    const started = this.#serve(thread, port);
     thread.once("exit", () => {
-      main.port1.close();
+      port.close();
+      this.#threads.delete(thread);
       // The threads it started stop with it, as nested workers would; and
       // the whole tree with the worker's own thread.
-      for (const child of started.values()) void child.terminate();
-      if (link === null) this.terminate();
-      this.#threads.delete(thread);
-      this.#settle();
+      if (link === null) {
+        this.terminate();
+      } else {
+        for (const child of started.values()) this.#stop(child);
+      }
+      if (this.#threads.size === 0) this.#resolveStopped();
     });
-    // A running VM must not keep the process alive on its own.
-    thread.unref();
     return thread;
   }
 
@@ -152,27 +181,34 @@ class ThreadTree {
   }
 
   terminate(): void {
-    this.#closed = true;
-    for (const thread of this.#threads) void thread.terminate();
-    this.#settle();
+    for (const thread of this.#threads.keys()) this.#stop(thread);
   }
 
-  #settle(): void {
-    if (this.#closed && this.#threads.size === 0) this.#resolveStopped();
+  // A thread can have requests in flight when its creator stops it. Stop
+  // serving it immediately, but keep counting it until Node reports exit.
+  #stop(thread: T): void {
+    if (this.#threads.get(thread) !== "running") return;
+    this.#threads.set(thread, "stopping");
+    thread.terminate();
   }
 
-  /** Fails the tree's worker and stops it, unless it is already stopping. */
   #refuse(reason: string): void {
-    if (this.#closed) return;
-    this.#fail(reason);
     this.terminate();
+    this.#fail(reason);
   }
 
   /** Answers a thread's requests; returns the threads started for it, by request id. */
-  #serve(port: MessagePort): Map<number, NodeWorker> {
-    const started = new Map<number, NodeWorker>();
+  #serve(thread: T, port: MessagePort): Map<number, T> {
+    const started = new Map<number, T>();
+    const reply = (message: MainReply) => {
+      if (this.#threads.get(thread) === "running") port.postMessage(message);
+    };
     port.on("message", (message: unknown) => {
       const parsed = ThreadRequest.safeParse(message);
+      if (this.#threads.get(thread) !== "running") {
+        if (parsed.success && parsed.data.kind === "start") parsed.data.link.close();
+        return;
+      }
       if (!parsed.success) {
         this.#refuse("a thread sent the main thread an invalid request");
         return;
@@ -184,22 +220,23 @@ class ThreadTree {
             this.#refuse(`a thread asked for a module that isn't in its bundle (${request.href})`);
             return;
           }
-          compiledWasm(request.href).then(
+          this.#env.compile(request.href).then(
             (module) => {
-              port.postMessage({ kind: "wasm", id: request.id, module } satisfies MainReply);
+              reply({ kind: "wasm", id: request.id, module });
             },
             (error: unknown) => {
-              const reply: MainReply = { kind: "wasm", id: request.id, error: String(error) };
-              port.postMessage(reply);
+              reply({ kind: "wasm", id: request.id, error: String(error) });
             },
           );
           return;
         case "start":
-          this.#startFor(port, started, request);
+          this.#startFor(reply, started, request);
           return;
-        case "terminate":
-          void started.get(request.id)?.terminate();
+        case "terminate": {
+          const child = started.get(request.id);
+          if (child) this.#stop(child);
           return;
+        }
       }
     });
     port.unref();
@@ -207,8 +244,8 @@ class ThreadTree {
   }
 
   #startFor(
-    port: MessagePort,
-    started: Map<number, NodeWorker>,
+    reply: (message: MainReply) => void,
+    started: Map<number, T>,
     request: Extract<MainRequest, { kind: "start" }>,
   ): void {
     const { id, url, name, link } = request;
@@ -217,21 +254,22 @@ class ThreadTree {
     else if (!isInRoot(url, this.#root))
       problem = `a thread asked for a worker that isn't in its bundle (${url})`;
     else if (started.has(id)) problem = "a thread reused a worker id";
-    if (this.#closed || problem !== null) {
+    if (problem !== null) {
       link.close();
-      if (problem !== null) this.#refuse(problem);
+      this.#refuse(problem);
       return;
     }
-    let child: NodeWorker;
+    let child: T;
     try {
-      child = this.start(url, name, link);
+      child = this.#start(url, name, link);
     } catch (error) {
-      port.postMessage({ kind: "error", id, message: String(error) } satisfies MainReply);
+      link.close();
+      reply({ kind: "error", id, message: String(error) });
       return;
     }
     started.set(id, child);
     child.on("error", (error: Error) => {
-      port.postMessage({ kind: "error", id, message: error.message } satisfies MainReply);
+      reply({ kind: "error", id, message: error.message });
     });
     child.once("exit", () => started.delete(id));
   }
@@ -248,8 +286,7 @@ export class ShimWorker extends EventTarget {
    * API, where `terminate()` gives no sign of when that is.
    */
   readonly stopped: Promise<void>;
-  readonly #tree: ThreadTree;
-  readonly #thread: NodeWorker;
+  readonly #tree: ThreadTree<NodeWorker>;
   onmessage: ((event: ShimMessageEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
 
@@ -257,17 +294,16 @@ export class ShimWorker extends EventTarget {
     super();
     if (!isMainThread) throw new Error("only the main thread starts worker threads");
     const href = new URL(url).href;
-    this.#tree = new ThreadTree(fileRoot(href), (reason) => {
+    this.#tree = new ThreadTree(nodeThreads, href, options.name ?? "", (reason) => {
       this.#error(new Error(reason));
     });
-    this.#thread = this.#tree.start(href, options.name ?? "", null);
     this.stopped = this.#tree.stopped;
-    this.#thread.on("message", (data: unknown) => {
+    this.#tree.worker.on("message", (data: unknown) => {
       const event = new ShimMessageEvent(data);
       contain(() => this.onmessage?.(event));
       contain(() => this.dispatchEvent(event));
     });
-    this.#thread.on("error", (error: Error) => {
+    this.#tree.worker.on("error", (error: Error) => {
       this.#error(error);
     });
   }
@@ -281,7 +317,7 @@ export class ShimWorker extends EventTarget {
   }
 
   postMessage(message: unknown, transfer?: Transfer): void {
-    this.#thread.postMessage(message, transferList(transfer) as never);
+    this.#tree.worker.postMessage(message, transferList(transfer) as never);
   }
 
   terminate(): void {

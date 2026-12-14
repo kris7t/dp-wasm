@@ -16,25 +16,7 @@ import {
   vmOptions,
 } from "@dp-wasm/core";
 import { DEFAULT_LIMITS } from "@dp-wasm/model";
-import { explore, simulate } from "../../core/test/simulation.ts";
-
-/** All events are attempted, even if a previous one disconnected the host. */
-async function race(clock: Clock, actions: Record<string, () => void>) {
-  const order: string[] = [];
-  await Promise.all(
-    Object.entries(actions).map(
-      ([name, act]) =>
-        new Promise<void>((resolve) => {
-          clock.after(1, () => {
-            order.push(name);
-            act();
-            resolve();
-          });
-        }),
-    ),
-  );
-  return order;
-}
+import { explore, race, simulate } from "../../core/test/simulation.ts";
 
 const Request = z.object({
   t: z.literal("req"),

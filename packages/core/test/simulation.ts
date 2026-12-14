@@ -122,3 +122,21 @@ export async function explore<T>(scenario: Scenario<T>, limit = 256): Promise<T[
   }
   return results;
 }
+
+/** All events are attempted, even if a previous one closed the system under test. */
+export async function race(clock: Clock, actions: Record<string, () => void>) {
+  const order: string[] = [];
+  await Promise.all(
+    Object.entries(actions).map(
+      ([name, act]) =>
+        new Promise<void>((resolve) => {
+          clock.after(1, () => {
+            order.push(name);
+            act();
+            resolve();
+          });
+        }),
+    ),
+  );
+  return order;
+}
