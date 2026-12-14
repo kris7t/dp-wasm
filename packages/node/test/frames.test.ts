@@ -3,9 +3,57 @@ import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 import * as fc from "fast-check";
 
+import { maxMessageBytes, MAX_DIAGNOSTICS, MAX_TEXT, type VmOutputChunk } from "@dp-wasm/core";
+import { DEFAULT_LIMITS } from "@dp-wasm/model";
 import { explore, simulate, type SimulationClock } from "../../core/test/simulation.ts";
 import { decodeFrame, encodeFrame, FrameTooLargeError, frameReader } from "../src/frames.ts";
 import { streamChannel } from "../src/ipc-channel.ts";
+
+void describe("host message bounds", () => {
+  function exitBytes(output: VmOutputChunk[]) {
+    const exit = { reason: "crashed", detail: "\0".repeat(MAX_TEXT), output };
+    const frame = encodeFrame({ t: "evt", name: "exited", params: { vmId: 1, exit } });
+    return frame.readUInt32BE(0);
+  }
+
+  void it("fits one escaped byte per output chunk including its stream label", () => {
+    const outputBytes = 256 * 1024;
+    const limits = { ...DEFAULT_LIMITS, payloadBytes: 1, outputBytes };
+    const output = Array<VmOutputChunk>(outputBytes).fill(["stderr", "\0"]);
+    assert.ok(exitBytes(output) <= maxMessageBytes(limits).student);
+  });
+
+  void it("fits fragmented output from either stream across output budgets", () => {
+    const chunk = fc.tuple(
+      fc.constantFrom("stdout", "stderr"),
+      fc.oneof(fc.constantFrom("\0", "\n", "x", "😀"), fc.string({ unit: "binary", minLength: 1 })),
+    );
+    fc.assert(
+      fc.property(
+        fc.array(chunk, { minLength: 1, maxLength: 12 }),
+        fc.integer({ min: 1, max: 1_000_000 }),
+        (chunks, repetitions) => {
+          const outputBytes =
+            repetitions * chunks.reduce((n, [, text]) => n + Buffer.byteLength(text), 0);
+          // Measure the exact cost of appending the same group of chunks again
+          // without allocating a large output array for every generated case.
+          const once = exitBytes(chunks);
+          const extra = exitBytes([...chunks, ...chunks]) - once;
+          const limit = maxMessageBytes({ ...DEFAULT_LIMITS, outputBytes }).student;
+          assert.ok(once + (repetitions - 1) * extra <= limit);
+        },
+      ),
+    );
+  });
+
+  void it("fits a full exported submission with maximally escaped diagnostics", () => {
+    const diagnostics = Array<string>(MAX_DIAGNOSTICS).fill("\0".repeat(MAX_TEXT));
+    const artifact = new Uint8Array(DEFAULT_LIMITS.payloadBytes);
+    const value = { ok: true, artifact, diagnostics };
+    const frame = encodeFrame({ t: "res", id: 1, ok: true, result: { ok: true, value } });
+    assert.ok(frame.readUInt32BE(0) <= maxMessageBytes(DEFAULT_LIMITS).student);
+  });
+});
 
 void describe("frames", () => {
   void it("round-trips JSON with byte arrays", () => {

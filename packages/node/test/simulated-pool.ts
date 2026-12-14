@@ -1,4 +1,5 @@
 /** Run the real process pool with simulated OS operations and a supplied transport. */
+import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import * as z from "zod";
 import {
@@ -10,10 +11,25 @@ import {
   serveVmProvider,
   type VmRole,
 } from "@dp-wasm/core";
+import { JobResult } from "@dp-wasm/model";
 import { JobCgroup, SandboxCgroup } from "../src/cgroup.ts";
 import { JobSandbox } from "../src/confinement.ts";
 import { streamChannel, type StreamChannelOptions } from "../src/ipc-channel.ts";
 import { Pool, type PoolEnvironment } from "../src/process-pool.ts";
+
+/** Check the published result, including partial results after a host loss. */
+export function assertJobResult(result: JobResult) {
+  assert.deepEqual(JobResult.parse(JSON.parse(JSON.stringify(result))), result);
+  let total = 0;
+  for (const test of result.tests) {
+    const { studentVmMs, gradingWallMs } = test;
+    assert.ok(studentVmMs !== undefined && gradingWallMs !== undefined);
+    assert.ok(studentVmMs <= gradingWallMs);
+    if (test.calls === 0) assert.equal(studentVmMs, 0);
+    total += studentVmMs;
+  }
+  assert.equal(result.studentVmMs, total);
+}
 
 /** Connect one simulated process to the coordinator over the real framed protocol. */
 export function serveRuntime(runtime: RuntimeAdapter, options: StreamChannelOptions) {

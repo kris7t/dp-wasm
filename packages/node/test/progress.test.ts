@@ -9,7 +9,13 @@ import { DEFAULT_LIMITS, type Limits } from "@dp-wasm/model";
 import { bytes, FakeRuntime, type GraderScript } from "../../core/test/fake-runtime.ts";
 import { simulate, type SimulationClock } from "../../core/test/simulation.ts";
 import { VM_STOP_MS } from "../src/hosted-vm.ts";
-import { filterRequests, LEASE_TIMEOUT_MS, serveRuntime, simulatedPool } from "./simulated-pool.ts";
+import {
+  assertJobResult,
+  filterRequests,
+  LEASE_TIMEOUT_MS,
+  serveRuntime,
+  simulatedPool,
+} from "./simulated-pool.ts";
 
 const Pong = z.object({ t: z.literal("res"), ok: z.literal(true), result: z.literal("pong") });
 
@@ -126,6 +132,7 @@ function stall(
       clock,
     );
     const statuses = result.tests.map((test) => test.status);
+    assertJobResult(result);
     const { elapsed, attempts } = await finish();
     return { result, statuses, elapsed, attempts };
   });

@@ -572,6 +572,10 @@ export class TestSession implements GraderHost {
         : { status: failure?.status ?? "error", score: 0 };
     const feedback = "feedback" in ending ? ending.feedback : undefined;
     const { required } = this.#planned;
+    // A host can report any finite time. Bound it before summing across
+    // tests, using the coordinator's clock and excluding teardown.
+    const reported = Math.max(test.studentVmMs, released?.studentVmMs ?? 0);
+    const studentVmMs = test.calls === 0 ? 0 : Math.min(gradingWallMs, Math.round(reported));
     this.#tests.push({
       grader: this.#grader,
       name: this.#planned.name,
@@ -583,7 +587,7 @@ export class TestSession implements GraderHost {
       ...(failure === undefined ? {} : { detail: failure.detail }),
       ...studentOutput(released?.output, this.#spec.limits.outputBytes),
       calls: test.calls,
-      studentVmMs: Math.round(Math.max(test.studentVmMs, released?.studentVmMs ?? 0)),
+      studentVmMs,
       gradingWallMs,
       durationMs: Math.round(this.#jobDeadline.clock.now() - test.started),
     });

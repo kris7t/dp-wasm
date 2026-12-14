@@ -79,6 +79,8 @@ export class FakeRuntime implements RuntimeAdapter {
   canReset = true;
   /** Time spent recycling before the VM can report whether it is reusable. */
   recycleMs = 0;
+  /** Override cumulative times on the wire without changing the execution budget. */
+  reportedTimes: Partial<Record<"call" | "recycle" | "exit", number>> = {};
   /** How long a stopped VM of each role takes to be torn down, i.e. to report its exit. */
   readonly teardownMs = { student: 0, grader: 0 };
   /** How long a VM of each role takes to boot. */
@@ -160,7 +162,11 @@ export class FakeVm implements Vm {
   #stop(exit: VmExit): void {
     if (this.#exitValue !== undefined) return;
     this.#exitValue = { ...exit, studentVmMs: this.#executionBudget?.elapsedMs };
-    const report = { ...this.#exitValue, output: this.#output };
+    const report = {
+      ...this.#exitValue,
+      output: this.#output,
+      studentVmMs: this.#reportedTime("exit"),
+    };
     const tornDown = () => {
       this.torndown = true;
       this.#exit?.(report);
@@ -211,11 +217,16 @@ export class FakeVm implements Vm {
     return Promise.resolve({ ok: true, value: undefined });
   }
 
+  #reportedTime(operation: keyof FakeRuntime["reportedTimes"]) {
+    if (this.#executionBudget === undefined) return undefined;
+    return this.#runtime.reportedTimes[operation] ?? this.#executionBudget.elapsedMs;
+  }
+
   async call(payload: Uint8Array): Promise<VmCallOutcome> {
     const outcome = await this.#callStudent(payload);
     return {
       ...outcome,
-      studentVmMs: this.#exitValue?.studentVmMs ?? this.#executionBudget?.elapsedMs,
+      studentVmMs: this.#exitValue?.studentVmMs ?? this.#reportedTime("call"),
     };
   }
 
@@ -315,7 +326,7 @@ export class FakeVm implements Vm {
       this.loaded = undefined;
       reusable = this.#runtime.canReset && this.#lastTestResets;
     }
-    const studentVmMs = this.#executionBudget?.elapsedMs;
+    const studentVmMs = this.#reportedTime("recycle");
     this.#executionBudget = undefined;
     const output = this.#output.splice(0);
     return { ok: true, value: { reusable, output, studentVmMs } };

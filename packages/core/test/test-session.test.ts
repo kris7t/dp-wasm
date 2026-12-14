@@ -346,6 +346,19 @@ void describe("grading at a deadline", () => {
     });
   }
 
+  void it("credits no VM request time for a test without calls, even if recycling reports some", async () => {
+    await simulate(1, async (clock) => {
+      const { runtime, session, finish } = fixture(clock);
+      runtime.bootMs.student = 3;
+      runtime.reportedTimes.recycle = 2;
+      const host = session();
+      assert.ok((await end(host, await begin(host))).ok);
+      const [record] = await finish();
+      assert.equal(record?.gradingWallMs, 3);
+      assert.equal(record.studentVmMs, 0);
+    });
+  });
+
   void it("charges only student work across calls, including a final interrupted call", async () => {
     const scenario = fc.record({
       calls: fc.array(fc.record({ work: fc.integer({ min: 1, max: 10 }), gap: fc.nat(20) }), {

@@ -13,7 +13,7 @@ import {
   str,
 } from "../../core/test/fake-runtime.ts";
 import { simulate, type SimulationClock } from "../../core/test/simulation.ts";
-import { serveRuntime, simulatedPool } from "./simulated-pool.ts";
+import { assertJobResult, serveRuntime, simulatedPool } from "./simulated-pool.ts";
 
 const recycleLimit = 5;
 const endings = [
@@ -150,6 +150,7 @@ async function checkHistory(
     clock,
   );
   await pool.close();
+  assertJobResult(result);
   assert.equal(result.status, "graded", result.error ?? "job failed");
   assert.equal(result.retried, undefined);
   assert.equal(observed.length, steps.length);

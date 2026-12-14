@@ -21,11 +21,16 @@ import {
   str,
 } from "../../core/test/fake-runtime.ts";
 import { simulate } from "../../core/test/simulation.ts";
-import { serveRuntime } from "./simulated-pool.ts";
+import { assertJobResult, serveRuntime } from "./simulated-pool.ts";
 
-function grade(script: GraderScript, remote: boolean) {
+function grade(
+  script: GraderScript,
+  remote: boolean,
+  reportedTimes: FakeRuntime["reportedTimes"] = {},
+) {
   return simulate(1, async (clock) => {
     const runtime = new FakeRuntime(clock);
+    runtime.reportedTimes = reportedTimes;
     runtime.graders.set("g", script);
     const provider = remote
       ? new RemoteVmProvider(
@@ -61,9 +66,67 @@ function grade(script: GraderScript, remote: boolean) {
     await provider.close();
     assert.equal(result.status, "graded");
     assert.equal(clock.pendingTimers, 0);
+    assertJobResult(result);
     return { result, graderVMs: runtime.vms.filter((vm) => vm.options.role === "grader").length };
   });
 }
+
+function timedTest(delay: number, crash = false): FakeTest {
+  return {
+    name: crash ? "exit" : "recycle",
+    async run(host, index) {
+      const start = await host.beginTest({ type: "beginTest", index });
+      assert.ok(start.ok);
+      const { testId } = start;
+      await host.call({ type: "call", testId, payload: bytes(`delay:${String(delay)}`) });
+      if (crash) await host.call({ type: "call", testId, payload: bytes("crash") });
+      await host.endTest({ type: "endTest", testId, outcome: { kind: "pass" } });
+    },
+  };
+}
+
+void it("keeps the job serializable when two accepted call times would overflow their sum", async () => {
+  const test = timedTest(3);
+  const { result } = await grade([test, test], true, { call: Number.MAX_VALUE });
+  assert.equal(result.studentVmMs, 6);
+  assert.deepEqual(
+    result.tests.map((t) => t.status),
+    ["passed", "passed"],
+  );
+});
+
+void it("bounds cumulative call, recycle and exit times by each test's observed duration", async () => {
+  const time = fc.oneof(
+    fc.constantFrom(0, 0.5, 1.49, 1.5, Number.MAX_SAFE_INTEGER, Number.MAX_VALUE),
+    fc.double({ min: 0, noNaN: true, noDefaultInfinity: true }),
+  );
+  await fc.assert(
+    fc.asyncProperty(
+      fc.record({ call: time, recycle: time, exit: time }),
+      fc.integer({ min: 1, max: 15 }),
+      async (times, delay) => {
+        const script = [timedTest(delay), timedTest(delay, true)];
+        const { result } = await grade(script, true, times);
+        assert.equal(result.score, 1);
+        const expected = [times.recycle, times.exit].map((last) =>
+          Math.min(delay, Math.round(Math.max(times.call, last))),
+        );
+        assert.deepEqual(
+          result.tests.map((t) => t.status),
+          ["passed", "crashed"],
+        );
+        assert.deepEqual(
+          result.tests.map((t) => t.studentVmMs),
+          expected,
+        );
+        assert.equal(
+          result.studentVmMs,
+          expected.reduce((sum, t) => sum + t, 0),
+        );
+      },
+    ),
+  );
+});
 
 void it("rejects a previous test's requests over a reused grader VM even with identical names", async () => {
   let previous: { host: GraderHost; testId: string } | undefined;

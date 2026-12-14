@@ -7,7 +7,7 @@ import { runJob, type VmProvider, type VmRole } from "@dp-wasm/core";
 import { DEFAULT_LIMITS, type Isolation, IsolationMode } from "@dp-wasm/model";
 import { bytes, FakeRuntime, type GraderScript } from "../../core/test/fake-runtime.ts";
 import { simulate } from "../../core/test/simulation.ts";
-import { filterRequests, serveRuntime, simulatedPool } from "./simulated-pool.ts";
+import { assertJobResult, filterRequests, serveRuntime, simulatedPool } from "./simulated-pool.ts";
 
 // The abandoned attempt writes different output, feedback and scores. Even
 // a late loss after grading must discard all of them together.
@@ -85,6 +85,7 @@ function grade(
       clock,
     );
     await jobs.close();
+    assertJobResult(result);
 
     const count = disconnect.length > 0 && !failRemoval ? 2 : 1;
     assert.equal(losses.length, disconnect.length, "each requested disconnection must occur");
