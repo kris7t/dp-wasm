@@ -119,7 +119,11 @@ export function simulatedPool(
             });
           },
           releaseUser: () => events.push("release"),
-          jobCgroup: () => Promise.resolve(script.confinement === "none" ? null : new Job("job")),
+          jobCgroup: () => {
+            if (script.confinement === "none") return Promise.resolve(null);
+            events.push("job created");
+            return Promise.resolve(new Job("job"));
+          },
           hostCgroup: () => Promise.resolve(new Group("host")),
           removeHostCgroup: () =>
             new Promise<boolean>((resolve) => {

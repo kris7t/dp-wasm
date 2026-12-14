@@ -158,6 +158,7 @@ void describe("sandbox lifecycle under determined", () => {
         events.filter((e) => e !== "ping"),
         [
           "user",
+          "job created",
           "spawn",
           "confined",
           "lease",
@@ -397,7 +398,7 @@ async function checkQueue(clock: SimulationClock, cancelAt: readonly (number | n
   assert.ok(
     spawns.length === survivors || (cancelAt.includes(handoff) && spawns.length === survivors + 1),
   );
-  const lifecycle = ["user", "spawn", "removed", "release", "job removed"];
+  const lifecycle = ["user", "job created", "spawn", "removed", "release", "job removed"];
   assert.deepEqual(
     events.filter((event) => lifecycle.includes(event)),
     spawns.flatMap(() => lifecycle),
@@ -486,6 +487,7 @@ void describe("pool shutdown and progress", () => {
         events.filter((e) => e !== "dispose"),
         [
           "user",
+          "job created",
           "spawn",
           "confined",
           "lease",

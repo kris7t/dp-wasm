@@ -251,6 +251,45 @@ void describe("TestSession grading integrity", () => {
   });
 });
 
+async function timedCalls(
+  runtime: FakeRuntime,
+  limits: JobSpec["limits"],
+  timeoutMs: number,
+  calls: readonly { work: number; gap: number }[],
+  finalCommand: string,
+) {
+  const provider = new LocalVmProvider({ adapters: [runtime] });
+  const replies: string[] = [];
+  runtime.graders.set("g", [
+    {
+      ...planned,
+      timeoutMs,
+      async run(host) {
+        const started = await host.beginTest({
+          type: "beginTest",
+          ...planned,
+          timeoutMs,
+        });
+        assert.ok(started.ok);
+        const { testId } = started;
+        for (const { work, gap } of calls) {
+          replies.push((await call(host, testId, `delay:${String(work)}`)).outcome);
+          await runtime.delay(gap);
+        }
+        const final = await call(host, testId, finalCommand);
+        replies.push(final.outcome);
+        if (final.outcome === "timeout") {
+          replies.push((await call(host, testId, "echo:late")).outcome);
+        }
+        await end(host, testId);
+      },
+    },
+  ]);
+  const result = await runJob(provider, { ...spec, limits }, runtime.clock);
+  await provider.close();
+  return { result, replies };
+}
+
 void describe("grading at a deadline", () => {
   // The fake call (or a grader with no call) returns at t=5. The three
   // budgets start at t=0. Only the deadlines set to 5 can be reached.
@@ -310,6 +349,71 @@ void describe("grading at a deadline", () => {
       }
     });
   }
+
+  void it("charges only student work across calls, including a final interrupted call", async () => {
+    const scenario = fc.record({
+      calls: fc.array(fc.record({ work: fc.integer({ min: 1, max: 10 }), gap: fc.nat(20) }), {
+        minLength: 1,
+        maxLength: 16,
+      }),
+      last: fc.integer({ min: 1, max: 10 }),
+      studentBoot: fc.nat(5),
+      graderBoot: fc.nat(5),
+      lower: fc.boolean(),
+      status: fc.constantFrom("passed", "timeout", "grader_timeout", "error"),
+      seed: fc.nat(),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        scenario,
+        async ({ calls, last, studentBoot, graderBoot, lower, status, seed }) => {
+          // Only the last call can reach a deadline. Place each other limit
+          // one millisecond beyond the expected end, on its own clock.
+          const studentMs = calls.reduce((sum, c) => sum + c.work, last);
+          const testMs = studentMs + studentBoot + calls.reduce((sum, c) => sum + c.gap, 0);
+          // One grader VM compiles the grader and another runs the test.
+          const gradingMs = testMs + 2 * graderBoot;
+          const jobMs = gradingMs + studentBoot;
+          const budget = studentMs + (status === "timeout" ? 0 : 1);
+          const timeoutMs = lower ? budget : budget + 1;
+          const limits = {
+            ...spec.limits,
+            testTimeoutMs: lower ? budget + 1 : budget,
+            graderTimeoutMs: testMs + (status === "grader_timeout" ? 0 : 1),
+            jobTimeoutMs: jobMs + (status === "error" ? 0 : 1),
+          };
+          await simulate(seed, async (clock) => {
+            const runtime = new FakeRuntime(clock);
+            runtime.bootMs.student = studentBoot;
+            runtime.bootMs.grader = graderBoot;
+            const finalCommand = status === "passed" ? `delay:${String(last)}` : "hang";
+            const { result, replies } = await timedCalls(
+              runtime,
+              limits,
+              timeoutMs,
+              calls,
+              finalCommand,
+            );
+            assert.equal(result.status, "graded");
+            const [record] = result.tests;
+            assert.ok(record);
+            assert.equal(record.status, status);
+            assert.equal(record.calls, calls.length + 1);
+            assert.equal(record.studentVmMs, studentMs);
+            assert.equal(record.gradingWallMs, testMs);
+            assert.equal(result.studentVmMs, studentMs);
+            assert.equal(result.gradingWallMs, gradingMs);
+            assert.equal(result.durationMs, jobMs);
+            const expected = calls.map(() => "ok");
+            if (status === "timeout") expected.push("timeout", "timeout");
+            else expected.push(status === "passed" ? "ok" : "crashed");
+            assert.deepEqual(replies, expected);
+            assert.equal(clock.pendingTimers, 0);
+          });
+        },
+      ),
+    );
+  });
 
   void it("starts no test if the grader VM arrives at the job deadline", async () => {
     const runs = await explore(async (clock) => {
