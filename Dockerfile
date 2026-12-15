@@ -33,7 +33,7 @@ FROM node:26.13.1-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
 COPY packages packages
-RUN npm ci && npx tsc -b && npm prune --omit=dev
+RUN npm ci && npm run build && npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----
 FROM gcr.io/distroless/nodejs26-debian13

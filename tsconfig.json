@@ -20,6 +20,12 @@
       "path": "packages/runtime-popcorn/test"
     },
     {
+      "path": "packages/runtime-swipl"
+    },
+    {
+      "path": "packages/runtime-swipl/test"
+    },
+    {
       "path": "packages/node"
     },
     {

@@ -11,14 +11,16 @@
     "node": ">=26"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && npm run build:swipl",
     "build:bundle": "npm run build:bundle -w @dp-wasm/runtime-popcorn",
+    "build:swipl": "node packages/runtime-swipl/scripts/prepare-wasm.mjs",
     "clean": "tsc -b --clean",
     "grade": "node --conditions=source packages/cli/src/main.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "pretest": "npm run build:swipl",
     "test": "node --conditions=source --test \"packages/*/test/*.test.ts\"",
     "test:integration": "node --conditions=source --test --test-timeout=300000 \"packages/*/test/integration/*.test.ts\"",
     "check": "npm run format:check && npm run lint && npm run build && npm test",

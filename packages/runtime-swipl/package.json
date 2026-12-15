@@ -1,0 +1,17 @@
+{
+  "name": "@dp-wasm/runtime-swipl",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SWI-Prolog in Wasm and its grader library",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "swipl-wasm": "8.3.1"
+  }
+}

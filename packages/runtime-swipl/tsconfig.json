@@ -1,0 +1,10 @@
+{
+  // The host supplies the asset bytes so loading works in Node and browsers.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["es2024", "dom"]
+  },
+  "include": ["src"]
+}

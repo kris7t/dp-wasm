@@ -142,7 +142,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 - **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
   - The host validates the shape and size of each reply and enforces all deadlines with its own clocks.
   - The grader library decodes defensively.
-- **New runtimes must be audited for host-reaching imports and filesystem setup.** The planned SWI-Prolog build uses an in-memory filesystem and a dedicated grading bridge with bounded messages. Verify that the build excludes host filesystem mounts, process launching, network access, and SWI-Prolog's general JavaScript interface. [SWI-Prolog JavaScript interface](https://www.swi-prolog.org/pldoc/man?section=wasm-js-call)
+- **New runtimes must be audited for host-reaching imports and filesystem setup.** The SWI-Prolog boot layer pins the Emscripten loader and checks the hashes of the Wasm and library image. Each instance has its own in-memory filesystem and a host-supplied memory with a fixed maximum. The import guard blocks process exit and JavaScript evaluation. It allows only the stdout and stderr flush callback through the loader's inline JavaScript dispatcher. Student execution still needs an isolated worker and a bounded grading bridge. [SWI-Prolog JavaScript interface](https://www.swi-prolog.org/pldoc/man?section=wasm-js-call)
 
 ### Coordinator–host channel
 
@@ -317,14 +317,14 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 | `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle (`bundle/`, built)     |
 | `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                           |
 | `packages/cli`                        | Node        | Batch grading: `dp-grade examples/fib examples/fib/submissions -o results.json`                                                       |
-| `packages/runtime-swipl`              | agnostic    | Prolog grader compiler (`prolog/lib/`) and native tests (`prolog/test/`). The adapter and student stub are planned.                   |
+| `packages/runtime-swipl`              | agnostic    | SWI-Prolog Wasm boot layer, Prolog grader compiler (`prolog/lib/`), and native tests (`prolog/test/`)                                 |
 | `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                          |
 
 - **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` gives each job (`forJob()`) host processes of its own, each serving a `LocalVmProvider`: one per role, or one per VM for the roles the job asks for (`ProcessScope`). A provider's VMs load artifacts compiled by its own VMs; a remote provider keeps them on the serving side, unless it exports them (`exportArtifacts`, for processes that serve a single VM), and any VM of the runtime loads exported bytes.
 - **Remote replies are validated** with zod on the trusted side, because host processes belong to the untrusted zone.
 
 - **Development runs straight from source.** Packages export a `source` condition that points at `src/*.ts`, and Node runs it with type stripping (`node --conditions=source`).
-- **Builds go through `tsc -b`.** `tsc -b` emits `dist/` for publishing and for the browser bundle.
+- **Builds go through `npm run build`.** It runs `tsc -b` and prepares `packages/runtime-swipl/dist/swipl-web.wasm` from the pinned upstream binary. The build replaces the binary's defined memory with an import. The boot layer verifies and compiles the prepared artifact directly and gives each instance its own capped memory.
 - **Code stays erasable** (`erasableSyntaxOnly`) so Node can run it directly.
 - **Tests use `node:test`.**
 - **TypeScript 7** (the native compiler) can replace `tsc` for builds once typescript-eslint supports it.
@@ -454,7 +454,7 @@ Registration validates the prepared case and appends an independent copy of the 
 
 ##### Building the runtime artifact
 
-The native compiler currently writes prepared cases as a Prolog data term. The runtime module and Wasm adapter are pending.
+The compiler currently writes prepared cases as a Prolog data term. The Wasm smoke test checks the cases in a fresh instance. The runtime module and VM adapter are pending.
 
 After registration, the compiler emits a separate runtime module containing the registered test bodies, their runtime options, and the captured data. For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. The runtime module uses `library(grader)` and runtime helpers from `include`.
 
