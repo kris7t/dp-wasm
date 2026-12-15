@@ -317,7 +317,7 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 | `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Sandbox` grader library) and the cooked runtime bundle (`bundle/`, built)     |
 | `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                           |
 | `packages/cli`                        | Node        | Batch grading: `dp-grade examples/fib examples/fib/submissions -o results.json`                                                       |
-| `packages/runtime-swipl`              | later       | Adapter, plus the Prolog stub and grader library                                                                                      |
+| `packages/runtime-swipl`              | agnostic    | Prolog grader compiler (`prolog/lib/`) and native tests (`prolog/test/`). The adapter and student stub are planned.                   |
 | `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                          |
 
 - **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` gives each job (`forJob()`) host processes of its own, each serving a `LocalVmProvider`: one per role, or one per VM for the roles the job asks for (`ProcessScope`). A provider's VMs load artifacts compiled by its own VMs; a remote provider keeps them on the serving side, unless it exports them (`exportArtifacts`, for processes that serve a single VM), and any VM of the runtime loads exported bytes.
@@ -453,6 +453,8 @@ build_tests :-
 Registration validates the prepared case and appends an independent copy of the body and runtime options to a build-local accumulator. It consumes `forall/1` and `prepare/1` during the build. The append survives backtracking through a generator. Each test run gets fresh copies of the shared variables. A preparation failure, exception, or leftover choice point fails grader compilation and identifies the case. A generator exception or a failing build hook also fails the build, so the coordinator receives only a complete plan.
 
 ##### Building the runtime artifact
+
+The native compiler currently writes prepared cases as a Prolog data term. The runtime module and Wasm adapter are pending.
 
 After registration, the compiler emits a separate runtime module containing the registered test bodies, their runtime options, and the captured data. For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. The runtime module uses `library(grader)` and runtime helpers from `include`.
 

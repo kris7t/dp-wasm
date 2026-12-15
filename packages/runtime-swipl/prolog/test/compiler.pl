@@ -1,0 +1,148 @@
+:- use_module(library(filesex), [delete_directory_and_contents/1]).
+:- use_module(library(plunit)).
+:- use_module(library(process), [process_create/3, process_wait/2]).
+:- use_module('../lib/grader_compiler').
+
+:- begin_tests(grader_compiler).
+
+test(prepared_cases_run_in_a_fresh_process,
+     [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir))]) :-
+    write_file(Dir, reference, "
+        :- module(fib_reference, [expected/2, register_extra/1]).
+        :- use_module(library(grader)).
+
+        expected(0, 0).
+        expected(1, 1).
+        expected(5, 5).
+
+        extra_input(N) :- member(N, [1, 5]).
+
+        register_extra(Runtime) :-
+            register_test(extra(N),
+                          [forall(extra_input(N)), prepare(expected(N, Expected)),
+                           verdict(Verdict)],
+                          Runtime:( runtime_helper:actual(N, Expected),
+                                    Verdict = score(1, \"Found the expected value.\")
+                                  )).
+    ", Reference),
+    write_file(Dir, helper, "
+        :- module(runtime_helper, [actual/2]).
+        actual(0, 0).
+        actual(1, 1).
+        actual(5, 5).
+    ", Helper),
+    write_file(Dir, script, "
+        :- module(fib_grader, []).
+        :- use_module(library(grader)).
+
+        test(fib(N), [forall(member(N, [0, 1, 5])),
+                      prepare(fib_reference:expected(N, Expected)),
+                      true(Actual == Expected),
+                      max_score(2), required(1), timeout(\"500ms\"),
+                      grader_timeout(1000)]) :-
+            runtime_helper:actual(N, Actual).
+
+        test(no_cases, [forall(fail)]) :- throw(unexpected).
+
+        build_tests :- fib_reference:register_extra(fib_grader).
+    ", Script),
+    compile_tests(Script, [Reference], [Helper], Plan, Cases),
+    findall(Name, (member(Test, Plan), get_dict(name, Test, Name)), Names),
+    assertion(Names == ["fib(0)", "fib(1)", "fib(5)", "extra(1)", "extra(5)"]),
+    Plan = [First | _],
+    assertion(First == test{max_score:2, name:"fib(0)", required:1, timeout:"500ms",
+                            grader_timeout:1000}),
+    directory_file_path(Dir, 'cases.pl', Artifact),
+    setup_call_cleanup(open(Artifact, write, Stream),
+                       write_cases(Stream, Cases),
+                       close(Stream)),
+    read_file_to_string(Artifact, Text, []),
+    assertion(\+ sub_string(Text, _, _, _, "fib_reference")),
+    assertion(\+ sub_string(Text, _, _, _, "build_tests")),
+    assertion(\+ sub_string(Text, _, _, _, "member")),
+    assertion(\+ sub_string(Text, _, _, _, "extra_input")),
+    current_prolog_flag(executable, Swipl),
+    process_create(Swipl,
+                   ['-q', '-f', none, '-s', Helper, '-g',
+                    "current_prolog_flag(argv, [Path]),
+                     setup_call_cleanup(open(Path, read, Stream), read_term(Stream, Cases, []),
+                                        close(Stream)),
+                     \\+ current_module(fib_reference),
+                     \\+ current_predicate(fib_grader:build_tests/0),
+                     length(Cases, 5),
+                     forall(member(compiled_case(_, _, Context:Body, Check, _), Cases),
+                            ( Context == fib_grader,
+                              call(Context:Body),
+                              ( Check = true(Goal) -> call(Context:Goal)
+                              ; Check = verdict(score(1, \"Found the expected value.\"))
+                              )
+                            ))",
+                    '-t', halt, '--', Artifact],
+                   [process(Pid)]),
+    process_wait(Pid, Status),
+    assertion(Status == exit(0)).
+
+test(hook_only_grader, [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir))]) :-
+    write_file(Dir, script, "
+        :- use_module(library(grader)).
+        build_tests :-
+            register_test(\"manual\", [true(X == 3), feedback(Feedback)],
+                          (X = 3, Feedback = \"Explanation\")).
+    ", Script),
+    compile_tests(Script, [], [], [test{max_score:1, name:"manual"}], [Case]),
+    Case = compiled_case(_, _, Module:Body, true(Check), feedback(Feedback)),
+    assertion(var(Feedback)),
+    call(Module:Body),
+    assertion(Module:Check),
+    assertion(Feedback == "Explanation").
+
+test(nondeterministic_preparation,
+     [throws(error(grader_build(source('script.pl', _),
+                               error(grader_case(k(1), error(grader_prepare(nondeterministic), _)),
+                                     _)), _))]) :-
+    compile_script("test(k(1), [prepare(member(_, [1, 2]))]) :- true.").
+
+test(failing_preparation,
+     [throws(error(grader_build(_, error(grader_case(k, error(grader_prepare(failed), _)), _)),
+                   _))]) :-
+    compile_script("test(k, [prepare(fail)]) :- true.").
+
+test(duplicate_generated_name,
+     [throws(error(grader_build(_, error(permission_error(register, duplicate_test_name, k(1)),
+                                         _)), _))]) :-
+    compile_script("test(k(N), [forall(member(N, [1, 1]))]) :- true.").
+
+test(source_error,
+     [throws(error(grader_source(error(syntax_error(_), _)), _))]) :-
+    compile_script("test(broken, []) :- .\ntest(ok, []) :- true.").
+
+test(failing_build_hook,
+     [throws(error(grader_build(build_tests('script.pl'), error(grader_build_hook(failed), _)),
+                   _))]) :-
+    compile_script("
+        :- use_module(library(grader)).
+        build_tests :- register_test(manual, [], true), fail.
+    ").
+
+:- end_tests(grader_compiler).
+
+make_fixture(Dir) :-
+    tmp_file(dp_prolog_grader, Dir),
+    make_directory(Dir).
+
+remove_fixture(Dir) :-
+    forall((source_file(File), file_directory_name(File, Dir)), unload_file(File)),
+    delete_directory_and_contents(Dir).
+
+write_file(Dir, Name, Text, File) :-
+    file_name_extension(Name, pl, Base),
+    directory_file_path(Dir, Base, File),
+    setup_call_cleanup(open(File, write, Stream), write(Stream, Text), close(Stream)).
+
+compile_script(Text) :-
+    setup_call_cleanup(
+        make_fixture(Dir),
+        ( write_file(Dir, script, Text, Script),
+          compile_tests(Script, [], [], _, _)
+        ),
+        remove_fixture(Dir)).
