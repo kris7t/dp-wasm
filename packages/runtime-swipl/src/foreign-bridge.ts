@@ -1,12 +1,11 @@
 /** Fixed SWI-Prolog entry points for the in-memory bridge. */
 export interface SwiplBridgeModule {
-  compileArtifact(input: Uint8Array, limit: number): Uint8Array;
   compileBuild(input: Uint8Array, limit: number): Uint8Array;
   compileSubmission(path: Uint8Array, limit: number): Uint8Array;
   loadSubmission(input: Uint8Array, limit: number): Uint8Array;
   finishStudentSession(): void;
   loadGraderSupport(input: Uint8Array): void;
-  loadGraderCases(artifact: Uint8Array): void;
+  loadGraderCases(path: Uint8Array): void;
   startGraderCase(input: Uint8Array): void;
   firstGraderEvent(limit: number): Uint8Array;
   resumeGrader(reply: Uint8Array, limit: number): Uint8Array;
@@ -136,8 +135,6 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
   }
 
   return {
-    compileArtifact: (input, limit) =>
-      exchange("dp_prolog_grader_compiler", "compile_artifact", input, limit),
     compileBuild: (input, limit) =>
       exchange("dp_prolog_grader_compiler", "compile_build", input, limit),
     compileSubmission: (path, limit) =>
@@ -149,8 +146,8 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
     loadGraderSupport: (input) => {
       command("dp_swipl_cases", "load_support", input);
     },
-    loadGraderCases: (artifact) => {
-      command("dp_swipl_cases", "load_cases", artifact);
+    loadGraderCases: (path) => {
+      command("dp_swipl_cases", "load_cases", path);
     },
     startGraderCase: (input) => {
       command("dp_swipl_cases", "start_case", input);

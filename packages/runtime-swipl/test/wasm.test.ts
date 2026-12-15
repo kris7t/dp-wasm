@@ -90,6 +90,9 @@ void describe("SWI-Prolog Wasm", () => {
       [
         ":- module(reference, [expected/1]).",
         ":- use_module(library(clpfd)).",
+        ":- multifile user:term_expansion/2.",
+        "user:term_expansion(runtime_context(Contexts), [runtime_context(Contexts), build_only_rule(secret)]) :-",
+        "    prolog_load_context(module, dp_swipl_compiled_grader).",
         "expected(Domain) :- X in 1..5, X #> 2, fd_dom(X, Domain).",
       ].join("\n"),
     );
@@ -110,10 +113,7 @@ void describe("SWI-Prolog Wasm", () => {
       stderr.join("\n"),
     );
 
-    const cases = compiler.compileArtifact(
-      encode(["/grader.pl", ["/reference.pl"], []]),
-      payloadBytes,
-    );
+    const cases = compileCases(build, compiler, "/grader.pl", ["/reference.pl"]);
     const [{ module: run, bridge: grader }, { module: student, bridge: studentBridge }] =
       await Promise.all([runtime.boot(initialize, options), runtime.boot(initialize, options)]);
     await Promise.all([installLibrary(run), installLibrary(student)]);
@@ -135,7 +135,12 @@ void describe("SWI-Prolog Wasm", () => {
       true,
       stderr.join("\n"),
     );
-    grader.loadGraderCases(cases);
+    loadCases(run, grader, cases);
+    assert.equal(run.prolog.call("\\+ current_module(reference)."), true);
+    assert.equal(
+      run.prolog.call("\\+ current_predicate(dp_swipl_compiled_grader:build_only_rule/1)."),
+      true,
+    );
     const { host, requests } = testHost((payload) => ({
       outcome: "ok",
       payload: callSwiplStudent(studentBridge, payload, payloadBytes),
@@ -194,6 +199,10 @@ void describe("SWI-Prolog Wasm", () => {
       ['["answer",1,"last",[["nil"]],null,null]', /reply does not match/],
       ['["answer",0,"last",[["nil"]],null,null]', /wrong number of bindings/],
       ['["answer",0,"last",[["compound","x",1]],null,null]', /invalid SWI-Prolog student reply/],
+      [
+        '["answer",0,"last",[["compound","[|]",2],["number","invalid"],["nil"]],null,null]',
+        /Invalid term in SWI-Prolog student reply/,
+      ],
       [
         '["answer",0,"last",[["compound","[|]",2],["ref",0,0],["nil"]],null,null]',
         /invalid SWI-Prolog student reply/,
@@ -292,6 +301,14 @@ void describe("SWI-Prolog Wasm", () => {
       [
         "test(throws, [throws(dp_test_exception(_))]) :- student_call(raises).",
         verdict({ kind: "pass" }),
+      ],
+      [
+        "test(cleanup_throws, [throws(cleanup_problem)]) :- once(student_call(raises_at_close(_))).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(cleanup_failure, []) :- once(student_call(raises_at_close(_))).",
+        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
         "test(unexpected, []) :- student_call(raises).",
@@ -453,9 +470,34 @@ async function installCompiledCases(
   );
   assert.equal(build.prolog.call("use_module('/dp/grader_compiler.pl')."), true, stderr.join("\n"));
   assert.equal(grader.module.prolog.call("use_module('/dp/grader_cases.pl')."), true);
-  grader.bridge.loadGraderCases(
-    compiler.compileArtifact(encode(["/expectations.pl", [], []]), payloadBytes),
-  );
+  loadCases(grader.module, grader.bridge, compileCases(build, compiler, "/expectations.pl"));
+}
+
+function compileCases(
+  module: initialize.SWIPLModule,
+  bridge: SwiplBridgeModule,
+  script: string,
+  compileOnly: string[] = [],
+): Uint8Array {
+  const result = JSON.parse(
+    new TextDecoder().decode(
+      bridge.compileBuild(
+        encode([script, compileOnly, [], "/dp/compiled_grader.pl"]),
+        payloadBytes,
+      ),
+    ),
+  ) as unknown;
+  assert.ok(Array.isArray(result) && result[0] === "ok", JSON.stringify(result));
+  return module.FS.readFile("/dp/compiled_grader.qlf");
+}
+
+function loadCases(
+  module: initialize.SWIPLModule,
+  bridge: SwiplBridgeModule,
+  cases: Uint8Array,
+): void {
+  module.FS.writeFile("/dp/compiled_grader.qlf", cases);
+  bridge.loadGraderCases(encoder.encode("/dp/compiled_grader.qlf"));
 }
 
 async function bridgeInstances(runtime: SwiplWasm) {
@@ -482,6 +524,7 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "alias(X, X).",
       "watched(X) :- setup_call_cleanup(true, choices(X), assertz(cleaned)).",
       "raises :- throw(dp_test_exception(3)).",
+      "raises_at_close(X) :- setup_call_cleanup(true, choices(X), throw(cleanup_problem)).",
       "attributed(X) :- X in 1..5.",
       "model(pair(X,Y)) :- X in 1..3, Y #= X+1.",
       "with_attr(pair(X,X), pair(X,_)) :- put_attr(X, solution, marker).",

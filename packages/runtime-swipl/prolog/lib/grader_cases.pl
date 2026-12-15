@@ -1,32 +1,19 @@
 :- module(dp_swipl_cases, [load_cases/1, load_support/1, start_case/1]).
 
-:- use_module(library(apply), [maplist/2, maplist/3]).
 :- use_module(library(error), [must_be/2]).
-:- use_module(library(lists), [nth0/3]).
 :- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
 :- use_module(grader, []).
-:- use_module(grader_bridge, [body_status/2, start_result/1]).
+:- use_module(grader_bridge, [body_status/2, drain_closes/1, flush_closes/0, start_result/1]).
 :- use_module(grader_compiler, [checked_load/1]).
 
-:- thread_local case_at/2.
 :- multifile prolog:prolog_exception_hook/5.
 
-% The compiled artifact comes from the trusted grader build VM. The name
-% and options of a case keep their variable sharing with its body.
-load_cases(Artifact) :-
-    setup_call_cleanup(
-        open_string(Artifact, Stream),
-        read_term(Stream, Cases, [module(dp_swipl_cases)]),
-        close(Stream)),
-    must_be(list, Cases),
-    maplist(case_module, Cases, Modules),
-    sort(Modules, Unique),
-    maplist(import_grader, Unique),
-    retractall(case_at(_, _)),
-    forall(nth0(Index, Cases, Case), assertz(case_at(Index, Case))).
-
-case_module(compiled_case(_, _, Module:_, _, _), Module) :-
-    must_be(atom, Module).
+load_cases(Path) :-
+    checked_load((load_files(Path, [imports([])]),
+                  dp_swipl_compiled_grader:runtime_imports(Imports),
+                  maplist(call, Imports))),
+    dp_swipl_compiled_grader:runtime_context(Modules),
+    maplist(import_grader, Modules).
 
 import_grader(Module) :-
     Module:import(grader:student_call/1),
@@ -43,7 +30,7 @@ start_case(Input) :-
     parse_message(Input, [Index, TextLimit]),
     must_be(nonneg, Index),
     must_be(positive_integer, TextLimit),
-    (   case_at(Index, Case)
+    (   dp_swipl_compiled_grader:runtime_case(Index, Case)
     ->  start_result(evaluate_case(Case, TextLimit))
     ;   throw(error(existence_error(grader_test, Index), _))
     ).
@@ -57,10 +44,12 @@ evaluate_case(compiled_case(Plan, Site, Body, Expectation, Feedback), TextLimit,
     nb_setval(dp_swipl_case_catcher, Frame),
     nb_setval(dp_swipl_case_error, grader),
     catch(( expect(Expectation, Body, Max, Verdict, Explicit, Diagnostic),
+            flush_closes,
             fallback_feedback(Feedback, Default)
           ),
           Error,
-          case_exception(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic)),
+          (drain_closes(_),
+           case_exception(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic))),
     nb_delete(dp_swipl_case_catcher),
     nb_delete(dp_swipl_case_error),
     limit_text(Explicit, TextLimit, Override),
@@ -120,9 +109,11 @@ expect(fail, Body, _, Verdict, @(null), Diagnostic) :-
     ;   Verdict = ["pass"], Diagnostic = @(null)
     ).
 expect(throws(Pattern), Body, _, Verdict, @(null), Diagnostic) :-
-    catch(( call(Body) -> Result = succeeded ; Result = failed ),
+    catch(( (call(Body) -> Result = succeeded ; Result = failed),
+            flush_closes
+          ),
           Exception,
-          Result = exception(Exception)),
+          (drain_closes(_), Result = exception(Exception))),
     (   Result = exception(Thrown)
     ->  (   subsumes_term(Pattern, Thrown)
         ->  Verdict = ["pass"], Diagnostic = @(null)

@@ -454,17 +454,15 @@ Registration validates the prepared case and appends an independent copy of the 
 
 ##### Building the runtime artifact
 
-The grader artifact contains prepared cases as a Prolog data term and the runtime support sources from `include`. The grader worker loads the support files and the trusted cases, selects a case by index, and reports its verdict through `GraderHost`.
+The grader artifact pairs a QLF of prepared case facts with the runtime support sources from `include`. The build VM compiles a generated module that inherits from `system` to exclude grader source-expansion hooks in `user`. It reads the QLF source table directly and checks the compiled predicate inventory in the same VM. An extra source or predicate is a build error. The grader worker loads the support files and the trusted QLF, selects a case by index, and reports its verdict through `GraderHost`. [SWI-Prolog Quick Load Files](https://www.swi-prolog.org/pldoc/man?section=qlf) · [SWI-Prolog import modules](https://www.swi-prolog.org/pldoc/man?section=importmodule)
 
 For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. Test bodies use `library(grader)` and runtime helpers from `include`.
 
-If the artifact uses QLF, the compiler compiles the emitted runtime module and its runtime support in a fresh VM with those inputs alone. That is also where it checks statically known goal targets. Calls with a computed target resolve at runtime. Loading the artifact installs the registered tests. A test body runs when `runGrader` selects it. Public and hidden graders each produce their own artifact, and browsers receive the public artifacts.
+The generated module recreates source-written `use_module/1` and `use_module/2` imports from `include` and the bundled standard library. The grader worker installs the grader API in each case's module. The main script's local rules are available during the build. Put rules needed during tests in `include`. The QLF source check covers embedded source files. Goal targets resolve when a case runs. Public and hidden graders produce separate artifacts for eventual public-artifact delivery to browsers.
 
 Each expanded case has its own `max_score`, `required`, `timeout` and `grader_timeout`, with the same plan semantics as for Elixir. `required(true)` requires the case to pass, and a numeric requirement sets the minimum score for that case. `timeout` bounds cumulative student VM execution and `grader_timeout` bounds grader wall time. The coordinator validates these settings and receives the complete plan before running a test.
 
 #### Calling Prolog submissions
-
-The bridge currently supports by-value calls, `ignore(Var)`, and `on_exception(Handler)`. Tests exercise opening, resuming, and closing queries across Wasm instances. Source expansion for bare `_` and handle operations are pending.
 
 Bridge messages and compiled case data cross the Wasm boundary as length-delimited UTF-8 strings through fixed SWI-Prolog foreign calls. The adapter checks the byte length before copying a reply out of Wasm memory. Source files are loaded from the virtual filesystem, and student code can use that filesystem while the bridge runs. [SWI-Prolog foreign interface](https://www.swi-prolog.org/pldoc/man?section=foreign-extract-from-term)
 
@@ -480,7 +478,7 @@ The student stub reports whether each answer left a choice point, and the grader
 - `fail` expects normal exhaustion without an answer. `throws(Pattern)` uses PlUnit's `subsumes_term(Pattern, Exception)` check on an exception from the body. For an exception propagated from `student_call`, it matches the decoded exception term. [PlUnit exception tests](https://www.swi-prolog.org/pldoc/man?section=testerror)
 - [`verdict(Verdict)`](#prolog-feedback-and-partial-credit) runs a deterministic test body that binds `Verdict` to a verdict term.
 
-A student-side engine can retain the query's choice points between requests. The grader closes a cursor on exhaustion, cut, or exception, and test teardown releases any remaining cursors and handles. The host charges query operations to the same student execution budget. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates) · [SWI-Prolog cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup%2F3)
+A student-side engine retains the query's choice points between requests. On a grader cut, it resumes with a close command and cuts the goal inside the student engine so the bridge can receive exceptions from cleanup. The grader drains deferred closes before its next bridge call and before reporting a test result. A `throws/1` expectation includes that cleanup. Ordinary `catch/3` in the grader body sees deferred close exceptions at the point where the bridge drains them. Test teardown releases any remaining cursors and handles. The host charges query operations to the same student execution budget. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates) · [SWI-Prolog cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup%2F3)
 
 The grader keeps the origin of a propagated student exception so an unexpected one can fail the test with student diagnostics. SWI-Prolog's exception hook records when the throw reaches the case runner and preserves the exception term for ordinary `catch/3`. An unexpected exception in grader code is a grader error. An optional `on_exception(Handler)` on `student_call/2` closes the student query and runs `call(Handler, Exception)` in the grader VM. The handler's result becomes the call's result. It can bind a partial-credit verdict in the grader or propagate the exception to the enclosing test. The handler stays in the grader module that supplied it. Timeouts, crashes, and invalid replies retain their host outcomes and are outside both `throws(Pattern)` and the exception handler. [SWI-Prolog exception hook](https://www.swi-prolog.org/pldoc/man?section=excepthook)
 
@@ -610,7 +608,7 @@ Tests can inspect a domain in the student VM with `fd_dom/2` and transfer the re
 
 Probes in native SWI-Prolog and the pinned Wasm build confirmed that recorded snapshots preserve CLP(FD) constraints, shared compound terms and cyclic terms. Fresh retrievals could be refined independently. An engine enumerated two bindings of one slot, each visible through an aliased slot. `findall/3` copied the corresponding group variables and backtracking restored the original snapshot. A merged group's slot offsets let a refinement of one slot reach sibling handles from both original groups, and backtracking restored both groups. Structural matching read subterms and checked variable identity without invoking a custom attribute hook. Unifying a copy of the same term invoked the hook.
 
-In native SWI-Prolog, a goal using `b_getval/2` could refine an aliased term in the engine that stored it. A separate engine could not see that global. A grader engine could yield a request from under `findall/3`, but yields from the setup and cleanup goals of `setup_call_cleanup/3` raised a permission error. Queuing a close locally in cleanup and flushing it from the grader engine worked in the probe. The pinned Wasm tests verify the by-value bridge under `findall/3` and cursor cleanup on cut. [SWI-Prolog engine yield restrictions](https://www.swi-prolog.org/pldoc/man?section=engine-predicates)
+In native SWI-Prolog, a goal using `b_getval/2` could refine an aliased term in the engine that stored it. A separate engine could not see that global. A grader engine could yield a request from under `findall/3`. SWI raises a permission error on yields from the setup and cleanup goals of `setup_call_cleanup/3`. Queuing a close locally in cleanup and flushing it from the grader engine worked in the probe. The pinned Wasm tests cover by-value calls and handles under `findall/3`, including cursor cleanup and its exceptions on cut. [SWI-Prolog engine yield restrictions](https://www.swi-prolog.org/pldoc/man?section=engine-predicates)
 
 ### Popcorn
 
@@ -679,7 +677,8 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 ## Open items
 
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
-- swipl-wasm: pin and audit the build, verify memory capping and the grader bridge, and verify artifact loading for student files and generated runtime-only grader modules.
+- Prolog grader artifacts: report statically missing runtime goal targets during the build.
+- Browser mode: serve the worker and runtime assets, publish only public grader artifacts, and verify worker isolation and limits in a browser.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads).
 - Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again (see `retried`), but the cause is unknown.
 - Telling an OOM kill of a job's sandbox host process (the submission's doing, now that the process is its own) apart from other host loss, to report it as exceeding the memory limit instead of retrying.

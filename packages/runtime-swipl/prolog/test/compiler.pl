@@ -52,23 +52,25 @@ test(prepared_cases_run_in_a_fresh_process,
     Plan = [First | _],
     assertion(First == test{max_score:2, name:"fib(0)", required:1, timeout:"500ms",
                             grader_timeout:1000}),
-    directory_file_path(Dir, 'cases.pl', Artifact),
-    setup_call_cleanup(open(Artifact, write, Stream),
-                       write_cases(Stream, Cases),
-                       close(Stream)),
-    read_file_to_string(Artifact, Text, []),
-    assertion(\+ sub_string(Text, _, _, _, "fib_reference")),
-    assertion(\+ sub_string(Text, _, _, _, "build_tests")),
-    assertion(\+ sub_string(Text, _, _, _, "member")),
-    assertion(\+ sub_string(Text, _, _, _, "extra_input")),
+    assertion(length(Cases, 5)),
+    directory_file_path(Dir, 'compiled.pl', Generated),
+    dp_swipl_io:format_message([Script, [Reference], [Helper], Generated], Request),
+    compile_build(Request, Response),
+    assertion(sub_string(Response, 0, _, _, "[\"ok\"")),
+    directory_file_path(Dir, 'compiled.qlf', Artifact),
+    source_file(dp_prolog_grader_compiler:compile_tests(_, _, _, _, _), Compiler),
+    file_directory_name(Compiler, Library),
+    directory_file_path(Library, 'grader_cases.pl', Runner),
     current_prolog_flag(executable, Swipl),
     process_create(Swipl,
-                   ['-q', '-f', none, '-s', Helper, '-g',
-                    "current_prolog_flag(argv, [Path]),
-                     setup_call_cleanup(open(Path, read, Stream), read_term(Stream, Cases, []),
-                                        close(Stream)),
+                   ['-q', '-f', none, '-s', Runner, '-g',
+                    "current_prolog_flag(argv, [Path, Helper]),
+                     dp_swipl_io:format_message([Helper], Support),
+                     dp_swipl_cases:load_support(Support),
+                     dp_swipl_cases:load_cases(Path),
                      \\+ current_module(fib_reference),
                      \\+ current_predicate(fib_grader:build_tests/0),
+                     findall(Case, dp_swipl_compiled_grader:runtime_case(_, Case), Cases),
                      length(Cases, 5),
                      forall(member(compiled_case(_, _, Context:Body, Check, _), Cases),
                             ( Context == fib_grader,
@@ -77,7 +79,7 @@ test(prepared_cases_run_in_a_fresh_process,
                               ; Check = verdict(score(1, \"Found the expected value.\"))
                               )
                             ))",
-                    '-t', halt, '--', Artifact],
+                    '-t', halt, '--', Artifact, Helper],
                    [process(Pid)]),
     process_wait(Pid, Status),
     assertion(Status == exit(0)).
@@ -123,6 +125,19 @@ test(failing_build_hook,
         :- use_module(library(grader)).
         build_tests :- register_test(manual, [], true), fail.
     ").
+
+test(rejects_extra_sources_in_grader_qlf,
+     [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir)),
+      throws(error(domain_error(grader_qlf_sources, _), _))]) :-
+    write_file(Dir, compile_only, "build_only(ok).", _),
+    write_file(Dir, compiled, "
+        :- module(qlf_fixture, [answer/1]).
+        :- [compile_only].
+        answer(42).
+    ", Source),
+    qcompile(Source, [imports([])]),
+    directory_file_path(Dir, 'compiled.qlf', Qlf),
+    verify_grader_qlf(Qlf, Source).
 
 :- end_tests(grader_compiler).
 

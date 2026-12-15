@@ -1,0 +1,14 @@
+{
+  "runtime": "swipl",
+  "submission": {
+    "fileName": "solution.pl",
+    "maxSize": "20 kB"
+  },
+  "graders": [
+    {
+      "name": "public",
+      "visibility": "public",
+      "file": "tests.pl"
+    }
+  ]
+}

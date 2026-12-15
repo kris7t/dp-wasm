@@ -118,6 +118,7 @@ export class InvalidSwiplStudentReply extends Error {}
 const Event = z.union([
   z.tuple([z.literal("call"), Request]),
   z.tuple([z.literal("done"), Result]),
+  z.tuple([z.literal("invalid_reply"), Text]),
 ]);
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -138,6 +139,7 @@ export async function runSwiplGrader(
     let bytes = grader.firstGraderEvent(eventBytes);
     for (;;) {
       const event = decode(bytes, Event, "grader event", eventBytes);
+      if (event[0] === "invalid_reply") throw new InvalidSwiplStudentReply(event[1]);
       if (event[0] === "done") {
         if (state.cursors.size !== 0)
           throw new Error("SWI-Prolog grader left student cursors open");
@@ -254,7 +256,12 @@ function checkReply(request: Request, reply: Reply, state: Session): void {
       break;
     }
     case "close": {
-      if (reply[0] === "closed" && reply[1] === request[1] && cursors.delete(reply[1])) return;
+      if (
+        (reply[0] === "closed" || reply[0] === "exception" || reply[0] === "transfer_error") &&
+        reply[1] === request[1] &&
+        cursors.delete(reply[1])
+      )
+        return;
       break;
     }
     case "fetch": {

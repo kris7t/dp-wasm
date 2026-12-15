@@ -287,6 +287,8 @@ test(double(N), [
 ```
 
 Put the reference module in `compileOnly` and runtime helpers in `include`.
+Import the runtime helpers from the grader script with `use_module/1` or
+`use_module/2`.
 The grader computes `Expected` during compilation. `student_call/1` binds
 `Actual` and preserves the student's choice points. A `true(...)` test
 requires the body to succeed without a choice point. Use `all(Actual == List)`

@@ -48,8 +48,12 @@ void describe("SWI-Prolog in sandbox host processes", () => {
         join(directory, "tests.pl"),
         [
           ":- use_module(library(grader)).",
-          "test(double(N), [forall(member(N, [2, 7])), prepare(oracle:double(N, Expected)),",
-          "                 true(checks:equal(Actual, Expected)), max_score(2), required(true)]) :-",
+          ":- use_module('./checks.pl', [equal/2 as same_answer]).",
+          ":- use_module('./oracle.pl', [double/2 as expected_double]).",
+          ":- use_module(library(lists), [sum_list/2 as check_sum]).",
+          "test(double(N), [forall(member(N, [2, 7])), prepare(expected_double(N, Expected)),",
+          "                 true((same_answer(Actual, Expected), check_sum([Actual], Expected))),",
+          "                 max_score(2), required(true)]) :-",
           "    student_call((double(N, Answer), Pair = pair(Answer, Answer)),",
           "                 [handle(Pair), ignore(Answer)]),",
           "    fetch(Pair, pair(Actual, _)).",
@@ -89,7 +93,7 @@ void describe("SWI-Prolog in sandbox host processes", () => {
   void it("compiles once, then grades a named submission in fresh student workers", async () => {
     const artifact = new TextDecoder().decode(graders[0]?.artifact);
     assert.match(artifact, /checks\.pl/);
-    assert.doesNotMatch(artifact, /oracle\.pl|oracle:|forall/);
+    assert.doesNotMatch(artifact, /oracle\.pl|expected_double|forall/);
     const result = await grade(
       "named",
       ":- module(solution, [double/2, bump/1, work/0]).\n" + solution,

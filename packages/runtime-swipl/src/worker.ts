@@ -31,6 +31,8 @@ import * as wire from "./worker-protocol.ts";
 const codec = new TextEncoder();
 const text = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOAD_REPLY = MAX_TEXT * 12 + 128;
+const GRADER_SOURCE = "/dp/compiled_grader.pl";
+const GRADER_QLF = "/dp/compiled_grader.qlf";
 const GraderCodeSchema = wire.GraderCode;
 const SubmissionHeader = z.tuple([z.string().min(1), z.string().min(1)]);
 
@@ -137,16 +139,10 @@ class WorkerVm {
       );
       if (result[0] === "error") return { ok: false, diagnostics: [result[1]] };
       const qlfPath = path.slice(0, -3) + ".qlf";
-      const header = encode([fileName, result[1]]);
-      const size = 4 + header.byteLength + this.module.FS.stat(qlfPath).size;
-      if (size > this.options.artifactBytes) {
+      const artifact = this.#packQlf(qlfPath, [fileName, result[1]]);
+      if (artifact === undefined) {
         return { ok: false, diagnostics: ["The compiled submission exceeds the artifact limit."] };
       }
-      const qlf = this.module.FS.readFile(qlfPath);
-      const artifact = new Uint8Array(size);
-      new DataView(artifact.buffer).setUint32(0, header.byteLength, true);
-      artifact.set(header, 4);
-      artifact.set(qlf, 4 + header.byteLength);
       return { ok: true, artifact, diagnostics: [] };
     } finally {
       this.flush();
@@ -157,17 +153,12 @@ class WorkerVm {
     this.#role("student");
     try {
       if (this.#loaded !== undefined) return sameArtifact(this.#loaded, artifact);
-      if (artifact.byteLength < 4 || artifact.byteLength > this.options.artifactBytes) {
-        throw new Error("Invalid SWI-Prolog submission artifact size");
-      }
-      const end = 4 + new DataView(artifact.buffer, artifact.byteOffset, 4).getUint32(0, true);
-      if (end >= artifact.byteLength)
-        throw new Error("Invalid SWI-Prolog submission artifact header");
-      const [fileName, module] = SubmissionHeader.parse(decode(artifact.subarray(4, end)));
+      const { header, qlf } = this.#unpackQlf(artifact);
+      const [fileName, module] = SubmissionHeader.parse(header);
       if (!fileName.endsWith(".pl")) throw new Error("Invalid SWI-Prolog submission name");
       const path = this.#writeSource("/submission", {
         fileName: fileName.slice(0, -3) + ".qlf",
-        source: artifact.subarray(end),
+        source: qlf,
       });
       const result = wire.StudentLoad.parse(
         decode(this.bridge.loadSubmission(encode([path, module]), MAX_LOAD_REPLY)),
@@ -198,17 +189,18 @@ class WorkerVm {
       );
       const include = code.include.map((file) => this.#writeSource("/grader", file));
       const script = this.#writeSource("/grader", code);
-      // The envelope can escape both the prepared cases and their plan.
       const limit = 12 * this.options.artifactBytes + MAX_LOAD_REPLY;
       const reply = wire.Build.safeParse(
-        decode(this.bridge.compileBuild(encode([script, compileOnly, include]), limit)),
+        decode(
+          this.bridge.compileBuild(encode([script, compileOnly, include, GRADER_SOURCE]), limit),
+        ),
       );
       if (!reply.success) return { ok: false, error: truncate(reply.error.message, MAX_TEXT) };
       const [status] = reply.data;
       if (status === "error") return { ok: false, error: truncate(reply.data[1], MAX_TEXT) };
-      const [, tests, cases] = reply.data;
-      const artifact = encode({ cases, include: code.include });
-      if (artifact.byteLength > this.options.artifactBytes) {
+      const [, tests] = reply.data;
+      const artifact = this.#packQlf(GRADER_QLF, code.include);
+      if (artifact === undefined) {
         return { ok: false, error: "The compiled grader exceeds the artifact limit." };
       }
       return { ok: true, artifact, tests };
@@ -221,13 +213,15 @@ class WorkerVm {
     this.#role("grader");
     try {
       if (this.#loaded === undefined) {
-        const { cases, include } = wire.GraderArtifact.parse(decode(artifact));
+        const { header, qlf } = this.#unpackQlf(artifact);
+        const include = wire.GraderArtifactHeader.parse(header);
         if (include.length > 0) {
           this.bridge.loadGraderSupport(
             encode(include.map((file) => this.#writeSource("/grader", file))),
           );
         }
-        this.bridge.loadGraderCases(codec.encode(cases));
+        this.module.FS.writeFile(GRADER_QLF, qlf);
+        this.bridge.loadGraderCases(codec.encode(GRADER_QLF));
         this.#loaded = artifact;
       } else {
         const same = sameArtifact(this.#loaded, artifact);
@@ -247,6 +241,26 @@ class WorkerVm {
 
   #role(role: VmOptions["role"]): void {
     if (this.options.role !== role) throw new Error(`Expected a SWI-Prolog ${role} VM`);
+  }
+
+  #packQlf(path: string, metadata: unknown): Uint8Array | undefined {
+    const header = encode(metadata);
+    const size = 4 + header.byteLength + this.module.FS.stat(path).size;
+    if (size > this.options.artifactBytes) return undefined;
+    const artifact = new Uint8Array(size);
+    new DataView(artifact.buffer).setUint32(0, header.byteLength, true);
+    artifact.set(header, 4);
+    artifact.set(this.module.FS.readFile(path), 4 + header.byteLength);
+    return artifact;
+  }
+
+  #unpackQlf(artifact: Uint8Array): { header: unknown; qlf: Uint8Array } {
+    if (artifact.byteLength < 4 || artifact.byteLength > this.options.artifactBytes) {
+      throw new Error("Invalid SWI-Prolog artifact size");
+    }
+    const end = 4 + new DataView(artifact.buffer, artifact.byteOffset, 4).getUint32(0, true);
+    if (end >= artifact.byteLength) throw new Error("Invalid SWI-Prolog artifact header");
+    return { header: decode(artifact.subarray(4, end)), qlf: artifact.subarray(end) };
   }
 
   #writeSource(root: string, file: { fileName: string; source: string | Uint8Array }): string {

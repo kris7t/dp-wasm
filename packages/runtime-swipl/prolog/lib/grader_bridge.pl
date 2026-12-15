@@ -1,7 +1,7 @@
 :- module(dp_swipl_grader,
           [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2,
             start/1, start_result/1,
-            body_status/2, first/1, resume/2, stop/0 ]).
+            body_status/2, flush_closes/0, drain_closes/1, first/1, resume/2, stop/0 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io).
@@ -128,7 +128,7 @@ terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
     ;   Reply = ["exhausted", Id]
     ->  fail
     ;   Reply = ["exception", Id, Tokens]
-    ->  decode_term(grader, Tokens, Exception),
+    ->  decode_student_term(Tokens, Exception),
         (   Handler = handler(Goal)
         ->  catch(call(Module:Goal, Exception), Rethrown,
                   (   Rethrown =@= Exception
@@ -151,7 +151,7 @@ throw_student(Exception) :-
         nb_delete(dp_swipl_raising_student)).
 
 bind_answer(Selected, Groups, Tokens, Live, Detached) :-
-    decode_term(grader, Tokens, Bindings),
+    decode_student_term(Tokens, Bindings),
     widths(Groups, Selected, Previous, LiveWidth, DetachedWidth),
     (   Live == @(null)
     ->  true
@@ -162,6 +162,13 @@ bind_answer(Selected, Groups, Tokens, Live, Detached) :-
     ;   new_group(Detached, DetachedWidth, DetachedCell)
     ),
     bind_outputs(Selected, Bindings, LiveCell, Previous, DetachedCell, 0).
+
+decode_student_term(Tokens, Term) :-
+    catch(decode_term(grader, Tokens, Term),
+          error(swipl_term_protocol, _),
+          ( engine_yield(["invalid_reply", "Invalid term in SWI-Prolog student reply."]),
+            throw(error(swipl_term_protocol, _))
+          )).
 
 widths(Groups, Selected, Previous, LiveWidth, DetachedWidth) :-
     foldl(add_width, Groups, 0, Previous),
@@ -208,12 +215,30 @@ queue_close(cursor(Id, open)) :-
 queue_close(cursor(_, closed)).
 
 flush_closes :-
+    drain_closes(Error),
+    (   Error = exception(Exception)
+    ->  throw_student(Exception)
+    ;   true
+    ).
+
+drain_closes(Error) :-
     nb_getval(dp_swipl_closes, Ids),
     nb_setval(dp_swipl_closes, []),
-    maplist(flush_close, Ids).
+    drain_closes(Ids, none, Error).
 
-flush_close(Id) :-
-    relay(["close", Id], ["closed", Id]).
+drain_closes([], Error, Error).
+drain_closes([Id|Ids], First, Error) :-
+    relay(["close", Id], Reply),
+    (   Reply = ["closed", Id]
+    ->  Next = First
+    ;   close_error(Reply, Id, Exception),
+        ( First == none -> Next = exception(Exception) ; Next = First )
+    ),
+    drain_closes(Ids, Next, Error).
+
+close_error(["exception", Id, Tokens], Id, Exception) :-
+    decode_student_term(Tokens, Exception).
+close_error(["transfer_error", Id], Id, error(student_term_transfer, _)).
 
 start(Goal) :-
     start_result(run_goal(Goal)).
@@ -227,8 +252,9 @@ start_result(Goal) :-
 run(Goal, Session, ["done", Result]) :-
     nb_setval(dp_swipl_closes, []),
     start_handles(Session),
-    catch(call(Goal, Result), Exception, error_result(Exception, Result)),
-    flush_closes.
+    catch((call(Goal, Result), flush_closes),
+          Exception,
+          (drain_closes(_), error_result(Exception, Result))).
 
 run_goal(Goal, [Text]) :-
     body_status(Goal, Status),

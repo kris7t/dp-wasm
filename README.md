@@ -11,6 +11,8 @@ Sandboxed grading of student programs in WebAssembly language runtimes
   scoring and the results format.
 - [Architecture](docs/architecture.md): the design and security model, for
   developers.
+- Prolog examples: [Fibonacci](examples/prolog-fib) and
+  [scheduling with CLP(FD)](examples/prolog-schedule).
 
 ## Grading with Docker
 

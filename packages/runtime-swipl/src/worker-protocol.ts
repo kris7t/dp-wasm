@@ -59,10 +59,7 @@ const Test = z
     }),
   );
 export const Build = z.union([
-  z.tuple([z.literal("ok"), z.array(Test), z.string()]),
+  z.tuple([z.literal("ok"), z.array(Test)]),
   z.tuple([z.literal("error"), z.string()]),
 ]);
-export const GraderArtifact = z.strictObject({
-  cases: z.string(),
-  include: z.array(SourceFileSchema),
-});
+export const GraderArtifactHeader = z.array(SourceFileSchema);

@@ -87,22 +87,26 @@ student_request(["open", Tokens, Slots, SnapshotIds], ["opened", Id]) :-
     maplist(binding_slot(Vars), Slots, Selected),
     append(Groups, Roots),
     flag(dp_swipl_cursor, Id, Id+1),
-    engine_create(answer(Det, Roots, Selected),
-                  call_cleanup(Module:Goal, Det = last),
-                  Engine),
+    engine_create(Result, student_query(Module:Goal, Roots, Selected, Result), Engine),
     assertz(cursor(Id, Engine)).
 student_request(["next", Id], Reply) :-
     cursor(Id, Engine),
     !,
-    catch((   engine_next(Engine, Answer)
+    catch((   engine_post(Engine, next, Answer)
           ->  Result = Answer
           ;   Result = exhausted
           ),
           Exception,
           Result = exception(Exception)),
     cursor_reply(Id, Result, Reply).
-student_request(["close", Id], ["closed", Id]) :-
-    close_cursor(Id).
+student_request(["close", Id], Reply) :-
+    cursor(Id, Engine),
+    setup_call_cleanup(
+        true,
+        catch((engine_post(Engine, close, closed), Reply = ["closed", Id]),
+              Error,
+              term_reply(Id, Error, ["exception", Id], Reply)),
+        close_cursor(Id)).
 student_request(["fetch", Snapshot, Slot, Pattern, Slots], Reply) :-
     load_snapshot(Snapshot, Roots),
     nth0(Slot, Roots, Term),
@@ -120,8 +124,25 @@ student_request(["fetch", Snapshot, Slot, Pattern, Slots], Reply) :-
 binding_slot(Vars, [Slot, Mode], Mode-Value) :-
     get_assoc(Slot, Vars, Value).
 
+% Resume at a yield to cut the goal within its own engine. Destroying a
+% suspended engine runs cleanup but cannot return a cleanup exception.
+student_query(Goal, Roots, Selected, Result) :-
+    engine_fetch(Command),
+    (   Command == close
+    ->  Result = closed
+    ;   call_cleanup(Goal, Det = last),
+        (   var(Det)
+        ->  engine_yield(answer(more, Roots, Selected)),
+            engine_fetch(Next),
+            Next == close,
+            !,
+            Result = closed
+        ;   Result = answer(last, Roots, Selected)
+        )
+    ).
+
 cursor_reply(Id, answer(Det, Roots, Bindings), Reply) :-
-    (   var(Det)
+    (   Det == more
     ->  Status = "more"
     ;   close_cursor(Id),
         Status = "last"

@@ -118,7 +118,7 @@ decode_token(["ref", Id, Slot], Term, decoding(student, Groups), _, Vars, Vars) 
 decode_token(["nil"], [], _, _, Vars, Vars) --> [].
 decode_token(["string", Text], Text, _, _, Vars, Vars) --> [].
 decode_token(["number", Text], Number, _, _, Vars, Vars) -->
-    { number_string(Number, Text) }.
+    { catch(number_string(Number, Text), error(syntax_error(_), _), fail) }.
 decode_token(["atom", Name], Atom, decoding(Side, _), _, Vars, Vars) -->
     { decode_atom(Side, Name, Atom) }.
 decode_token(["compound", Name, Arity], Term, Context, Depth, Vars0, Vars) -->
