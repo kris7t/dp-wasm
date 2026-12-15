@@ -60,8 +60,8 @@ In **browser mode** the coordinator, adapters and VMs run inside the page. VMs r
 
 1. **Compile.** Lease a fresh student VM and call `compile(source)` under the compile deadline. The result is an artifact plus diagnostics, or diagnostics only; the artifact stays in the job's sandbox host process, and the coordinator only gets a reference to it. With `process` isolation the host process ends with the VM, so it sends the artifact's bytes instead, and the coordinator sends them along to each test's student VM without decoding them, like a call payload. If compilation fails, the job ends with `compile_error` and no grader runs.
    - Discard the VM afterwards.
-   - Compile-time code runs here and only here: macros and module bodies in Elixir, directives in Prolog.
-2. **Run the grader's tests.** Each grader is compiled once per assignment, before any job (`compileGraders`; a grader not compiled ahead is compiled in a grader VM of its job first): its compile-only files, its included files, then its script as the body of a module. The script's top level runs then, once: it decides the tests, e.g. computing expected answers with a reference solution from the compile-only files, and registers them. Compiling yields the grader and its plan: the tests' names, maximum scores and timeouts, so the coordinator knows every test before any runs, and the grader's minimum score, checked with them: a compiled grader keeps the minimum it was checked with, so a verdict never compares scores against one its tests weren't checked with. For each test of the plan, in order, the job runs the test in a grader VM with the compiled grader loaded: the grader's first test in a fresh VM, and each later one in a fresh VM or that of the test before it (see [isolation](#isolation)). A grader that fails or times out in a test fails that test only, and the next one still runs, in a fresh VM; and every planned test is recorded, also one that couldn't run (as `error`), so the maximum score doesn't depend on how far grading got. Compile-only modules are not part of the compiled grader. A grader that doesn't compile stops the batch, since that is the assignment's fault. The compiled grader is trusted, being built from the assignment's code alone, so unlike a submission's artifact it can be loaded into any grader process. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in VMs of its own; only their tests make up the score.
+   - Elixir submission macros and module bodies run during compilation. Prolog submissions follow SWI-Prolog's ordinary compile and load behavior, including any directives that SWI replays when loading a Quick Load File. The host applies the compile and load deadlines to the respective operations. [SWI-Prolog Quick Load Files](https://www.swi-prolog.org/pldoc/man?section=qlf)
+2. **Run the grader's tests.** Each grader is compiled once per assignment, before any job (`compileGraders`; a grader not compiled ahead is compiled in a grader VM of its job first). The build VM loads compile-only files, then included files, then the grader script. Elixir evaluates the script as a module body. The planned [Prolog grader compiler](#prolog-librarygrader-planned) expands test declarations and runs their generators. Both can call a compile-only reference solution to compute expected answers. Compiling yields the grader and its plan: the tests' names, maximum scores and timeouts, so the coordinator knows every test before any runs, and the grader's minimum score, checked with them: a compiled grader keeps the minimum it was checked with, so a verdict never compares scores against one its tests weren't checked with. For each test of the plan, in order, the job runs the test in a grader VM with the compiled grader loaded: the grader's first test in a fresh VM, and each later one in a fresh VM or that of the test before it (see [isolation](#isolation)). A grader that fails or times out in a test fails that test only, and the next one still runs, in a fresh VM; and every planned test is recorded, also one that couldn't run (as `error`), so the maximum score doesn't depend on how far grading got. Compile-only modules are not part of the compiled grader. A grader that doesn't compile stops the batch, since that is the assignment's fault. The compiled grader is trusted, being built from the assignment's code alone, so unlike a submission's artifact it can be loaded into any grader process. The grader learns about the submission only through calls in its tests: anything else the student VM could report about itself is forgeable. The job runs the graders selected for it, in order, each in VMs of its own; only their tests make up the score.
    - <a id="isolation"></a>**Isolation** decides how a job's tests are kept apart, for student and grader VMs each (`isolation` in the manifest, `--student-isolation` and `--grader-isolation` in the CLI). Reusing a VM saves booting one per test (about 0.6 CPU-seconds), which dwarfs a test that runs for milliseconds.
      - `process`: each test gets a fresh VM in a host process of its own, and so does compiling the submission (for student VMs) or the grader (for grader VMs, where it isn't compiled ahead). The core decides when a VM is reused; where it runs is the provider's matter: the job asks for its VMs of a kind to share a process (`ProcessScope` `job`) or to have one each (`vm`). A VM of the latter reports its exit once its process is gone, with its cgroup emptied and removed, and the next VM of its kind is leased only after that, so nothing that ran in one test's process runs alongside the next test. This costs about 0.6 CPU-seconds more per test than `vm` (starting Node, compiling the runtime): about 0.4 s with 2 CPUs per job (measured with `examples/fib`). A provider without host processes (`LocalVmProvider`, the browser) refuses it: the job is an `infrastructure_error`.
      - `vm` (the default for student VMs): each test gets a fresh VM. A reset leaves some state behind (below), which honest code may keep too, e.g. a cache in a persistent term.
@@ -115,10 +115,10 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 - **The core never decodes payloads.** It only enforces size limits.
 - **Each runtime declares the codecs it supports:**
   - `etf` for Popcorn: Erlang external term format;
-  - `prolog-text` for swipl: `write_canonical/1` output, read back with `read_term/3`;
+  - a tagged term codec for SWI-Prolog (planned, see [Prolog terms and handles](#prolog-terms-and-handles));
   - later `json`, with a mapping defined per runtime, for JS/TS graders.
 - **The runtime determines the codec.** The student-side stub and the grader library ship with the runtime's adapter and use its native codec, so assignments don't name one. Once graders can run in a different runtime from the submission (JS/TS graders), a grader's runtime will select the codec: native for the submission's runtime, `json` otherwise.
-- **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`, without compression. The grader checks the whole term with primitive operations before it restores anything: raw atoms, pids, ports, references and funs can only come from a forged stub and are rejected. Restoring never dispatches on student data, and a struct is restored only for an allowed module with exactly its keys (see [Transferring values](#student-side-contract)), so a reply can't make the grader run a protocol implementation of the student's choosing. For Prolog it means size limits and no cyclic terms.
+- **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`, without compression. The grader checks the whole term with primitive operations before it restores anything: raw atoms, pids, ports, references and funs can only come from a forged stub and are rejected. Restoring never dispatches on student data, and a struct is restored only for an allowed module with exactly its keys (see [Transferring values](#student-side-contract)), so a reply can't make the grader run a protocol implementation of the student's choosing. The planned Prolog decoder validates the whole reply against the request and its term limits before reconstructing bindings.
 
 ## Security model
 
@@ -142,7 +142,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 - **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
   - The host validates the shape and size of each reply and enforces all deadlines with its own clocks.
   - The grader library decodes defensively.
-- **New runtimes must be audited for host-reaching imports and filesystem setup.** For swipl-wasm, verify that it uses an in-memory filesystem (not `NODEFS` or `NODERAWFS`) and that `shell/1` and `process_create/3` have no effect.
+- **New runtimes must be audited for host-reaching imports and filesystem setup.** The planned SWI-Prolog build uses an in-memory filesystem and a dedicated grading bridge with bounded messages. Verify that the build excludes host filesystem mounts, process launching, network access, and SWI-Prolog's general JavaScript interface. [SWI-Prolog JavaScript interface](https://www.swi-prolog.org/pldoc/man?section=wasm-js-call)
 
 ### Coordinator–host channel
 
@@ -333,34 +333,33 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 
 Each runtime's student-side stub implements sessions, handles and shapes. Calls follow the language's evaluation model. The runtime encodes these operations in opaque call payloads.
 
-| Concept     | Meaning                                                                                                                                                                                                                                                                                                                                                                                              |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Session** | Created when the submission is loaded into a test's VM. All calls of the test run in the same execution context (in Elixir, one process), so state kept between calls is never copied. It ends when the next test's session starts, even in a VM that isn't reset (isolation `none`), and so do the values it keeps; in Elixir, it exits normally, so processes the submission linked to it live on. |
-| **Handle**  | An index into the session's table of kept values. Handles may appear anywhere in later call arguments, where the stub substitutes the kept values. They are valid only within their test. Forged handles are harmless: they only index the student VM's own table.                                                                                                                                   |
-| **Shape**   | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                                                                                                                                                        |
-| **Fetch**   | `fetch(handle, shape)` transfers (part of) a kept value later, without running student code.                                                                                                                                                                                                                                                                                                         |
+| Concept     | Meaning                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Session** | Created when the submission is loaded into a test's VM. All calls in the test share the session's execution context. Held values expire when the VM is discarded or the next session starts, including with isolation `none`. In Elixir the session is a process that exits normally, so processes the submission linked to it live on. |
+| **Handle**  | A reference to a term kept in the student VM. Handles may appear anywhere in later call arguments and are valid only within their test. The stub resolves them through the session's table of kept values. Prolog handles track the bindings and constraints of the current grader branch.                                              |
+| **Shape**   | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                                                                                           |
+| **Fetch**   | Elixir's `fetch(handle, shape)` transfers (part of) a kept value later. Prolog's [`fetch/2` and `fetch/3`](#fetching-and-matching-subterms) match a read-only pattern against a kept term in the student VM.                                                                                                                            |
 
-The shape determines the transfer of a value. Elixir also has a shape for lazy enumerables.
+Elixir uses recursive shapes to transfer values. The planned Prolog library selects how to transfer each binding through [call options](#calling-prolog-submissions).
 
-| Shape      | Applies to                    | Elixir syntax                             | Prolog syntax                                     |
-| ---------- | ----------------------------- | ----------------------------------------- | ------------------------------------------------- |
-| value      | anything: transferred as data | `:value`                                  | `value`                                           |
-| handle     | anything: kept in the session | `:handle`                                 | `handle`                                          |
-| ignore     | anything: dropped             | `:ignore`                                 | `ignore`                                          |
-| positional | tuples, compound terms        | `{:value, :handle}`                       | `f(value, handle)` (functor and arity must match) |
-| keyed      | maps, structs, objects        | `%{count: :value}` (only the listed keys) | —                                                 |
-| elements   | each element of a list        | `[:handle]`                               | `[handle]`                                        |
-| stream     | each item of an enumerable    | `{:stream, :value}`                       | —                                                 |
+| Shape      | Applies to                    | Elixir syntax                             |
+| ---------- | ----------------------------- | ----------------------------------------- |
+| value      | anything: transferred as data | `:value`                                  |
+| handle     | anything: kept in the session | `:handle`                                 |
+| ignore     | anything: dropped             | `:ignore`                                 |
+| positional | tuples                        | `{:value, :handle}`                       |
+| keyed      | maps and structs              | `%{count: :value}` (only the listed keys) |
+| elements   | each element of a list        | `[:handle]`                               |
+| stream     | each item of an enumerable    | `{:stream, :value}`                       |
 
 A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is reported as `shape_mismatch`, with a preview of the value.
 
-**Transferring values.** `value` parts are encoded so that the grader can always decode them safely:
+**Transferring values.** Elixir encodes `:value` parts so the grader can decode them safely.
 
-- Names the grader may not know (Elixir atoms, Prolog atoms in a VM with atom limits) are sent as text. The grader library turns them back into names only if they already exist on its side; otherwise they arrive as an "unknown name" value (`%Sandbox.UnknownAtom{}`). That is enough, because a grader can only expect names it mentions itself.
+- Atom names are sent as text. The grader library turns them back into atoms if they already exist on its side. Other names arrive as `%Sandbox.UnknownAtom{}`.
 - Values that only mean something inside the student VM, such as processes, references, ports and closures, automatically become handles.
 - Structs carry behaviour in the grader VM (their protocol implementations), so the grader restores only data structures: in Elixir, `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime` and `DateTime` (with the ISO calendar), with their fields checked as their functions expect, plus the structs the grader script lists with `Sandbox.transfer_structs/1`, an explicit decision of the assignment's, and only with exactly their keys. Other structs of modules the grader knows fail the call with `{:unsupported_struct, name}`; maps whose struct name the grader doesn't know arrive as plain maps.
 - The grader decodes a reply as the request's shape says: a stream only where the shape has `{:stream, element}`, with `element` carried to its items; a handle where it has `:handle` or inside `:value` parts; error reasons only as the stub reports them, with text fields (timeouts and crashes come from the host). Before decoding, it checks the reply's bytes: uncompressed, consumed exactly, data with the encoding's own atoms only, and within a term count and nesting depth, so that a compact reply can't make the grader build a large term. A reply over these limits, or that breaks the encoding or the shape anywhere (checked in full before a struct the grader doesn't accept fails the call), is rejected: the grader sends `rejectReply`, with a detail that tells the two apart.
-- In Prolog, unbound variables arrive as fresh variables, with sharing preserved as in `copy_term/2`. A `handle` keeps the original term in the session, including attributes such as CLP(FD) constraints.
 
 ## Grader libraries
 
@@ -375,43 +374,235 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 ### Prolog (`library(grader)`, planned)
 
-SWI-Prolog already has a `library(sandbox)`. The planned `student_call(Test, Goal)` runs the annotated goal in the student VM. It succeeds for each solution, asks the student VM to resume the goal on backtracking, and fails when the solutions are exhausted.
+#### Prolog submissions and isolation
 
-Put each output annotation directly where the variable occurs in the goal, as `Var@Shape`. Every variable that is unbound at call entry needs an annotation. Repeated occurrences refer to the same student variable and use a consistent shape. The library strips the annotations before running the goal and unifies the shaped bindings with the grader's variables for each answer. Bound inputs and existing handles can appear directly in the goal. Use `_@ignore` to discard an output. Declare `@` as `op(200, xfx, @)` so the annotations bind tightly inside compound arguments. For example, `R@value-S1@handle` represents one `-/2` term with two annotated arguments. [SWI-Prolog operator declarations](https://www.swi-prolog.org/pldoc/man?predicate=op/3)
+As with Elixir, a submission is one source file. Student imports use the standard-library modules bundled with SWI-Prolog. Student-supplied companion files can be supported when the submission format gains that capability for both runtimes. The manifest's `include` and `compileOnly` files belong to graders.
+
+A submission can declare its own module and export the assignment's entry predicates, for example `:- module(solution, [fib/2]).` The adapter also accepts a bare Prolog file and loads it into an adapter-assigned submission module. In that case the assignment's tests identify the entry predicates, and no export declaration is needed. A bare file can use directives such as `:- use_module(library(clpfd)).` The imports go into its submission module.
+
+For source loading, `load_files(Context:File, [imports([])])` gives a bare file its context and preserves the declared module of a module file. The adapter records the resulting submission module in the student artifact and resolves unqualified student goals there. Qualified goals can address libraries explicitly. Module scope defines predicate lookup, while Wasm and host isolation provide the security boundary. [SWI-Prolog source loading](https://www.swi-prolog.org/pldoc/man?section=consulting) · [SWI-Prolog module imports](https://www.swi-prolog.org/pldoc/man?section=import)
+
+Student directives and initialization goals run at the stages SWI-Prolog normally runs them. In particular, if the submission artifact is a Quick Load File (`.qlf`), loading it into a fresh VM can run directives and initialization again. The adapter captures diagnostics separately from the loader's result, since SWI-Prolog can report a syntax error and still produce a QLF. [SWI-Prolog Quick Load Files](https://www.swi-prolog.org/pldoc/man?section=qlf)
+
+At `reset`, `vm`, and `process` isolation, each test starts with fresh proof state, with dynamic clauses and tables in their post-load state. The adapter uses a fresh VM when it cannot restore that baseline. With `none`, the VM can retain student state, including edits to dynamic predicates, between tests. Cursors and handles belong to one test in every isolation mode.
+
+#### Compiling Prolog graders
+
+Test declarations use PlUnit's clause form and `forall(Generator)` option. The compiler passes each declaration to `grader:register_test/3`, which expands the generator in the build VM. The variables in a case name such as `fib(N)` identify its parameters. The optional `prepare(Goal)` runs in the build VM for each generated case before registration. A preparation goal must succeed without leaving a choice point. It can compute expected answers, test inputs, and plan metadata using helpers and a reference solution from `compileOnly`. [PlUnit test options](https://www.swi-prolog.org/pldoc/package/plunit)
 
 ```prolog
 :- use_module(library(grader)).
-:- op(200, xfx, @).
 
-:- test_case("fib(10)", [], T),
-   (  student_call(T, fib(10, X@value)), X == 55
-   -> test_pass(T)
-   ;  test_fail(T, "expected fib(10, 55)")
-   ).
+test(fib(N), [
+    forall(member(N, [0, 1, 10, 20])),
+    prepare(fib_reference:fib(N, Expected)),
+    true(Actual == Expected),
+    max_score(2),
+    required(true),
+    timeout("500ms")
+]) :-
+    student_call(fib(N, Actual)).
 
-:- test_case("solver keeps its state", [max_score(2), timeout("500ms"), grader_timeout("2s")], T),
-   (  student_call(T, new_solver(p1, S0@handle)),
-      student_call(T, step(S0, R@value-S1@handle)),
-      student_call(T, solutions(S1, N@value)),
-      R == progress, N == 3
-   -> test_pass(T)
-   ;  test_score(T, 1, "wrong state or count")
-   ).
-
-:- test_case("all paths", [], T),
-   findall(P, student_call(T, path(a, z, P@value)), Ps),
-   (  msort(Ps, [[a, b, z], [a, c, z]]) -> test_pass(T) ; test_fail(T, "wrong paths") ).
+test(paths, [set(Path == [[a,b,z], [a,c,z]])]) :-
+    student_call(path(a, z, Path)).
 ```
 
-The planned `timeout/1` and `grader_timeout/1` options accept duration strings for the student VM budget and the grader wall-clock budget, respectively.
+##### Collecting declarations
 
-Use normal Prolog control constructs to consume answers, such as `once/1` for the first answer and `findall/3` to collect them. A student-side engine can retain the goal's choice points between IPC requests. In the grader, `setup_call_cleanup/3` can release the engine when the query is exhausted, cut, or unwound by an exception. Student exceptions and sandbox failures surface as grader exceptions. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates), [cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup/3)
+While loading the grader script, a `term_expansion/2` hook turns each `test(Name, Options) :- Body` clause into a build-only declaration. The compiler starts with an empty declaration predicate so a grader can register all its cases in `build_tests/0`. Term expansion retains the source location for diagnostics and keeps the name, complete options list, and body in one term so variable identities survive. This is also where source-written `student_call` goals can capture anonymous-variable information. [SWI-Prolog term expansion](https://www.swi-prolog.org/pldoc/man?predicate=term_expansion%2F2)
+
+For example, the Fibonacci clause yields this declaration. The compiler also records its source location and the module context of its goals.
+
+```prolog
+test_declaration(
+    fib(N),
+    [forall(member(N, [0, 1, 10, 20])), prepare(fib_reference:fib(N, Expected)),
+     true(Actual == Expected),
+     max_score(2), required(true), timeout("500ms")],
+    student_call(fib(N, Actual))
+).
+```
+
+After the script finishes loading, the compiler visits declarations in source order and calls `register_test/3` once per declaration. The options carry the build module for generation and preparation, and the body carries the runtime module for the test.
+
+```prolog
+collect_tests(Build, Runtime) :-
+    forall(Build:test_declaration(Name, Options, Body),
+           grader:register_test(Name, Build:Options, Runtime:Body)).
+```
+
+In the Fibonacci example, `forall/1` binds `N`, and `prepare/1` binds `Expected` for that `N`. A missing oracle answer fails preparation for `fib(N)` instead of filtering that parameter out of the plan. `Actual` remains free and shared by the body and assertion. After collecting the declarations, the compiler calls an optional `build_tests/0` hook once to append custom cases.
+
+##### Registering tests directly
+
+`grader:register_test(?Name, :Options, :Body)` expands `forall(Generator)` when called. It registers one concrete case per solution, in order. A call without `forall(Generator)` prepares and registers one case. If the generator has zero solutions, the call adds zero cases. Before preparation, each generated name must be a string, atom, or ground term such as `fib(10)`. Within one registration, a repeated name is a build error. A generator that deliberately varies several inputs can include them all in the name, such as `path(From, To)`. Plan metadata such as `max_score`, `required`, and timeouts must have concrete values after preparation. The body may share free variables with the expectation, verdict term, or feedback.
+
+The meta-predicate declaration is `register_test(?, :, 0)`. The options' module qualifies the generator and preparation goals. The body's module qualifies the test at runtime. An imported call gets its default options module from the caller. An explicitly qualified call can pass `Build:Options` as the compiler does above. [SWI-Prolog module-sensitive arguments](https://www.swi-prolog.org/pldoc/man?section=metapred)
+
+```prolog
+build_tests :-
+    register_test(
+        large_fib(N),
+        [forall(member(N, [50, 100])), prepare(fib_reference:fib(N, Expected)),
+         true(Actual == Expected),
+         max_score(2), timeout("1s")],
+        grader:student_call(fib(N, Actual))
+    ).
+```
+
+Registration validates the prepared case and appends an independent copy of the body and runtime options to a build-local accumulator. It consumes `forall/1` and `prepare/1` during the build. The append survives backtracking through a generator. Each test run gets fresh copies of the shared variables. A preparation failure, exception, or leftover choice point fails grader compilation and identifies the case. A generator exception or a failing build hook also fails the build, so the coordinator receives only a complete plan.
+
+##### Building the runtime artifact
+
+After registration, the compiler emits a separate runtime module containing the registered test bodies, their runtime options, and the captured data. For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. The runtime module uses `library(grader)` and runtime helpers from `include`.
+
+If the artifact uses QLF, the compiler compiles the emitted runtime module and its runtime support in a fresh VM with those inputs alone. That is also where it checks statically known goal targets. Calls with a computed target resolve at runtime. Loading the artifact installs the registered tests. A test body runs when `runGrader` selects it. Public and hidden graders each produce their own artifact, and browsers receive the public artifacts.
+
+Each expanded case has its own `max_score`, `required`, `timeout` and `grader_timeout`, with the same plan semantics as for Elixir. `required(true)` requires the case to pass, and a numeric requirement sets the minimum score for that case. `timeout` bounds cumulative student VM execution and `grader_timeout` bounds grader wall time. The coordinator validates these settings and receives the complete plan before running a test.
+
+#### Calling Prolog submissions
+
+`grader:student_call(Goal)` uses the current test's student session. It sends bound terms as inputs and binds free variables from each answer. Repeated occurrences refer to the same student variable. The reply preserves sharing among terms copied by value and among terms kept together by handle. On backtracking the call resumes the same student query, and it fails on exhaustion. `grader:student_call(Goal, Options)` can override how individual variables are returned. For example, `student_call(solve(Input, Answer, State, _), [handle(State)])` transfers `Answer` by value and keeps `State` by handle. Existing handles can be passed as inputs to later goals.
+
+Use `handle(Var)` to keep a live binding in the student VM, `detached(Var)` to keep an independent copy of the answer's binding, or `ignore(Var)` to omit it from the reply. The mode applies to every occurrence of the same variable in the goal. The variable still participates normally in the student query. During source expansion the grader compiler uses SWI-Prolog's variable-name metadata to omit bare `_` outputs automatically in literal calls and fetch patterns. `_Trace` is a named variable and follows the ordinary binding rules. For goals constructed at runtime, `ignore(Var)` selects which variables to omit. [SWI-Prolog load context](https://www.swi-prolog.org/pldoc/man?predicate=prolog_load_context%2F2) · [SWI-Prolog variable syntax](https://www.swi-prolog.org/pldoc/man?section=syntax)
+
+The student stub reports whether each answer left a choice point, and the grader call mirrors it. The same relational call works with each way of checking or scoring a test.
+
+- `true(Actual == Expected)` requires the body to succeed without a choice point, then checks the binding. A leftover choice point fails the sandbox test. Stock PlUnit reports a warning. Checking the binding as an expectation lets the runner observe determinism before the comparison can backtrack through other answers.
+- `all(Actual == Expected)` compares the complete answer sequence, including order and duplicates. An expected list of length one checks for exactly one answer and permits a choice point whose remaining branches all fail.
+- `set(Actual == Expected)` compares distinct answers, ignoring order and duplicates.
+- `fail` expects normal exhaustion without an answer. `throws(Pattern)` uses PlUnit's `subsumes_term(Pattern, Exception)` check on an exception from the body. For an exception propagated from `student_call`, it matches the decoded exception term. [PlUnit exception tests](https://www.swi-prolog.org/pldoc/man?section=testerror)
+- [`verdict(Verdict)`](#prolog-feedback-and-partial-credit) runs a deterministic test body that binds `Verdict` to a verdict term.
+
+A student-side engine can retain the query's choice points between requests. The grader closes a cursor on exhaustion, cut, or exception, and test teardown releases any remaining cursors and handles. The host charges query operations to the same student execution budget. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates) · [SWI-Prolog cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup%2F3)
+
+The grader keeps the origin of a propagated student exception so an unexpected one can fail the test with student diagnostics. An unexpected exception in grader code is a grader error. An optional `on_exception(Handler)` on `student_call/2` closes the student query and runs `call(Handler, Exception)` in the grader VM. The handler's result becomes the call's result. It can bind a partial-credit verdict in the grader or propagate the exception to the enclosing test. The handler stays in the grader module that supplied it. Timeouts, crashes, and invalid replies retain their host outcomes and are outside both `throws(Pattern)` and the exception handler.
+
+#### Prolog feedback and partial credit
+
+For `true`, `all`, `set`, `fail`, and `throws` tests, a satisfied expectation earns the full score. A failed expectation earns zero and can produce a bounded diagnostic, such as the expected and actual binding, the first differing answer, or the leftover choice point.
+
+With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict` to a term. The `pass`, `fail`, and `score` terms follow [Elixir's scoring API](assignments.md#scoring), with an explicit feedback override available in Prolog.
+
+| Verdict term          | Effect                                     |
+| --------------------- | ------------------------------------------ |
+| `pass`                | Full credit                                |
+| `fail`                | Zero credit                                |
+| `fail(Text)`          | Zero credit with feedback                  |
+| `fail(none)`          | Zero credit with feedback suppressed       |
+| `score(Points)`       | An explicit score                          |
+| `score(Points, Text)` | An explicit score with feedback            |
+| `score(Points, none)` | An explicit score with feedback suppressed |
+
+`pass` uses the case's declared maximum. An ordinary body failure earns zero, and a leftover choice point fails the case with a determinism diagnostic. A successful body that leaves `Verdict` unbound or binds it to a malformed term is a grader error. The feedback argument in a verdict term accepts a string or the atom `none`.
+
+Feedback is selected in this order:
+
+1. A feedback argument in a verdict term takes precedence. A string supplies the message. The atom `none` suppresses both fallback text and generated feedback, so the `endTest` request omits the feedback field. With `max_score(2)`, `score(2, Text)` passes and preserves `Text`. This also applies when the score reaches the maximum after clamping or rounding.
+2. `feedback(Text)` supplies fallback text for a failure or a score below the maximum. The build generator can supply it, or a deterministic test body can bind it from observed results. A bare `pass`, a bare score that reaches the maximum, and a satisfied standard expectation carry no feedback.
+3. If the test supplies neither kind of message, the runner uses any generated diagnostic. Bare `fail` and `score(Points)` omit the feedback field in this case. `feedback(none)` suppresses generated feedback while preserving a message supplied in a verdict term.
+
+This example collects the complete answer sequence and awards two points for returning the exact bag of paths and one point for finding an expected path. An empty answer list fails silently. Other zero-credit answers use the fallback message.
+
+```prolog
+test(paths_with_partial_credit, [
+    max_score(2),
+    required(1),
+    verdict(Verdict),
+    feedback("No expected path was returned.")
+]) :-
+    Expected = [[a, b, z], [a, c, z]],
+    findall(Path, student_call(path(a, z, Path)), Paths),
+    msort(Paths, Sorted),
+    (   Sorted == Expected
+    ->  Verdict = pass
+    ;   Paths == []
+    ->  Verdict = fail(none)
+    ;   ( member(Actual, Paths), member(Wanted, Expected), Actual == Wanted )
+    ->  Verdict = score(1, "Found an expected path. Check for missing or extra answers.")
+    ;   Verdict = fail
+    ).
+```
+
+The Prolog grader sends `pass`, `fail`, or `score` through the existing `endTest` request, with one optional feedback string. The adapter uses the shared `roundScore` helper and the compiled case maximum to decide whether a bare score gets fallback feedback. The coordinator applies the same cap and micropoint rounding, then checks the required score. In the example, one point meets the requirement while the case's status remains `failed` because it earned less than its maximum. A student timeout, crash, or protocol failure takes precedence over a requested score. Feedback is part of the instructor's grading result. [Grader protocol](#grader-protocol-grader-vm--host) · [Grading results](#assignments-and-results)
+
+#### Prolog terms and handles
+
+The planned codec represents plain terms as bounded, tagged data. It distinguishes atoms, strings, numbers, and compound terms, and uses variable IDs shared across the whole answer. The grader validates the reply's tags, binding slots, term size, depth, and acyclicity before reconstructing terms. A plain unbound variable arrives as a fresh variable. An attributed variable in a by-value answer produces a transfer error. The grader can request a handle or ground the answer in the student VM.
+
+##### Known atoms and functors
+
+Student replies carry atom and functor names as text. The grader restores an atom or a compound with its original functor only when that atom or name-and-arity pair already exists in the grader. Comparisons such as `X == atom` and `X == functor(1, 2)` therefore work as written: loading those literals gives the grader `atom` and `functor/2` before the student call. A known atom name alone is insufficient to reconstruct a compound of an unfamiliar arity.
+
+An unknown atom becomes a grader value containing its name as a string, like Elixir's `%Sandbox.UnknownAtom{}`. An unknown functor becomes a grader value containing its name as a string and its decoded arguments. The argument bindings retain their variable sharing. The codec reserves the grader's representations for unknown names and escapes ordinary student compounds with those same names and arities. When the grader passes one of these values back to the student, the student stub reconstructs its original atom or compound in the student VM.
+
+Lookup compares wire strings with text obtained from existing entries. Converting an incoming string to an atom before checking would already intern the name. The decoder applies the usual size and depth limits to all replies. Decoding introduces no new atom or functor names in the grader, including when a grader VM is reused. [SWI-Prolog atom and functor lookup](https://www.swi-prolog.org/pldoc/man?section=examineprog)
+
+##### Live and detached handles
+
+For supported logical terms, a live handle follows its term's bindings and constraints on the current grader branch. Every answer updates the input handles and the handles that share their term graph, including when the call has zero output bindings. Backtracking past the answer restores the prior state before the grader asks the cursor for another answer. A cut keeps the current state when the cursor closes. Unification and constraint propagation take place in the student VM.
+
+For example, `aliased_answers/1` returns `[1-1, 2-2]`. Each choice for `X` also binds the term held by `Y`, even though the choice goal mentions only `X`. After `findall/3`, the final call checks that the two handles again refer to the same unbound student variable.
+
+```prolog
+aliased_answers(Answers) :-
+    student_call(X = Y, [handle(X), handle(Y)]),
+    findall(XValue-YValue,
+            ( student_call((member(X, [1, 2]), XValue = X)),
+              fetch(Y, YValue)
+            ),
+            Answers),
+    student_call((X == Y, var(Y))).
+```
+
+`grader:detach(Handle, Copy)` takes an independent handle to the term as it stands on the current branch, including its variable sharing and attributes. A `detached(Var)` output does this at the moment an answer is returned. Detached outputs from the same answer preserve sharing with one another and form a separate group from the live handles. A later query can refine that group independently. All handles are scoped to one test.
+
+`findall/3` copies the handle's internal attributed variable for each answer it collects. This gives each collected handle its own view of that answer's snapshot and preserves sharing between handles copied together. The original live handles follow the grader's backtracking. For example, `findall(Model, student_call(clpfd:labeling([], Model)), Handles)` collects independent handles to the labeled schedules while restoring the original model when enumeration finishes.
+
+##### Fetching and matching subterms
+
+`grader:fetch(H, Pattern, Options)` is a read-only match against the term currently held by `H`. `grader:fetch(H, Pattern)` uses the default transfer options. The grader sends a bounded pattern with literal values, compound nodes, and capture slots keyed by pattern variable identity. The student stub walks the held term using structural access and equality checks. Matching leaves the term and its attributes intact. Only the grader's pattern variables receive bindings, from the decoded reply.
+
+- Literals require the same value. Compound patterns require the same functor and arity, then match their arguments. An unbound student variable, including an attributed one, can fill a capture slot or match `_`.
+- A free pattern variable captures the corresponding subterm. Repeated occurrences require the subterms to be identical as in `==/2`, including variable identity for unbound variables. For example, `pair(A, A)` matches a held `pair(X, X)` and fails for a held `pair(X, Y)` with distinct unbound variables.
+- On success, the stub projects captures by value or as live or detached handles according to the call options. The usual by-value limits apply, including the transfer error for attributed variables. A live subterm handle joins the original handle's group. A mismatch fails without publishing captures.
+
+For example, `fetch(H, pair(a, Tail), [handle(Tail)])` succeeds only if the held pair already has `a` as its first field. The stub uses a dedicated matching operation. It reads children into fresh scratch variables and compares them directly, so matching invokes neither student unification hooks nor attribute projection hooks. Unifying in the student VM with `student_call(H = Pattern, Options)` is the operation for intentionally refining a kept term. [SWI-Prolog term comparison](https://www.swi-prolog.org/pldoc/man?section=compare) · [SWI-Prolog argument access](https://www.swi-prolog.org/pldoc/man?predicate=arg%2F3)
+
+A pattern in a student predicate argument participates in unification during the original call and can restrict its answers. Fetching a held result checks its shape after the call has produced an answer. A failed fetch can backtrack into that call and try a later answer. A test that must check every raw answer collects them before applying any pattern.
+
+```prolog
+pair_in_call(Key, Tail) :-
+    student_call(make_pair(pair(Key, Tail)), [handle(Tail)]).
+
+pair_from_answer(Key, Tail) :-
+    student_call(make_pair(Whole), [handle(Whole)]),
+    fetch(Whole, pair(Key, Tail), [handle(Tail)]).
+```
+
+A transfer option selects a free variable in the goal or fetch pattern by its identity at call entry. Conflicting modes for the same variable are a grader error. In `pair(A, B)` with `[handle(B)]`, the second field is kept even if both fields later become `1`. A separate output for the whole pair has its own transfer mode. Returning that whole pair by value copies both fields. The fetch pattern above exposes only the desired outputs, one by value and one by handle. [SWI-Prolog term comparison and unification](https://www.swi-prolog.org/pldoc/man?section=compare)
+
+##### Keeping handle state across queries
+
+The student VM stores immutable snapshots of groups of kept terms, with a slot for each handle. A handle carries its slot and a private grader-side attributed variable for the group's current snapshot. Each query gets its own working copy.
+
+1. When a query starts, the grader groups inputs by the identity of their current attributed variable. The stub copies all slots of each group together, including variable sharing and attributes. It copies distinct groups independently, even if they refer to the same stored snapshot. This lets two copies of a grader handle develop independently.
+2. On success, the stub records the updated input slots and any newly kept outputs. The grader validates the entire reply, then uses `put_attr/3` to advance the live groups. When a query combines groups, their attributes point to a shared variable for the new group and map their old slots into it. Later calls through either group then advance the shared state. Detached copies get a fresh attributed variable pointing to their captured snapshot.
+3. SWI-Prolog trails the attribute updates. If answer unification fails or the grader backtracks, the prior group state is restored. The suspended student engine resumes its own search from the query it opened with. The session retains published snapshots for handles that outlive a cursor. [SWI-Prolog attribute manipulation](https://www.swi-prolog.org/pldoc/man?section=attvar-predicates)
+
+Snapshots cover the logical terms and constraints reachable from their slots. Suspended choice points stay in the query engine, and database edits follow the student VM's isolation settings. A student global can also alias a held term through `b_setval/2`. Preserving that alias across calls would require the calls to share the live student engine context and unwind its bindings with the grader branch. That case remains open in the snapshot-based bridge design. [SWI-Prolog global variables](https://www.swi-prolog.org/pldoc/man?section=gvar)
+
+Tests can inspect a domain in the student VM with `fd_dom/2` and transfer the resulting plain term. Residual goals describe attributed variables, and restoring attributes from them requires executing goals. The codec keeps that constraint state in the student VM and transfers plain terms and handle references. [SWI-Prolog CLP(FD)](https://www.swi-prolog.org/pldoc/man?section=clpfd) · [SWI-Prolog attributed variables](https://www.swi-prolog.org/pldoc/man?section=attvar)
 
 ## Proof-of-concept findings
 
-The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP 29) under Node 26 on Linux, first in a single VM and then with a separate grader VM.
+### SWI-Prolog
+
+Native SWI-Prolog 11 probes confirmed that an engine answer with CLP(FD) attributes can be recorded and retrieved with its constraints intact. Fresh retrievals could be refined independently. A separate probe verified that backtracking restores earlier `put_attr/3` updates and that `findall/3` preserves sharing within an answer while copying each answer's attributed variables independently. A goal using `b_getval/2` could refine an aliased term in the engine that stored it. A separate engine could not see that global. A structural matching probe read subterms and checked sharing without invoking a custom attribute hook. Unifying a copy of the same term invoked the hook. A grader engine could yield a request from under `findall/3`, but yields from the setup and cleanup goals of `setup_call_cleanup/3` raised a permission error. Queuing a close locally in cleanup and flushing it from the grader engine worked in the probe. The bridge still needs verification in the pinned Wasm build. [SWI-Prolog engine yield restrictions](https://www.swi-prolog.org/pldoc/man?section=engine-predicates)
 
 ### Popcorn
+
+The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP 29) under Node 26 on Linux, first in a single VM and then with a separate grader VM.
 
 - **Popcorn 1.0 is real Erlang/OTP 29 and Elixir 1.20.4**, compiled to Wasm with Emscripten using pthreads and `PROXY_TO_PTHREAD`. The 0.x releases used AtomVM.
   - The runtime is 2.4 MB of Wasm (825 KB brotli-compressed) and ships prebuilt in the `@swmansion/popcorn` npm package.
@@ -476,7 +667,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 ## Open items
 
 - A JSON codec and value model for JS/TS graders, mapping each runtime's terms (atoms, tuples, compound terms).
-- swipl-wasm: memory capping at instantiation, filesystem setup, and how grader-side Prolog talks to the host.
+- swipl-wasm: pin and audit the build, verify memory capping and the grader bridge, and verify artifact loading for student files and generated runtime-only grader modules.
 - Popcorn: reducing the roughly 250 MB of per-VM overhead (fewer pthreads).
 - Host processes occasionally exited during a confined batch run in the container (once in about ten runs, without an OOM kill); not reproduced with `--debug` yet. Their jobs are now graded again (see `retried`), but the cause is unknown.
 - Telling an OOM kill of a job's sandbox host process (the submission's doing, now that the process is its own) apart from other host loss, to report it as exceeding the memory limit instead of retrying.
