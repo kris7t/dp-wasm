@@ -295,6 +295,22 @@ answers. The other expectation forms are `fail`, `throws(Pattern)`, and
 `verdict(Verdict)`. See the [Prolog grader design](architecture.md#prolog-librarygrader)
 for the expectation and feedback rules.
 
+Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.
+This lets you query and refine a term with CLP(FD) constraints across calls.
+`fetch(Handle, Pattern)` matches the held term and binds the pattern variables.
+Use `fetch/3` with `handle(Variable)` to keep a matching subterm. Bare `_`
+in a source-written call matches without transferring a value.
+
+```prolog
+test(first_field, [true(Key == k)]) :-
+    student_call(make_pair(Pair), [handle(Pair)]),
+    fetch(Pair, pair(Key, _)).
+```
+
+Handles follow refinements on the current grader branch. Backtracking
+restores earlier bindings. Use `detach(Handle, Copy)` or a `detached(Variable)`
+output to work on an independent snapshot. Handles are valid within one test.
+
 ## Verdicts
 
 Each grader, and the job as a whole, gets a verdict:

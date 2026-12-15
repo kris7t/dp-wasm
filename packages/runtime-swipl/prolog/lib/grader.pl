@@ -1,6 +1,6 @@
 :- module(grader, [register_test/3]).
 
-:- reexport(grader_bridge, [student_call/1, student_call/2]).
+:- reexport(grader_bridge, [student_call/1, student_call/2, fetch/2, fetch/3, detach/2]).
 
 :- use_module(library(apply), [maplist/3]).
 :- use_module(library(error), [must_be/2]).
@@ -12,6 +12,31 @@
 
 :- thread_local registration_open/0, registered_batch/1.
 :- multifile prolog:error_message//1.
+:- multifile user:goal_expansion/2.
+
+expand_transfer_goal(Goal, Expanded) :-
+    nonvar(Goal),
+    transfer_goal(Goal, Term, Expanded, Caller, Anonymous),
+    prolog_load_context(module, Caller),
+    predicate_property(Caller:Goal, imported_from(dp_swipl_grader)),
+    prolog_load_context(variable_names, Names),
+    term_variables(Term, Vars),
+    include(anonymous(Names), Vars, Anonymous),
+    Anonymous \== [].
+
+transfer_goal(student_call(Goal), Goal, Expanded, Caller, Anonymous) :-
+    transfer_goal(student_call(Goal, []), Goal, Expanded, Caller, Anonymous).
+transfer_goal(student_call(Goal, Options), Goal,
+              dp_swipl_grader:student_call_ignoring(Goal, Caller:Options, Anonymous),
+              Caller, Anonymous).
+transfer_goal(fetch(Handle, Pattern), Pattern, Expanded, Caller, Anonymous) :-
+    transfer_goal(fetch(Handle, Pattern, []), Pattern, Expanded, Caller, Anonymous).
+transfer_goal(fetch(Handle, Pattern, Options), Pattern,
+              dp_swipl_grader:fetch_ignoring(Handle, Pattern, Options, Anonymous),
+              _, Anonymous).
+
+anonymous(Names, Var) :-
+    \+ (member(_=Named, Names), Named == Var).
 
 %!  register_test(?Name, :Options, :Body) is det.
 %
@@ -195,3 +220,7 @@ prolog:error_message(grader_prepare(failed)) -->
     ['The preparation goal failed.'].
 prolog:error_message(grader_prepare(nondeterministic)) -->
     ['The preparation goal left a choice point.'].
+
+% Use reader metadata to distinguish bare _ from a named singleton.
+user:goal_expansion(Goal, Expanded) :-
+    grader:expand_transfer_goal(Goal, Expanded).

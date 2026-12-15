@@ -1,59 +1,110 @@
 :- module(dp_swipl_grader,
-          [ student_call/1, student_call/2, start/1, start_result/1,
+          [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2,
+            start/1, start_result/1,
             body_status/2, first/1, resume/2, stop/0 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io).
 :- use_module(bridge_term).
+:- use_module(bridge_handles).
 
-:- meta_predicate student_call(+, :), start(0), start_result(1), body_status(0, -).
+:- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
+                  start(0), start_result(1), body_status(0, -).
 :- thread_local running_engine/1.
 
 student_call(Goal) :-
     student_call(Goal, []).
 
 student_call(Goal, QualifiedOptions) :-
+    student_call_ignoring(Goal, QualifiedOptions, []).
+
+student_call_ignoring(Goal, QualifiedOptions, Ignored) :-
     must_be(callable, Goal),
     strip_module(QualifiedOptions, Caller, Options),
-    term_variables(Goal, Vars),
-    call_options(Options, Vars, Slots, Selected, Handler),
-    encode_term(grader, Goal, Tokens),
-    exchange(["open", Tokens, Slots], ["opened", Id]),
+    encode_term(goal, Goal, Tokens, Vars, Groups),
+    call_options(Options, Handler, Transfer),
+    transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
+    maplist(group_snapshot, Groups, Snapshots),
+    exchange(["open", Tokens, Slots, Snapshots], ["opened", Id]),
     State = cursor(Id, open),
     setup_call_cleanup(
         true,
-        answers(State, Selected, Caller, Handler),
+        answers(State, Selected, Groups, Caller, Handler),
         queue_close(State)).
 
-call_options(Options, Vars, Slots, Selected, Handler) :-
-    must_be(list, Options),
-    maplist(check_call_option(Vars), Options),
-    (   selectchk(on_exception(Goal), Options, Rest)
-    ->  (   memberchk(on_exception(_), Rest)
-        ->  throw(error(domain_error(student_call_options, Options), _))
-        ;   Handler = handler(Goal)
-        )
-    ;   Handler = none
-    ),
-    select_slots(Vars, Options, 0, Slots, Selected).
+fetch(Handle, Pattern) :-
+    fetch(Handle, Pattern, []).
 
-check_call_option(Vars, Option) :-
-    (   nonvar(Option),
-        (   Option = ignore(Var), member_identical(Var, Vars)
-        ;   Option = on_exception(Handler), callable(Handler)
-        )
-    ->  true
-    ;   throw(error(domain_error(student_call_option, Option), _))
+fetch(Handle, Pattern, Options) :-
+    fetch_ignoring(Handle, Pattern, Options, []).
+
+fetch_ignoring(Handle, Pattern, Options, Ignored) :-
+    handle_group(Handle, Slot, Group),
+    Group = group(_, Snapshot, _),
+    encode_term(grader, Pattern, Tokens, Vars, _),
+    transfer_slots(Options, Ignored, Vars, Slots, Selected),
+    exchange(["fetch", Snapshot, Slot, Tokens, Slots], Reply),
+    (   Reply = ["matched", Values, Live, Detached]
+    ->  bind_answer(Selected, [Group], Values, Live, Detached)
+    ;   Reply = ["mismatch"]
+    ->  fail
+    ;   Reply = ["fetch_error"]
+    ->  throw_student(error(student_term_transfer, _))
+    ;   throw(error(swipl_term_protocol, _))
     ).
 
-select_slots([], _, _, [], []).
-select_slots([Var|Vars], Options, Index, Slots, Selected) :-
-    (   member(ignore(Ignored), Options), Ignored == Var
+group_snapshot(group(_, Snapshot, _), Snapshot).
+
+call_options(Options, Handler, Transfer) :-
+    must_be(list, Options),
+    partition(exception_option, Options, Handlers, Transfer),
+    (   Handlers == []
+    ->  Handler = none
+    ;   Handlers = [on_exception(Goal)], callable(Goal)
+    ->  Handler = handler(Goal)
+    ;   throw(error(domain_error(student_call_options, Options), _))
+    ).
+
+exception_option(Option) :-
+    nonvar(Option),
+    Option = on_exception(_).
+
+transfer_slots(Options, Ignored, Vars, Slots, Selected) :-
+    must_be(list, Options),
+    maplist(check_transfer_option(Vars), Options),
+    select_slots(Vars, Options, Ignored, 0, Slots, Selected).
+
+check_transfer_option(Vars, Option) :-
+    (   nonvar(Option),
+        transfer_option(Option, Var, _),
+        member_identical(Var, Vars)
+    ->  true
+    ;   throw(error(domain_error(student_transfer_option, Option), _))
+    ).
+
+transfer_option(ignore(Var), Var, "ignore").
+transfer_option(handle(Var), Var, "live").
+transfer_option(detached(Var), Var, "detached").
+
+select_slots([], _, _, _, [], []).
+select_slots([Var|Vars], Options, Ignored, Index, Slots, Selected) :-
+    (   member_identical(Var, Ignored)
+    ->  Unique = ["ignore"]
+    ;   findall(Mode, (member(Option, Options), transfer_option(Option, V, Mode), V == Var), Modes),
+        sort(Modes, Unique)
+    ),
+    (   Unique = ["ignore"]
     ->  Slots = Rest, Selected = Tail
-    ;   Slots = [Index|Rest], Selected = [Var|Tail]
+    ;   (   Unique == []
+        ->  Mode = "value"
+        ;   Unique = [Mode]
+        ->  true
+        ;   throw(error(domain_error(student_transfer_modes, Unique), _))
+        ),
+        Slots = [[Index, Mode]|Rest], Selected = [Mode-Var|Tail]
     ),
     Next is Index + 1,
-    select_slots(Vars, Options, Next, Rest, Tail).
+    select_slots(Vars, Options, Ignored, Next, Rest, Tail).
 
 member_identical(Var, [First|Rest]) :-
     (   Var == First
@@ -61,20 +112,19 @@ member_identical(Var, [First|Rest]) :-
     ;   member_identical(Var, Rest)
     ).
 
-answers(State, Selected, Module, Handler) :-
+answers(State, Selected, Groups, Module, Handler) :-
     State = cursor(Id, _),
     exchange(["next", Id], Reply),
-    (   Reply = ["answer", Id, "more", Tokens]
-    ->  decode_bindings(Tokens, Selected, Bindings),
-        ( Selected = Bindings ; answers(State, Selected, Module, Handler) )
+    (   Reply = ["answer", Id, "more", Tokens, Live, Detached]
+    ->  ( bind_answer(Selected, Groups, Tokens, Live, Detached)
+        ; answers(State, Selected, Groups, Module, Handler) )
     ;   nb_setarg(2, State, closed),
-        terminal_answer(Reply, Id, Selected, Module, Handler)
+        terminal_answer(Reply, Id, Selected, Groups, Module, Handler)
     ).
 
-terminal_answer(Reply, Id, Selected, Module, Handler) :-
-    (   Reply = ["answer", Id, "last", Tokens]
-    ->  decode_bindings(Tokens, Selected, Bindings),
-        Selected = Bindings
+terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
+    (   Reply = ["answer", Id, "last", Tokens, Live, Detached]
+    ->  bind_answer(Selected, Groups, Tokens, Live, Detached)
     ;   Reply = ["exhausted", Id]
     ->  fail
     ;   Reply = ["exception", Id, Tokens]
@@ -100,12 +150,46 @@ throw_student(Exception) :-
         throw(Exception),
         nb_delete(dp_swipl_raising_student)).
 
-decode_bindings(Tokens, Selected, Bindings) :-
+bind_answer(Selected, Groups, Tokens, Live, Detached) :-
     decode_term(grader, Tokens, Bindings),
-    (   is_list(Bindings), same_length(Selected, Bindings)
+    widths(Groups, Selected, Previous, LiveWidth, DetachedWidth),
+    (   Live == @(null)
     ->  true
-    ;   throw(error(swipl_term_protocol, _))
-    ).
+    ;   merge_groups(Groups, Live, LiveWidth, LiveCell)
+    ),
+    (   Detached == @(null)
+    ->  true
+    ;   new_group(Detached, DetachedWidth, DetachedCell)
+    ),
+    bind_outputs(Selected, Bindings, LiveCell, Previous, DetachedCell, 0).
+
+widths(Groups, Selected, Previous, LiveWidth, DetachedWidth) :-
+    foldl(add_width, Groups, 0, Previous),
+    count_mode(Selected, "live", NewLive),
+    count_mode(Selected, "detached", DetachedWidth),
+    LiveWidth is Previous + NewLive.
+
+add_width(group(_, _, Width), Total, Sum) :-
+    Sum is Total + Width.
+
+count_mode(Selected, Mode, Count) :-
+    include(mode_is(Mode), Selected, Matching),
+    length(Matching, Count).
+
+mode_is(Mode, Mode-_).
+
+bind_outputs([], [], _, _, _, _).
+bind_outputs(["value"-Var|Selected], [Value|Bindings], Live, L, Detached, D) :-
+    Var = Value,
+    bind_outputs(Selected, Bindings, Live, L, Detached, D).
+bind_outputs(["live"-Var|Selected], Bindings, Live, L, Detached, D) :-
+    make_handle(Live, L, Var),
+    Next is L+1,
+    bind_outputs(Selected, Bindings, Live, Next, Detached, D).
+bind_outputs(["detached"-Var|Selected], Bindings, Live, L, Detached, D) :-
+    make_handle(Detached, D, Var),
+    Next is D+1,
+    bind_outputs(Selected, Bindings, Live, L, Detached, Next).
 
 exchange(Request, Reply) :-
     flush_closes,
@@ -136,11 +220,13 @@ start(Goal) :-
 
 start_result(Goal) :-
     stop,
-    engine_create(Message, run(Goal, Message), Engine),
+    flag(dp_swipl_handle_session, Session, Session+1),
+    engine_create(Message, run(Goal, Session, Message), Engine),
     assertz(running_engine(Engine)).
 
-run(Goal, ["done", Result]) :-
+run(Goal, Session, ["done", Result]) :-
     nb_setval(dp_swipl_closes, []),
+    start_handles(Session),
     catch(call(Goal, Result), Exception, error_result(Exception, Result)),
     flush_closes.
 

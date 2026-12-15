@@ -30,7 +30,10 @@ case_module(compiled_case(_, _, Module:_, _, _), Module) :-
 
 import_grader(Module) :-
     Module:import(grader:student_call/1),
-    Module:import(grader:student_call/2).
+    Module:import(grader:student_call/2),
+    Module:import(grader:fetch/2),
+    Module:import(grader:fetch/3),
+    Module:import(grader:detach/2).
 
 load_support(Input) :-
     parse_message(Input, Files),

@@ -84,11 +84,23 @@ load_error(warning, goal_failed(directive, _)).
 
 expand_test((test(Name, Options) :- Body),
             [ (:- discontiguous('$dp_test_declaration'/4)),
-              '$dp_test_declaration'(source(File, Line), Name, Options, Body)
+              '$dp_test_declaration'(source(File, Line), Name, ExpandedOptions, Expanded)
             ]) :-
     source_location(Path, Line),
     compiling_script(Path),
-    file_base_name(Path, File).
+    file_base_name(Path, File),
+    prolog_load_context(module, Module),
+    Module:expand_goal(Body, Expanded),
+    (   is_list(Options)
+    ->  maplist(expand_test_option(Module), Options, ExpandedOptions)
+    ;   ExpandedOptions = Options
+    ).
+
+expand_test_option(Module, Option, Expanded) :-
+    (   nonvar(Option), Option = true(Goal)
+    ->  Module:expand_goal(Goal, Check), Expanded = true(Check)
+    ;   Expanded = Option
+    ).
 
 script_module(File, Module) :-
     (   module_property(Declared, file(File))

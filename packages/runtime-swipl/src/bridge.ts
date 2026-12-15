@@ -10,13 +10,13 @@ const DEPTH_LIMIT = 64;
 // Allow two UTF-16 units per Prolog character and six JSON bytes per unit.
 const RESULT_BYTES = 3 * MAX_TEXT * 2 * 6 + 256;
 
-const Cursor = z.int().nonnegative();
+const Id = z.int().nonnegative();
 const Slot = z
   .int()
   .min(0)
   .max(NODE_LIMIT - 1);
 const Text = z.string().refine((value) => value.isWellFormed());
-const Token = z.union([
+const ValueToken = z.union([
   z.tuple([z.literal("var"), Slot]),
   z.tuple([z.literal("nil")]),
   z.tuple([z.literal("string"), Text]),
@@ -24,44 +24,70 @@ const Token = z.union([
   z.tuple([z.literal("atom"), Text]),
   z.tuple([z.literal("compound"), Text, z.int().min(1).max(64)]),
 ]);
-type Token = z.infer<typeof Token>;
+type ValueToken = z.infer<typeof ValueToken>;
+const GoalToken = z.union([ValueToken, z.tuple([z.literal("ref"), Slot, Id])]);
+type GoalToken = z.infer<typeof GoalToken>;
 
-const Term = z
-  .array(Token)
-  .min(1)
-  .max(NODE_LIMIT)
-  .refine((tokens) => {
-    const remaining = [1];
-    for (const token of tokens) {
-      while (remaining.at(-1) === 0) remaining.pop();
-      const depth = remaining.length;
-      const count = remaining[depth - 1];
-      if (count === undefined || depth > DEPTH_LIMIT) return false;
-      remaining[depth - 1] = count - 1;
-      if (token[0] === "compound") remaining.push(token[2]);
-    }
-    return remaining.every((count) => count === 0);
-  });
+const Term = z.array(ValueToken).min(1).max(NODE_LIMIT).refine(termShape);
+const Goal = z.array(GoalToken).min(1).max(NODE_LIMIT).refine(termShape);
+
+function termShape(tokens: GoalToken[]): boolean {
+  const remaining = [1];
+  for (const token of tokens) {
+    while (remaining.at(-1) === 0) remaining.pop();
+    const depth = remaining.length;
+    const count = remaining[depth - 1];
+    if (count === undefined || depth > DEPTH_LIMIT) return false;
+    remaining[depth - 1] = count - 1;
+    if (token[0] === "compound") remaining.push(token[2]);
+  }
+  return remaining.every((count) => count === 0);
+}
+
+const Slots = z.array(z.tuple([Slot, z.enum(["value", "live", "detached"])])).max(NODE_LIMIT);
+type Slots = z.infer<typeof Slots>;
+
+function checkSlots(tokens: GoalToken[], slots: Slots): boolean {
+  const vars = new Set(tokens.flatMap((token) => (token[0] === "var" ? [token[1]] : [])));
+  return slots.every(([id]) => vars.delete(id));
+}
 
 const Request = z.union([
-  z.tuple([z.literal("open"), Term, z.array(Slot).max(NODE_LIMIT)]),
-  z.tuple([z.literal("next"), Cursor]),
-  z.tuple([z.literal("close"), Cursor]),
+  z
+    .tuple([z.literal("open"), Goal, Slots, z.array(Id).max(NODE_LIMIT)])
+    .refine(([, goal, slots, groups]) => {
+      const inputs = new Set(goal.flatMap((token) => (token[0] === "ref" ? [token[1]] : [])));
+      return (
+        groups.every((_, index) => inputs.delete(index)) &&
+        inputs.size === 0 &&
+        checkSlots(goal, slots)
+      );
+    }),
+  z.tuple([z.literal("next"), Id]),
+  z.tuple([z.literal("close"), Id]),
+  z
+    .tuple([z.literal("fetch"), Id, Id, Term, Slots])
+    .refine(([, , , pattern, slots]) => checkSlots(pattern, slots)),
 ]);
 type Request = z.infer<typeof Request>;
 
+const Bindings = Term.refine((tokens) => bindingCount(tokens) !== undefined);
 const Reply = z.union([
-  z.tuple([z.literal("opened"), Cursor]),
+  z.tuple([z.literal("opened"), Id]),
   z.tuple([
     z.literal("answer"),
-    Cursor,
+    Id,
     z.enum(["more", "last"]),
-    Term.refine((tokens) => bindingCount(tokens) !== undefined),
+    Bindings,
+    Id.nullable(),
+    Id.nullable(),
   ]),
-  z.tuple([z.literal("exhausted"), Cursor]),
-  z.tuple([z.literal("exception"), Cursor, Term]),
-  z.tuple([z.literal("transfer_error"), Cursor]),
-  z.tuple([z.literal("closed"), Cursor]),
+  z.tuple([z.literal("exhausted"), Id]),
+  z.tuple([z.literal("exception"), Id, Term]),
+  z.tuple([z.literal("transfer_error"), Id]),
+  z.tuple([z.literal("closed"), Id]),
+  z.tuple([z.literal("matched"), Bindings, Id.nullable(), Id.nullable()]),
+  z.tuple([z.enum(["mismatch", "fetch_error"])]),
 ]);
 type Reply = z.infer<typeof Reply>;
 
@@ -106,19 +132,20 @@ export async function runSwiplGrader(
   callStudent: (request: Uint8Array) => Promise<Uint8Array>,
   payloadBytes: number,
 ): Promise<SwiplBridgeResult> {
-  const cursors = new Map<number, number>();
+  const state: Session = { cursors: new Map(), snapshots: new Map() };
   const eventBytes = Math.max(payloadBytes + 16, RESULT_BYTES);
   try {
     let bytes = grader.firstGraderEvent(eventBytes);
     for (;;) {
       const event = decode(bytes, Event, "grader event", eventBytes);
       if (event[0] === "done") {
-        if (cursors.size !== 0) throw new Error("SWI-Prolog grader left student cursors open");
+        if (state.cursors.size !== 0)
+          throw new Error("SWI-Prolog grader left student cursors open");
         return event[1];
       }
       const request = event[1];
       const replyBytes = await callStudent(encode(request, payloadBytes));
-      const reply = acceptReply(request, replyBytes, payloadBytes, cursors);
+      const reply = acceptReply(request, replyBytes, payloadBytes, state);
       bytes = grader.resumeGrader(reply, eventBytes);
     }
   } finally {
@@ -130,12 +157,11 @@ function acceptReply(
   request: Request,
   bytes: Uint8Array,
   limit: number,
-  cursors: Map<number, number>,
+  state: Session,
 ): Uint8Array {
   try {
     const reply = decode(bytes, Reply, "student reply", limit);
-    checkReply(request, reply);
-    trackCursor(cursors, request, reply);
+    checkReply(request, reply, state);
     // Re-encode validated arrays before the Prolog JSON parser sees them.
     // This also normalizes alternate JSON spellings of cursor integers.
     return encode(reply, limit);
@@ -155,23 +181,25 @@ export function callSwiplStudent(
   return student.stepStudent(encode(request, payloadBytes), payloadBytes);
 }
 
-function trackCursor(cursors: Map<number, number>, request: Request, reply: Reply): void {
-  const id = reply[1];
-  if (request[0] === "open") {
-    if (cursors.has(id)) throw new Error("SWI-Prolog student reused an open cursor");
-    cursors.set(id, request[2].length);
-    return;
-  }
-  const count = cursors.get(id);
-  if (count === undefined) throw new Error("SWI-Prolog replied for an unknown cursor");
-  if (reply[0] === "answer" && bindingCount(reply[3]) !== count) {
-    throw new Error("SWI-Prolog student returned the wrong number of bindings");
-  }
-  if (reply[0] !== "answer" || reply[2] === "last") cursors.delete(id);
+interface AnswerShape {
+  value: number;
+  live: number;
+  detached: number;
+}
+
+interface Session {
+  cursors: Map<number, AnswerShape>;
+  snapshots: Map<number, number>;
+}
+
+function answerShape(slots: Slots): AnswerShape {
+  const counts = { value: 0, live: 0, detached: 0 };
+  for (const [, mode] of slots) counts[mode]++;
+  return counts;
 }
 
 /** Counts the elements of the prefix-encoded Prolog list of bindings. */
-function bindingCount(tokens: Token[]): number | undefined {
+function bindingCount(tokens: ValueToken[]): number | undefined {
   let index = 0;
   let count = 0;
   for (;;) {
@@ -190,19 +218,92 @@ function bindingCount(tokens: Token[]): number | undefined {
   }
 }
 
-function checkReply(request: Request, reply: Reply): void {
+function checkReply(request: Request, reply: Reply, state: Session): void {
+  const { cursors, snapshots } = state;
   switch (request[0]) {
-    case "open":
-      if (reply[0] === "opened") return;
+    case "open": {
+      if (reply[0] !== "opened") break;
+      const [, id] = reply;
+      if (cursors.has(id)) throw new Error("SWI-Prolog student reused an open cursor");
+      const [, goal, slots, groups] = request;
+      const widths = groups.map((snapshot) => snapshotWidth(snapshots, snapshot));
+      for (const token of goal) {
+        if (token[0] === "ref") checkHandleSlot(widths[token[1]], token[2]);
+      }
+      const shape = answerShape(slots);
+      shape.live += widths.reduce((total, width) => total + width, 0);
+      cursors.set(id, shape);
+      return;
+    }
+    case "next": {
+      const [, id] = request;
+      if (reply[1] !== id) break;
+      const shape = cursors.get(id);
+      if (shape === undefined) throw new Error("SWI-Prolog replied for an unknown cursor");
+      switch (reply[0]) {
+        case "answer":
+          checkAnswer(shape, reply[3], reply[4], reply[5], snapshots);
+          if (reply[2] === "last") cursors.delete(id);
+          return;
+        case "exhausted":
+        case "exception":
+        case "transfer_error":
+          cursors.delete(id);
+          return;
+      }
       break;
-    case "next":
-      if (reply[1] === request[1] && reply[0] !== "opened" && reply[0] !== "closed") return;
+    }
+    case "close": {
+      if (reply[0] === "closed" && reply[1] === request[1] && cursors.delete(reply[1])) return;
       break;
-    case "close":
-      if (reply[0] === "closed" && reply[1] === request[1]) return;
+    }
+    case "fetch": {
+      const [, snapshot, slot, , slots] = request;
+      const width = snapshotWidth(snapshots, snapshot);
+      checkHandleSlot(width, slot);
+      if (reply[0] === "mismatch" || reply[0] === "fetch_error") return;
+      if (reply[0] === "matched") {
+        const shape = answerShape(slots);
+        if (shape.live > 0) shape.live += width;
+        checkAnswer(shape, reply[1], reply[2], reply[3], snapshots);
+        return;
+      }
       break;
+    }
   }
   throw new Error("SWI-Prolog reply does not match the request");
+}
+
+function snapshotWidth(snapshots: Map<number, number>, snapshot: number): number {
+  const width = snapshots.get(snapshot);
+  if (width === undefined) throw new Error("SWI-Prolog requested an unknown snapshot");
+  return width;
+}
+
+function checkHandleSlot(width: number | undefined, slot: number): void {
+  if (width === undefined || slot >= width)
+    throw new Error("SWI-Prolog requested an unknown handle slot");
+}
+
+function checkAnswer(
+  shape: AnswerShape,
+  values: ValueToken[],
+  live: number | null,
+  detached: number | null,
+  snapshots: Map<number, number>,
+): void {
+  if (bindingCount(values) !== shape.value)
+    throw new Error("SWI-Prolog student returned the wrong number of bindings");
+  if (
+    (live === null) !== (shape.live === 0) ||
+    (detached === null) !== (shape.detached === 0) ||
+    (live !== null && (live === detached || snapshots.has(live))) ||
+    (detached !== null && snapshots.has(detached))
+  ) {
+    throw new Error("SWI-Prolog student returned invalid snapshots");
+  }
+  if (live !== null) snapshots.set(live, shape.live);
+  if (detached !== null) snapshots.set(detached, shape.detached);
 }
 
 function decode<T>(bytes: Uint8Array, schema: z.ZodType<T>, name: string, limit: number): T {

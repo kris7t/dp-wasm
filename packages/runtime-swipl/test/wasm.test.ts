@@ -188,12 +188,20 @@ void describe("SWI-Prolog Wasm", () => {
     const { grader } = await bridgeInstances(runtime);
     for (const [reply, expected] of [
       [
-        '["answer",0,"last",[["atom",{"dp_untrusted_json_key":"x"}]]]',
+        '["answer",0,"last",[["atom",{"dp_untrusted_json_key":"x"}]],null,null]',
         /invalid SWI-Prolog student reply/,
       ],
-      ['["answer",1,"last",[["nil"]]]', /reply does not match/],
-      ['["answer",0,"last",[["nil"]]]', /wrong number of bindings/],
-      ['["answer",0,"last",[["compound","x",1]]]', /invalid SWI-Prolog student reply/],
+      ['["answer",1,"last",[["nil"]],null,null]', /reply does not match/],
+      ['["answer",0,"last",[["nil"]],null,null]', /wrong number of bindings/],
+      ['["answer",0,"last",[["compound","x",1]],null,null]', /invalid SWI-Prolog student reply/],
+      [
+        '["answer",0,"last",[["compound","[|]",2],["ref",0,0],["nil"]],null,null]',
+        /invalid SWI-Prolog student reply/,
+      ],
+      [
+        '["answer",0,"last",[["compound","[|]",2],["number","42"],["nil"]],12,null]',
+        /returned invalid snapshots/,
+      ],
       [" ".repeat(payloadBytes + 1), /student reply exceeds its limit/],
     ] as const) {
       assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:det)."), true);
@@ -209,6 +217,35 @@ void describe("SWI-Prolog Wasm", () => {
       ),
       true,
     );
+  });
+
+  void it("keeps live aliases, detached copies and CLP(FD) snapshots across branching calls", async () => {
+    const { grader, student, callStudent } = await bridgeInstances(runtime);
+    for (const name of [
+      "handle_branches",
+      "handle_merge",
+      "handle_detach",
+      "handle_clpfd",
+      "handle_cycle",
+      "handle_fetch",
+      "escaped_handle",
+    ]) {
+      assert.equal(grader.module.prolog.call(`dp_swipl_grader:start(cases:${name}).`), true);
+      assert.deepEqual(
+        await runSwiplGrader(grader.bridge, callStudent, payloadBytes),
+        ["passed"],
+        name,
+      );
+      assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, name);
+      student.bridge.finishStudentSession();
+      assert.equal(
+        student.module.prolog.call(
+          "\\+ dp_swipl_handles:snapshot(_, _), \\+ recorded(dp_swipl_snapshot, _, _).",
+        ),
+        true,
+        name,
+      );
+    }
   });
 
   void it("lets a student use file I/O while exchanging UTF-8 messages", async () => {
@@ -261,8 +298,12 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
-        'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_)).',
+        'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_Named)).',
         verdict({ kind: "fail" }, "Could not transfer the answer."),
+      ],
+      [
+        "test(wildcard, []) :- findall(ok, student_call(attributed(_)), [ok]).",
+        verdict({ kind: "pass" }),
       ],
       [
         "test(rethrows, []) :- student_call(raises, [on_exception(throw)]).",
@@ -432,6 +473,7 @@ async function bridgeInstances(runtime: SwiplWasm) {
       ":- module(solution, []).",
       ":- use_module(library(clpfd)).",
       ":- dynamic cleaned/0.",
+      ":- dynamic hook_ran/0.",
       "one(42).",
       "tricky(ok).",
       "tricky(_) :- fail.",
@@ -441,6 +483,10 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "watched(X) :- setup_call_cleanup(true, choices(X), assertz(cleaned)).",
       "raises :- throw(dp_test_exception(3)).",
       "attributed(X) :- X in 1..5.",
+      "model(pair(X,Y)) :- X in 1..3, Y #= X+1.",
+      "with_attr(pair(X,X), pair(X,_)) :- put_attr(X, solution, marker).",
+      "attr_unify_hook(marker, _) :- assertz(hook_ran), fail.",
+      "fake_handle('$dp_handle'(_, 0)).",
       "save(File, Text) :- setup_call_cleanup(open(File, write, S, [encoding(utf8)]), format(S, '~s', [Text]), close(S)).",
       "restore(File, Text) :- read_file_to_string(File, Text, [encoding(utf8)]).",
       "big_text(Text) :- format(string(Text), '~70000c', [120]).",
@@ -473,12 +519,46 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "throws :- catch(student_call(raises), dp_test_exception(3), true).",
       "handler :- student_call(raises, [on_exception(check_exception(Value))]), Value == 3.",
       "check_exception(Value, dp_test_exception(Value)).",
-      "attributed :- catch(student_call(attributed(_)), error(student_term_transfer, _), true).",
+      "attributed :- catch(student_call(attributed(_Named)), error(student_term_transfer, _), true).",
       "ignored_attributed :- student_call(attributed(X), [ignore(X)]), var(X).",
+      "handle_branches :-",
+      "    student_call(X = Y, [handle(X), handle(Y)]),",
+      "    findall(V-W-Y, (student_call((member(X, [1,2]), V = X)), fetch(Y, W)),",
+      "            [1-1-Saved1, 2-2-Saved2]),",
+      "    fetch(Saved1, 1), fetch(Saved2, 2), student_call((X == Y, var(Y))),",
+      "    \\+ (student_call(X = 99), fail), student_call(var(Y)),",
+      "    once(student_call(member(X, [7,8]))), fetch(Y, 7).",
+      "handle_merge :-",
+      "    student_call(A = B, [handle(A), handle(B)]),",
+      "    student_call(C = D, [handle(C), handle(D)]),",
+      "    findall(B-D, student_call(A = C), [B1-D1]),",
+      "    student_call(B1 = 9), fetch(D1, 9), student_call((var(B), var(D), B \\== D)),",
+      "    student_call(A = C), student_call(C = 17), fetch(B, 17), fetch(D, 17).",
+      "handle_detach :-",
+      "    student_call((A = B, B = C), [handle(A), detached(B), detached(C)]),",
+      "    student_call(B = 3), fetch(C, 3), student_call(var(A)),",
+      "    detach(A, Copy), student_call(Copy = 4), fetch(Copy, 4), student_call(var(A)).",
+      "handle_clpfd :-",
+      "    student_call(model(M), [handle(M)]),",
+      "    fetch(M, pair(L,R), [handle(L), handle(R)]),",
+      "    student_call(clpfd:fd_dom(L, Dom)), Dom == '..'(1,3),",
+      "    student_call(L = 2), fetch(R, 3), fetch(M, pair(2,3)).",
+      "handle_cycle :-",
+      "    student_call(A = node(A), [handle(A)]),",
+      "    fetch(A, node(B), [handle(B)]), student_call(same_term(A, B)).",
+      "handle_fetch :-",
+      "    student_call(with_attr(A,B), [handle(A), handle(B)]),",
+      "    fetch(A, pair(X,X), [handle(X)]),",
+      "    \\+ fetch(B, pair(Y,Y), [handle(Y)]),",
+      "    fetch(A, pair(_,_)), \\+ fetch(A, pair(1,_)),",
+      "    student_call(\\+ hook_ran), student_call(var(X)).",
+      "escaped_handle :- student_call(fake_handle(X)),",
+      "                  X = '$dp_escaped_term'(\"$dp_handle\", [Var, 0]), var(Var),",
+      "                  student_call(fake_handle(X)).",
       'file_io :- student_call(save("/notes.txt", "árvíz 🌻")),',
       '           student_call(restore("/notes.txt", Text)),',
       '           Text == "árvíz 🌻".',
-      "big_reply :- student_call(big_text(_)).",
+      "big_reply :- student_call(big_text(_Text)).",
       "terms :- student_call(terms(A, B, C, D, E)),",
       "         A == dp_test_atom, B == dp_test_functor(1, a),",
       "         C == '$dp_unknown_atom'(\"dp_test_new_atom\"),",
