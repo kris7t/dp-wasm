@@ -1,5 +1,7 @@
 :- module(grader, [register_test/3]).
 
+:- reexport(grader_bridge, [student_call/1, student_call/2]).
+
 :- use_module(library(apply), [maplist/3]).
 :- use_module(library(error), [must_be/2]).
 :- use_module(library(pairs), [pairs_keys_values/3]).

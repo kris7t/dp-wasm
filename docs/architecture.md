@@ -115,7 +115,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 - **The core never decodes payloads.** It only enforces size limits.
 - **Each runtime declares the codecs it supports:**
   - `etf` for Popcorn: Erlang external term format;
-  - a tagged term codec for SWI-Prolog (planned, see [Prolog terms and handles](#prolog-terms-and-handles));
+  - a tagged term codec for SWI-Prolog (see [Prolog terms and handles](#prolog-terms-and-handles));
   - later `json`, with a mapping defined per runtime, for JS/TS graders.
 - **The runtime determines the codec.** The student-side stub and the grader library ship with the runtime's adapter and use its native codec, so assignments don't name one. Once graders can run in a different runtime from the submission (JS/TS graders), a grader's runtime will select the codec: native for the submission's runtime, `json` otherwise.
 - **The grader decodes student data defensively.** For BEAM this means the transfer encoding of the student-side contract plus `binary_to_term(bin, [:safe])`, without compression. The grader checks the whole term with primitive operations before it restores anything: raw atoms, pids, ports, references and funs can only come from a forged stub and are rejected. Restoring never dispatches on student data, and a struct is restored only for an allowed module with exactly its keys (see [Transferring values](#student-side-contract)), so a reply can't make the grader run a protocol implementation of the student's choosing. The planned Prolog decoder validates the whole reply against the request and its term limits before reconstructing bindings.
@@ -142,7 +142,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 - **Everything leaving a student VM is untrusted**, including the stub itself: student code can redefine it. So:
   - The host validates the shape and size of each reply and enforces all deadlines with its own clocks.
   - The grader library decodes defensively.
-- **New runtimes must be audited for host-reaching imports and filesystem setup.** The SWI-Prolog boot layer pins the Emscripten loader and checks the hashes of the Wasm and library image. Each instance has its own in-memory filesystem and a host-supplied memory with a fixed maximum. The import guard blocks process exit and JavaScript evaluation. It allows only the stdout and stderr flush callback through the loader's inline JavaScript dispatcher. Student execution still needs an isolated worker and a bounded grading bridge. [SWI-Prolog JavaScript interface](https://www.swi-prolog.org/pldoc/man?section=wasm-js-call)
+- **New runtimes must be audited for host-reaching imports and filesystem setup.** The SWI-Prolog boot layer pins the Emscripten loader and checks the hashes of the Wasm and library image. Each instance has its own in-memory filesystem and a host-supplied memory with a fixed maximum. The import guard blocks process exit and JavaScript evaluation. It allows only the stdout and stderr flush callback through the loader's inline JavaScript dispatcher. The bridge tests use separate Wasm instances with trusted fixtures. Running student submissions still needs isolated workers and coordinator integration. [SWI-Prolog JavaScript interface](https://www.swi-prolog.org/pldoc/man?section=wasm-js-call)
 
 ### Coordinator–host channel
 
@@ -454,7 +454,7 @@ Registration validates the prepared case and appends an independent copy of the 
 
 ##### Building the runtime artifact
 
-The compiler currently writes prepared cases as a Prolog data term. The Wasm smoke test checks the cases in a fresh instance. The runtime module and VM adapter are pending.
+The compiler currently writes prepared cases as a Prolog data term. The Wasm smoke test loads a prepared case in a fresh grader instance and evaluates its `student_call` against a separate student instance. The runtime module and VM adapter are pending.
 
 After registration, the compiler emits a separate runtime module containing the registered test bodies, their runtime options, and the captured data. For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. The runtime module uses `library(grader)` and runtime helpers from `include`.
 
@@ -463,6 +463,8 @@ If the artifact uses QLF, the compiler compiles the emitted runtime module and i
 Each expanded case has its own `max_score`, `required`, `timeout` and `grader_timeout`, with the same plan semantics as for Elixir. `required(true)` requires the case to pass, and a numeric requirement sets the minimum score for that case. `timeout` bounds cumulative student VM execution and `grader_timeout` bounds grader wall time. The coordinator validates these settings and receives the complete plan before running a test.
 
 #### Calling Prolog submissions
+
+The bridge currently supports by-value calls, `ignore(Var)`, and `on_exception(Handler)`. Tests exercise opening, resuming, and closing queries across Wasm instances. Source expansion for bare `_`, the test expectation runner, and handle operations are pending.
 
 `grader:student_call(Goal)` uses the current test's student session. It sends bound terms as inputs and binds free variables from each answer. Repeated occurrences refer to the same student variable. The reply preserves sharing among terms copied by value and among terms kept together by handle. On backtracking the call resumes the same student query, and it fails on exhaustion. `grader:student_call(Goal, Options)` can override how individual variables are returned. For example, `student_call(solve(Input, Answer, State, _), [handle(State)])` transfers `Answer` by value and keeps `State` by handle. Existing handles can be passed as inputs to later goals.
 
@@ -530,7 +532,7 @@ The Prolog grader sends `pass`, `fail`, or `score` through the existing `endTest
 
 #### Prolog terms and handles
 
-The planned codec represents plain terms as bounded, tagged data. It distinguishes atoms, strings, numbers, and compound terms, and uses variable IDs shared across the whole answer. The grader validates the reply's tags, binding slots, term size, depth, and acyclicity before reconstructing terms. A plain unbound variable arrives as a fresh variable. An attributed variable in a by-value answer produces a transfer error. The grader can request a handle or ground the answer in the student VM.
+The codec represents plain terms as bounded prefix tokens in JSON arrays. It distinguishes atoms, strings, numbers, and ordinary compound terms, and uses variable IDs shared across the whole answer. The bridge checks message bytes, token tags, term size and depth, cursor identity, and binding count before passing a reply to the grader. A plain unbound variable arrives as a fresh variable. Attributed variables, cyclic terms, dicts, and blobs currently produce a transfer error. The grader can ground or convert the answer in the student VM. Handle transfer is planned for keeping terms with their constraints intact.
 
 ##### Known atoms and functors
 
