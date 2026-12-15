@@ -10,6 +10,7 @@ import {
   MAX_DIAGNOSTICS,
   MAX_TEXT,
   type Outcome,
+  OutputCapture,
   type Recycled,
   truncate,
   type Vm,
@@ -22,7 +23,6 @@ import {
 import { decodeBase64 } from "./base64.ts";
 import { describe } from "./describe.ts";
 import { handleGraderEvent } from "./grader-bridge.ts";
-import { OutputCapture } from "./output.ts";
 import type { PopcornClass, PopcornInstance, PopcornResult } from "./popcorn-api.ts";
 import * as runner from "./runner.ts";
 import { StopSignal } from "./stop-signal.ts";

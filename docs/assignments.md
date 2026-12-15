@@ -50,8 +50,9 @@ examples/fib/
 - **Durations** are strings such as `"500ms"` and `"2m"`, or integer
   milliseconds. **Sizes** are strings such as `"100 kB"` and `"64 KiB"`, or
   integer bytes.
-- **Memory limits** must be ones the runtime enforces exactly, so `"100 MB"`
-  (not a whole number of MiB) is refused when the assignment is loaded.
+- **Memory limits** must be ones the runtime enforces exactly. Popcorn accepts
+  64 MiB to 2 GiB in whole MiB. SWI-Prolog accepts 17.5 MiB to 2 GiB in
+  64 KiB increments.
 - **`include`**: support files compiled in order, before the grader script,
   into the compiled grader.
 - **`compileOnly`**: files compiled first and used only while the grader
@@ -89,6 +90,9 @@ modules defined since, and restores the application environment. Persistent
 terms, files written and atoms are not undone; only code that keeps state on
 purpose notices. The VM of a test that failed (crashed, timed out, exceeded its output
 limit, or the grader failed or timed out) is never reused.
+
+SWI-Prolog uses a fresh VM for `reset`. With `none`, dynamic predicates and
+files can persist between tests, while open bridge queries belong to one test.
 
 Only `process` protects against a submission that keeps state on purpose: in
 the other modes, all of a job's student VMs share one sandbox process, which
@@ -263,6 +267,33 @@ what the student VM claims about the submission.
 Scores are exact to a millionth of a point: declared ones (`max_score`, a
 required score, `minScore`) may have at most 6 decimal places, and computed
 ones are rounded to one.
+
+## Prolog graders
+
+Set `"runtime": "swipl"` and use a `.pl` submission filename. A submission
+can declare a module or contain bare Prolog predicates. The grader calls
+unqualified goals in the submission's module.
+
+```prolog
+:- use_module(library(grader)).
+
+test(double(N), [
+    forall(member(N, [2, 7])),
+    prepare(reference:double(N, Expected)),
+    true(Actual == Expected),
+    max_score(2)
+]) :-
+    student_call(double(N, Actual)).
+```
+
+Put the reference module in `compileOnly` and runtime helpers in `include`.
+The grader computes `Expected` during compilation. `student_call/1` binds
+`Actual` and preserves the student's choice points. A `true(...)` test
+requires the body to succeed without a choice point. Use `all(Actual == List)`
+to check every answer in order or `set(Actual == List)` to check distinct
+answers. The other expectation forms are `fail`, `throws(Pattern)`, and
+`verdict(Verdict)`. See the [Prolog grader design](architecture.md#prolog-librarygrader)
+for the expectation and feedback rules.
 
 ## Verdicts
 

@@ -152,10 +152,7 @@ export function callSwiplStudent(
   payloadBytes: number,
 ): Uint8Array {
   const request = decode(bytes, Request, "student request", payloadBytes);
-  const response = student.stepStudent(encode(request, payloadBytes), payloadBytes);
-  const reply = decode(response, Reply, "student reply", payloadBytes);
-  checkReply(request, reply);
-  return response;
+  return student.stepStudent(encode(request, payloadBytes), payloadBytes);
 }
 
 function trackCursor(cursors: Map<number, number>, request: Request, reply: Reply): void {

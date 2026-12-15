@@ -5,7 +5,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Sandboxed grading of student programs in WebAssembly language runtimes
-(Elixir via Popcorn now, SWI-Prolog next).
+(Elixir via Popcorn and SWI-Prolog).
 
 - [Writing assignments](docs/assignments.md): the manifest, grader scripts,
   scoring and the results format.
@@ -115,12 +115,13 @@ Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir
 ```sh
 npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
+npm run build:swipl        # prepares the pinned SWI-Prolog Wasm binary
 npm run grade -- examples/fib examples/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 (cd packages/runtime-popcorn/elixir && mix test)  # native transfer and session properties
 swipl -q -f none -p library=packages/runtime-swipl/prolog/lib \
   -s packages/runtime-swipl/prolog/test/compiler.pl -g run_tests -t halt  # native Prolog grader compiler
-npm run test:integration   # grades examples/fib with real VMs (needs the bundle)
+npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn needs the bundle)
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)
 (cd docker/init && cargo test && cargo clippy -- -D warnings)   # container entrypoint

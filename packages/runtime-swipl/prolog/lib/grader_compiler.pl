@@ -1,9 +1,13 @@
-:- module(dp_prolog_grader_compiler, [compile_tests/5, compile_artifact/2, write_cases/2]).
+:- module(dp_prolog_grader_compiler,
+          [ compile_tests/5, compile_artifact/2, compile_build/2, write_cases/2,
+            checked_load/1 ]).
 
 :- use_module(library(apply), [maplist/2, maplist/3]).
+:- use_module(library(json), [json_write_dict/3]).
 :- use_module(bridge_io, [parse_message/2]).
 :- use_module(grader, []).
 
+:- meta_predicate checked_load(0).
 :- multifile user:term_expansion/2, user:message_hook/3.
 :- multifile prolog:error_message//1.
 :- thread_local compiling_script/1, loading_grader/0, load_problem/1.
@@ -14,10 +18,7 @@
 %   before the script. The result contains only prepared case data.
 compile_tests(Script, CompileOnly, Include, Plan, Cases) :-
     absolute_file_name(Script, File, [access(read)]),
-    setup_call_cleanup(
-        assertz(loading_grader, Loading),
-        load_grader(File, CompileOnly, Include),
-        ( erase(Loading), retractall(load_problem(_)) )),
+    checked_load(load_grader(File, CompileOnly, Include)),
     script_module(File, Module),
     file_base_name(File, Name),
     grader:collect_registrations(
@@ -25,11 +26,30 @@ compile_tests(Script, CompileOnly, Include, Plan, Cases) :-
         Cases),
     maplist(case_plan, Cases, Plan).
 
+checked_load(Goal) :-
+    setup_call_cleanup(
+        assertz(loading_grader, Loading),
+        (call(Goal), check_load_problem),
+        ( erase(Loading), retractall(load_problem(_)) )).
+
 % Source files keep their normal Prolog paths. The artifact is returned
 % directly to the host as text.
 compile_artifact(Input, Artifact) :-
+    compile_prepared(Input, _, Artifact).
+
+compile_build(Input, Output) :-
+    catch(( compile_prepared(Input, Plan, Artifact),
+            Reply = ["ok", Plan, Artifact]
+          ),
+          Error,
+          ( message_to_string(Error, Text),
+            Reply = ["error", Text]
+          )),
+    with_output_to(string(Output), json_write_dict(current_output, Reply, [width(0)])).
+
+compile_prepared(Input, Plan, Artifact) :-
     parse_message(Input, [Script, CompileOnly, Include]),
-    compile_tests(Script, CompileOnly, Include, _, Cases),
+    compile_tests(Script, CompileOnly, Include, Plan, Cases),
     with_output_to(string(Artifact), write_cases(current_output, Cases)).
 
 load_grader(File, CompileOnly, Include) :-
@@ -42,6 +62,9 @@ load_grader(File, CompileOnly, Include) :-
 
 load_file(File) :-
     load_files(dp_prolog_grader_script:File, [imports([]), if(true)]),
+    check_load_problem.
+
+check_load_problem :-
     (   load_problem(Problem)
     ->  throw(error(grader_source(Problem), _))
     ;   true

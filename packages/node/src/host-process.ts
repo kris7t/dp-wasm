@@ -7,9 +7,11 @@ import { createWriteStream } from "node:fs";
 
 import { LocalVmProvider, RpcPeer, serveVmProvider } from "@dp-wasm/core";
 import { PopcornRuntime } from "@dp-wasm/runtime-popcorn";
+import { SwiplRuntime } from "@dp-wasm/runtime-swipl";
 
 import { CHANNEL_FD, streamChannel } from "./ipc-channel.ts";
 import { compilesStrings, DISABLED_FEATURES, sandboxRuntimeProblem } from "./sandbox-runtime.ts";
+import { loadSwiplAssets } from "./swipl-assets.ts";
 import { installWebWorkerGlobals, ShimWorker } from "./web-worker.ts";
 import { waitForWorkerStop } from "./worker-stop.ts";
 
@@ -44,6 +46,7 @@ installWebWorkerGlobals({
   execArgv: [
     "--permission",
     ...process.execArgv.filter((arg) => arg.startsWith("--allow-fs-read=")),
+    ...process.execArgv.filter((arg) => arg.startsWith("--conditions=")),
     ...DISABLED_FEATURES,
   ],
 });
@@ -76,7 +79,18 @@ function workerBooted(worker: Worker): void {
 // would take CPU from its student code (see `JobCgroup`), and one booting
 // before the last one's threads have stopped would need memory for both.
 const provider = new LocalVmProvider({
-  adapters: [new PopcornRuntime({ workerStopped, workerBooted })],
+  adapters: [
+    new PopcornRuntime({ workerStopped, workerBooted }),
+    new SwiplRuntime({
+      workerStopped,
+      workerBooted,
+      loadAssets: loadSwiplAssets,
+      workerUrl: new URL(
+        import.meta.filename.endsWith(".ts") ? "./swipl-worker.ts" : "./swipl-worker.js",
+        import.meta.url,
+      ),
+    }),
+  ],
 });
 // The coordinator is trusted: what it sends is not limited.
 const channel = streamChannel(process.stdin, createWriteStream("", { fd: CHANNEL_FD }), {

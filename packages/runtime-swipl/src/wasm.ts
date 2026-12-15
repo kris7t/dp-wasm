@@ -11,8 +11,6 @@ import { foreignBridge } from "./foreign-bridge.ts";
 
 const FLUSH_STD_STREAM = 480998;
 
-type AsmConst = (code: number, signature: number, args: number) => void;
-
 export interface SwiplBootOptions {
   readonly memoryBytes: number;
   readonly stdout: (text: string) => void;
@@ -26,7 +24,8 @@ export interface SwiplFactoryOptions {
   readonly stdin: () => null;
   readonly print: (line: string) => void;
   readonly printErr: (line: string) => void;
-  readonly on_output: (text: string, stream: "stdout" | "stderr") => void;
+  readonly stdout: (byte: number) => void;
+  readonly stderr: (byte: number) => void;
   readonly getPreloadedPackage: () => ArrayBuffer;
   readonly instantiateWasm: (
     imports: WebAssembly.Imports,
@@ -68,21 +67,19 @@ export class SwiplWasm {
     }
 
     const memory = new WebAssembly.Memory({ initial: MIN_PAGES, maximum });
+    const stdout = bufferedOutput(options.stdout);
+    const stderr = bufferedOutput(options.stderr);
     const module = await initialize({
       arguments: ["-q", "-f", "none"],
       thisProgram: "/swipl",
       stdin: () => null,
       print: options.stdout,
       printErr: options.stderr,
-      on_output: (text, stream) => {
-        const output = stream === "stderr" ? options.stderr : options.stdout;
-        output(text);
-      },
+      stdout: stdout.write,
+      stderr: stderr.write,
       getPreloadedPackage: () => this.#data.slice().buffer,
       instantiateWasm: (imports, ready) => {
         const functions = imports["a"];
-        const asmConst = functions?.["f"] as AsmConst | undefined;
-        if (typeof asmConst !== "function") throw new Error("Missing SWI-Prolog flush dispatcher");
         const instance = new WebAssembly.Instance(this.#compiled, {
           // In this release a, p and q provide exit, EM_ASM and eval.
           // The integer EM_ASM dispatcher f is needed for stdout/stderr flush.
@@ -90,7 +87,7 @@ export class SwiplWasm {
             ...functions,
             a: rejectImport,
             f: (code: number, signature: number, args: number) =>
-              flush(asmConst, memory, code, signature, args),
+              flush(memory, code, signature, args, stdout.flush, stderr.flush),
             p: rejectImport,
             q: rejectImport,
           },
@@ -100,16 +97,25 @@ export class SwiplWasm {
         return instance.exports;
       },
     });
-    return { module, memory, bridge: foreignBridge(module, memory) };
+    return {
+      module,
+      memory,
+      bridge: foreignBridge(module, memory),
+      flushOutput: () => {
+        stdout.flush();
+        stderr.flush();
+      },
+    };
   }
 }
 
 function flush(
-  dispatch: AsmConst,
   memory: WebAssembly.Memory,
   code: number,
   signature: number,
   args: number,
+  stdout: () => void,
+  stderr: () => void,
 ): number {
   const bytes = new Uint8Array(memory.buffer);
   if (
@@ -122,8 +128,28 @@ function flush(
   ) {
     rejectImport();
   }
-  dispatch(FLUSH_STD_STREAM, signature, args);
+  const stream = new DataView(memory.buffer).getInt32(args, true);
+  if (stream === 1) stdout();
+  if (stream === 2) stderr();
   return 0;
+}
+
+function bufferedOutput(emit: (text: string) => void) {
+  const bytes = new Uint8Array(4096);
+  const decoder = new TextDecoder();
+  let length = 0;
+  const flush = () => {
+    const text = decoder.decode(bytes.subarray(0, length), { stream: true });
+    length = 0;
+    if (text !== "") emit(text);
+  };
+  return {
+    flush,
+    write: (byte: number) => {
+      bytes[length++] = byte;
+      if (byte === 10 || length === bytes.length) flush();
+    },
+  };
 }
 
 function rejectImport(): never {

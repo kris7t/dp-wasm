@@ -73,9 +73,9 @@ void describe("loadAssignment", () => {
   });
 
   void it("refuses a runtime host processes don't run", async () => {
-    await assert.rejects(loadAssignment(await assignment({ runtime: "swipl" })), {
+    await assert.rejects(loadAssignment(await assignment({ runtime: "unsupported" })), {
       name: "ManifestError",
-      message: "unknown runtime: swipl (dp-wasm has: popcorn)",
+      message: "unknown runtime: unsupported (dp-wasm has: popcorn, swipl)",
     });
   });
 

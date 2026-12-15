@@ -1,0 +1,68 @@
+import { Bytes, ReportedTest, SourceFileSchema, VmOptionsSchema } from "@dp-wasm/core";
+import { Timeout } from "@dp-wasm/model";
+import * as z from "zod";
+
+export const WorkerBoot = z.strictObject({
+  options: VmOptionsSchema,
+  assets: z.strictObject({
+    wasm: Bytes,
+    data: Bytes,
+    library: z.array(SourceFileSchema),
+  }),
+});
+export type SwiplWorkerAssets = z.infer<typeof WorkerBoot>["assets"];
+
+export const GraderCode = SourceFileSchema.extend({
+  compileOnly: z.array(SourceFileSchema).optional(),
+  include: z.array(SourceFileSchema),
+});
+export const RunCase = z.strictObject({ artifact: Bytes, test: z.int().nonnegative() });
+
+export const Status = z.union([
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), error: z.string() }),
+]);
+export const CompileResult = z.union([
+  z.strictObject({ ok: z.literal(true), artifact: Bytes, diagnostics: z.array(z.string()) }),
+  z.strictObject({ ok: z.literal(false), diagnostics: z.array(z.string()) }),
+]);
+export const GraderBuild = z.union([
+  z.strictObject({ ok: z.literal(true), artifact: Bytes, tests: z.array(ReportedTest) }),
+  z.strictObject({ ok: z.literal(false), error: z.string() }),
+]);
+export const OutputChunk = z.tuple([z.enum(["stdout", "stderr"]), z.string()]);
+
+export const StudentCompile = z.union([
+  z.tuple([z.literal("ok"), z.string().min(1)]),
+  z.tuple([z.literal("error"), z.string()]),
+]);
+export const StudentLoad = z.union([
+  z.tuple([z.literal("ok")]),
+  z.tuple([z.literal("error"), z.string()]),
+]);
+
+const Test = z
+  .strictObject({
+    name: z.string(),
+    max_score: z.number(),
+    required: z.union([z.literal(true), z.number()]).optional(),
+    timeout: Timeout.optional(),
+    grader_timeout: Timeout.optional(),
+  })
+  .transform((test) =>
+    ReportedTest.parse({
+      name: test.name,
+      maxScore: test.max_score,
+      ...(test.required === undefined ? {} : { required: test.required }),
+      ...(test.timeout === undefined ? {} : { timeoutMs: test.timeout }),
+      ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
+    }),
+  );
+export const Build = z.union([
+  z.tuple([z.literal("ok"), z.array(Test), z.string()]),
+  z.tuple([z.literal("error"), z.string()]),
+]);
+export const GraderArtifact = z.strictObject({
+  cases: z.string(),
+  include: z.array(SourceFileSchema),
+});

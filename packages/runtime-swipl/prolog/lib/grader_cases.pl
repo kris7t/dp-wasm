@@ -1,4 +1,4 @@
-:- module(dp_swipl_cases, [load_cases/1, start_case/1]).
+:- module(dp_swipl_cases, [load_cases/1, load_support/1, start_case/1]).
 
 :- use_module(library(apply), [maplist/2, maplist/3]).
 :- use_module(library(error), [must_be/2]).
@@ -6,6 +6,7 @@
 :- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
 :- use_module(grader, []).
 :- use_module(grader_bridge, [body_status/2, start_result/1]).
+:- use_module(grader_compiler, [checked_load/1]).
 
 :- thread_local case_at/2.
 :- multifile prolog:prolog_exception_hook/5.
@@ -30,6 +31,10 @@ case_module(compiled_case(_, _, Module:_, _, _), Module) :-
 import_grader(Module) :-
     Module:import(grader:student_call/1),
     Module:import(grader:student_call/2).
+
+load_support(Input) :-
+    parse_message(Input, Files),
+    checked_load(load_files(dp_prolog_grader_script:Files, [imports([])])).
 
 start_case(Input) :-
     parse_message(Input, [Index, TextLimit]),

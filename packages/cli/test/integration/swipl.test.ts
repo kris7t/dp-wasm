@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+
+import { compileGraders, runJob, type CompiledGrader } from "@dp-wasm/core";
+import { jobSpec, loadAssignment, ProcessPool, type Assignment } from "@dp-wasm/node";
+
+const solution = [
+  "double(N, Result) :- Result is N * 2.",
+  ":- dynamic count/1.",
+  "count(0).",
+  "bump(Value) :- retract(count(Old)), !, Value is Old + 1, assertz(count(Value)).",
+  "work :- check_file, writeln(done).",
+  'check_file :- setup_call_cleanup(open("notes.txt", write, S), write(S, ok), close(S)),',
+  '              read_file_to_string("notes.txt", Text, []), Text == "ok".',
+].join("\n");
+
+void describe("SWI-Prolog in sandbox host processes", () => {
+  let directory: string | undefined;
+  let pool: ProcessPool | undefined;
+  let assignment: Assignment;
+  let graders: CompiledGrader[];
+
+  before(async () => {
+    pool = new ProcessPool({ jobs: 1 });
+    directory = await mkdtemp(join(tmpdir(), "dp-swipl-integration-"));
+    await Promise.all([
+      writeFile(
+        join(directory, "assignment.json"),
+        JSON.stringify({
+          runtime: "swipl",
+          submission: { fileName: "solution.pl", maxSize: 20000 },
+          limits: { memory: "64 MiB", graderMemory: "64 MiB", outputSize: 4096 },
+          isolation: { student: "reset", grader: "none" },
+          graders: [
+            {
+              name: "public",
+              file: "tests.pl",
+              include: ["checks.pl"],
+              compileOnly: ["oracle.pl"],
+            },
+          ],
+        }),
+      ),
+      writeFile(
+        join(directory, "tests.pl"),
+        [
+          ":- use_module(library(grader)).",
+          "test(double(N), [forall(member(N, [2, 7])), prepare(oracle:double(N, Expected)),",
+          "                 true(checks:equal(Actual, Expected)), max_score(2), required(true)]) :-",
+          "    student_call(double(N, Actual)).",
+          "test(state(N), [forall(member(N, [1, 2])), true(Value == 1)]) :-",
+          "    student_call(bump(Value)).",
+          'test(work, [timeout("200ms")]) :- student_call(work).',
+        ].join("\n"),
+      ),
+      writeFile(
+        join(directory, "checks.pl"),
+        ":- module(checks, [equal/2]).\nequal(X, Y) :- X == Y.\n",
+      ),
+      writeFile(
+        join(directory, "oracle.pl"),
+        ":- module(oracle, [double/2]).\ndouble(N, X) :- X is N * 2.\n",
+      ),
+    ]);
+    assignment = await loadAssignment(directory);
+    graders = await compileGraders(
+      pool,
+      assignment.manifest.runtime,
+      assignment.graders,
+      assignment.manifest.limits,
+    );
+  });
+
+  after(async () => {
+    await pool?.close();
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true });
+  });
+
+  function grade(name: string, source: string, isolation = assignment.manifest.isolation) {
+    assert.ok(pool);
+    return runJob(pool, { ...jobSpec(assignment, name, source), graders, isolation });
+  }
+
+  void it("compiles once, then grades a named submission in fresh student workers", async () => {
+    const artifact = new TextDecoder().decode(graders[0]?.artifact);
+    assert.match(artifact, /checks\.pl/);
+    assert.doesNotMatch(artifact, /oracle\.pl|oracle:|forall/);
+    const result = await grade(
+      "named",
+      ":- module(solution, [double/2, bump/1, work/0]).\n" + solution,
+    );
+    assert.equal(result.status, "graded");
+    assert.equal(result.score, 7, JSON.stringify(result.tests));
+    assert.deepEqual(
+      result.tests.map(({ status }) => status),
+      Array.from({ length: 5 }, () => "passed"),
+    );
+    assert.equal(result.tests.at(-1)?.stdout, "done\n");
+    assert.equal(result.tests[0]?.required, true);
+  });
+
+  void it("loads a bare submission and retains its dynamic state with no isolation", async () => {
+    const result = await grade("bare", solution, { student: "none", grader: "none" });
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.tests.map(({ status }) => status),
+      ["passed", "passed", "passed", "failed", "passed"],
+    );
+  });
+
+  void it("transfers the Quick Load File between separate sandbox host processes", async () => {
+    const result = await grade("process", solution, { student: "process", grader: "process" });
+    assert.equal(result.status, "graded");
+    assert.equal(result.score, 7, JSON.stringify(result.tests));
+  });
+
+  void it("rejects a syntax error even when qcompile emits an artifact", async () => {
+    const result = await grade("broken", "double( .\n" + solution);
+    assert.equal(result.status, "compile_error");
+    assert.match(result.compile.diagnostics.join("\n"), /syntax error|end of clause/i);
+    assert.deepEqual(result.tests, []);
+  });
+
+  void it("terminates a busy student worker at the call budget", async () => {
+    const result = await grade("busy", solution.replace("check_file, writeln(done)", "work"));
+    assert.equal(result.status, "graded");
+    assert.equal(result.tests.at(-1)?.status, "timeout", JSON.stringify(result.tests));
+  });
+
+  void it("bounds student output even when it contains no newline", async () => {
+    const result = await grade(
+      "output",
+      solution.replace("check_file, writeln(done)", "format('~40000c', [120])"),
+    );
+    assert.equal(result.status, "graded");
+    const test = result.tests.at(-1);
+    assert.equal(test?.status, "crashed", JSON.stringify(result.tests));
+    assert.equal(test.detail, "Output limit exceeded.");
+    assert.equal(Buffer.byteLength(test.stdout ?? ""), 4096);
+  });
+});
