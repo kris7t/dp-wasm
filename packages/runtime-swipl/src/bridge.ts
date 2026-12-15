@@ -1,7 +1,14 @@
+import { MAX_TEXT } from "@dp-wasm/core";
+import { ExactScore } from "@dp-wasm/model";
 import * as z from "zod";
+
+import type { SwiplBridgeModule } from "./foreign-bridge.ts";
 
 const NODE_LIMIT = 4096;
 const DEPTH_LIMIT = 64;
+// A verdict can have explicit feedback, fallback text and a diagnostic.
+// Allow two UTF-16 units per Prolog character and six JSON bytes per unit.
+const RESULT_BYTES = 3 * MAX_TEXT * 2 * 6 + 256;
 
 const Cursor = z.int().nonnegative();
 const Slot = z
@@ -58,69 +65,83 @@ const Reply = z.union([
 ]);
 type Reply = z.infer<typeof Reply>;
 
+const Verdict = z.union([
+  z.tuple([z.enum(["pass", "fail"])]),
+  z.tuple([z.literal("score"), z.number()]),
+  z.tuple([z.literal("grader_error"), Text]),
+]);
+const Feedback = z.union([z.null(), z.literal(false), Text]);
+const CaseResult = z.tuple([
+  z.literal("case"),
+  ExactScore.nonnegative().max(1e6),
+  Verdict,
+  Feedback,
+  Feedback,
+  z.union([z.null(), Text]),
+]);
+
 const Result = z.union([
   z.tuple([z.enum(["passed", "failed", "nondeterministic"])]),
   z.tuple([z.literal("error"), Text]),
+  CaseResult,
 ]);
 export type SwiplBridgeResult = z.infer<typeof Result>;
+
+export class InvalidSwiplStudentReply extends Error {}
 
 const Event = z.union([
   z.tuple([z.literal("call"), Request]),
   z.tuple([z.literal("done"), Result]),
 ]);
 
-const FILES = {
-  graderEvent: "/dp-grader-event.json",
-  graderReply: "/dp-grader-reply.json",
-  studentRequest: "/dp-student-request.json",
-  studentReply: "/dp-student-reply.json",
-} as const;
-
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 
-export interface SwiplBridgeModule {
-  readonly FS: {
-    analyzePath(path: string): { exists: boolean };
-    stat(path: string): { size: number };
-    unlink(path: string): void;
-    readFile(path: string): Uint8Array;
-    writeFile(path: string, value: Uint8Array): void;
-  };
-  readonly prolog: { call(goal: string): unknown };
-}
-
 /**
- * Drive a grader engine started with dp_swipl_grader:start/1. Only fixed
- * goals cross the JS query API. The caller supplies the student transport.
+ * Drive a grader engine via the fixed foreign calls. The caller supplies
+ * the student transport.
  */
 export async function runSwiplGrader(
   grader: SwiplBridgeModule,
   callStudent: (request: Uint8Array) => Promise<Uint8Array>,
   payloadBytes: number,
 ): Promise<SwiplBridgeResult> {
-  let step = "dp_swipl_grader:first.";
   const cursors = new Map<number, number>();
+  const eventBytes = Math.max(payloadBytes + 16, RESULT_BYTES);
   try {
+    let bytes = grader.firstGraderEvent(eventBytes);
     for (;;) {
-      const bytes = stepMessage(grader, step, FILES.graderEvent, payloadBytes + 16);
-      const event = decode(bytes, Event, "grader event", payloadBytes + 16);
+      const event = decode(bytes, Event, "grader event", eventBytes);
       if (event[0] === "done") {
         if (cursors.size !== 0) throw new Error("SWI-Prolog grader left student cursors open");
         return event[1];
       }
       const request = event[1];
       const replyBytes = await callStudent(encode(request, payloadBytes));
-      const reply = decode(replyBytes, Reply, "student reply", payloadBytes);
-      checkReply(request, reply);
-      trackCursor(cursors, request, reply);
-      // Re-encode validated arrays before the Prolog JSON parser sees them.
-      // This also normalizes alternate JSON spellings of cursor integers.
-      grader.FS.writeFile(FILES.graderReply, encode(reply, payloadBytes));
-      step = "dp_swipl_grader:resume.";
+      const reply = acceptReply(request, replyBytes, payloadBytes, cursors);
+      bytes = grader.resumeGrader(reply, eventBytes);
     }
   } finally {
-    grader.prolog.call("dp_swipl_grader:stop.");
+    grader.stopGrader();
+  }
+}
+
+function acceptReply(
+  request: Request,
+  bytes: Uint8Array,
+  limit: number,
+  cursors: Map<number, number>,
+): Uint8Array {
+  try {
+    const reply = decode(bytes, Reply, "student reply", limit);
+    checkReply(request, reply);
+    trackCursor(cursors, request, reply);
+    // Re-encode validated arrays before the Prolog JSON parser sees them.
+    // This also normalizes alternate JSON spellings of cursor integers.
+    return encode(reply, limit);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new InvalidSwiplStudentReply(error.message, { cause: error });
   }
 }
 
@@ -131,19 +152,10 @@ export function callSwiplStudent(
   payloadBytes: number,
 ): Uint8Array {
   const request = decode(bytes, Request, "student request", payloadBytes);
-  student.FS.writeFile(FILES.studentRequest, encode(request, payloadBytes));
-  const response = stepMessage(student, "dp_swipl_student:step.", FILES.studentReply, payloadBytes);
+  const response = student.stepStudent(encode(request, payloadBytes), payloadBytes);
   const reply = decode(response, Reply, "student reply", payloadBytes);
   checkReply(request, reply);
   return response;
-}
-
-function stepMessage(vm: SwiplBridgeModule, goal: string, path: string, limit: number): Uint8Array {
-  const fs = vm.FS;
-  if (fs.analyzePath(path).exists) fs.unlink(path);
-  if (vm.prolog.call(goal) !== true) throw new Error("SWI-Prolog bridge step failed");
-  if (fs.stat(path).size > limit) throw new Error("SWI-Prolog bridge message exceeds its limit");
-  return fs.readFile(path);
 }
 
 function trackCursor(cursors: Map<number, number>, request: Request, reply: Reply): void {

@@ -7,6 +7,7 @@ import {
   PATCHED_WASM_SHA256,
   WASM_PAGE_BYTES,
 } from "./assets.ts";
+import { foreignBridge } from "./foreign-bridge.ts";
 
 const FLUSH_STD_STREAM = 480998;
 
@@ -99,7 +100,7 @@ export class SwiplWasm {
         return instance.exports;
       },
     });
-    return { module, memory };
+    return { module, memory, bridge: foreignBridge(module, memory) };
   }
 }
 

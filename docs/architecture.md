@@ -454,7 +454,7 @@ Registration validates the prepared case and appends an independent copy of the 
 
 ##### Building the runtime artifact
 
-The compiler currently writes prepared cases as a Prolog data term. The Wasm smoke test loads a prepared case in a fresh grader instance and evaluates its `student_call` against a separate student instance. The runtime module and VM adapter are pending.
+The compiler currently writes prepared cases as a Prolog data term. The Wasm grader loads the trusted data, selects a case by index, and reports its verdict through `GraderHost`. The smoke tests run a prepared case in a fresh grader instance against a separate student instance. Packaging runtime support modules and wiring the worker-based VM adapter are pending.
 
 After registration, the compiler emits a separate runtime module containing the registered test bodies, their runtime options, and the captured data. For example, a generated Fibonacci case keeps the goal that calls the student, the assertion, and the computed expected answer. The source declarations, `forall/1` generators, `prepare/1` goals, `build_tests/0` hook, and all code from `compileOnly` stay in the build VM. The runtime module uses `library(grader)` and runtime helpers from `include`.
 
@@ -464,7 +464,9 @@ Each expanded case has its own `max_score`, `required`, `timeout` and `grader_ti
 
 #### Calling Prolog submissions
 
-The bridge currently supports by-value calls, `ignore(Var)`, and `on_exception(Handler)`. Tests exercise opening, resuming, and closing queries across Wasm instances. Source expansion for bare `_`, the test expectation runner, and handle operations are pending.
+The bridge currently supports by-value calls, `ignore(Var)`, and `on_exception(Handler)`. Tests exercise opening, resuming, and closing queries across Wasm instances. Source expansion for bare `_` and handle operations are pending.
+
+Bridge messages and compiled case data cross the Wasm boundary as length-delimited UTF-8 strings through fixed SWI-Prolog foreign calls. The adapter checks the byte length before copying a reply out of Wasm memory. Source files are loaded from the virtual filesystem, and student code can use that filesystem while the bridge runs. [SWI-Prolog foreign interface](https://www.swi-prolog.org/pldoc/man?section=foreign-extract-from-term)
 
 `grader:student_call(Goal)` uses the current test's student session. It sends bound terms as inputs and binds free variables from each answer. Repeated occurrences refer to the same student variable. The reply preserves sharing among terms copied by value and among terms kept together by handle. On backtracking the call resumes the same student query, and it fails on exhaustion. `grader:student_call(Goal, Options)` can override how individual variables are returned. For example, `student_call(solve(Input, Answer, State, _), [handle(State)])` transfers `Answer` by value and keeps `State` by handle. Existing handles can be passed as inputs to later goals.
 
@@ -480,7 +482,7 @@ The student stub reports whether each answer left a choice point, and the grader
 
 A student-side engine can retain the query's choice points between requests. The grader closes a cursor on exhaustion, cut, or exception, and test teardown releases any remaining cursors and handles. The host charges query operations to the same student execution budget. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates) · [SWI-Prolog cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup%2F3)
 
-The grader keeps the origin of a propagated student exception so an unexpected one can fail the test with student diagnostics. An unexpected exception in grader code is a grader error. An optional `on_exception(Handler)` on `student_call/2` closes the student query and runs `call(Handler, Exception)` in the grader VM. The handler's result becomes the call's result. It can bind a partial-credit verdict in the grader or propagate the exception to the enclosing test. The handler stays in the grader module that supplied it. Timeouts, crashes, and invalid replies retain their host outcomes and are outside both `throws(Pattern)` and the exception handler.
+The grader keeps the origin of a propagated student exception so an unexpected one can fail the test with student diagnostics. SWI-Prolog's exception hook records when the throw reaches the case runner and preserves the exception term for ordinary `catch/3`. An unexpected exception in grader code is a grader error. An optional `on_exception(Handler)` on `student_call/2` closes the student query and runs `call(Handler, Exception)` in the grader VM. The handler's result becomes the call's result. It can bind a partial-credit verdict in the grader or propagate the exception to the enclosing test. The handler stays in the grader module that supplied it. Timeouts, crashes, and invalid replies retain their host outcomes and are outside both `throws(Pattern)` and the exception handler. [SWI-Prolog exception hook](https://www.swi-prolog.org/pldoc/man?section=excepthook)
 
 #### Prolog feedback and partial credit
 

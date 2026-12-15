@@ -3,7 +3,20 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
 
-import { callSwiplStudent, runSwiplGrader, SwiplWasm } from "@dp-wasm/runtime-swipl";
+import {
+  MAX_TEXT,
+  type CallReply,
+  type EndTestRequest,
+  type GraderHost,
+  type GraderRequest,
+} from "@dp-wasm/core";
+import {
+  callSwiplStudent,
+  gradeSwiplCase,
+  runSwiplGrader,
+  SwiplWasm,
+  type SwiplBridgeModule,
+} from "@dp-wasm/runtime-swipl";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
@@ -12,6 +25,11 @@ const lib = new URL("../prolog/lib/", import.meta.url);
 const MiB = 1024 * 1024;
 const page = 64 * 1024;
 const payloadBytes = 64 * 1024;
+const encoder = new TextEncoder();
+interface TestInstance {
+  module: initialize.SWIPLModule;
+  bridge: SwiplBridgeModule;
+}
 
 void describe("SWI-Prolog Wasm", () => {
   let wasm: Uint8Array;
@@ -65,7 +83,7 @@ void describe("SWI-Prolog Wasm", () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const options = bootOptions(64 * MiB, stdout, stderr);
-    const { module: build } = await runtime.boot(initialize, options);
+    const { module: build, bridge: compiler } = await runtime.boot(initialize, options);
     await installLibrary(build);
     build.FS.writeFile(
       "/reference.pl",
@@ -80,27 +98,24 @@ void describe("SWI-Prolog Wasm", () => {
       [
         ":- use_module(library(grader)).",
         "test(domain, [prepare(reference:expected(Expected)), true(Actual == Expected)]) :-",
-        "    student_call(actual(Actual)).",
+        "    student_call(actual(Actual)), write(ok), flush_output.",
       ].join("\n"),
     );
 
     assert.equal(
       build.prolog.call(
-        "asserta(user:file_search_path(library, '/dp'))," +
-          "use_module('/dp/grader_compiler.pl')," +
-          "compile_tests('/grader.pl', ['/reference.pl'], [], [Plan], Cases)," +
-          'get_dict(name, Plan, "domain"),' +
-          "setup_call_cleanup(open('/cases.pl', write, S), write_cases(S, Cases), close(S)).",
+        "asserta(user:file_search_path(library, '/dp'))," + "use_module('/dp/grader_compiler.pl').",
       ),
       true,
       stderr.join("\n"),
     );
 
-    const cases = build.FS.readFile("/cases.pl");
-    const [{ module: run }, { module: student }] = await Promise.all([
-      runtime.boot(initialize, options),
-      runtime.boot(initialize, options),
-    ]);
+    const cases = compiler.compileArtifact(
+      encode(["/grader.pl", ["/reference.pl"], []]),
+      payloadBytes,
+    );
+    const [{ module: run, bridge: grader }, { module: student, bridge: studentBridge }] =
+      await Promise.all([runtime.boot(initialize, options), runtime.boot(initialize, options)]);
     await Promise.all([installLibrary(run), installLibrary(student)]);
     student.FS.writeFile(
       "/submission.pl",
@@ -115,27 +130,23 @@ void describe("SWI-Prolog Wasm", () => {
       true,
       stderr.join("\n"),
     );
-    run.FS.writeFile("/cases.pl", cases);
     assert.equal(
-      run.prolog.call(
-        "setup_call_cleanup(open('/cases.pl', read, S), read_term(S, Cases, []), close(S))," +
-          "\\+ current_module(reference)," +
-          "Cases = [compiled_case(_, _, Module:Goal, true(Check), _)]," +
-          "Module:use_module('/dp/grader.pl')," +
-          "dp_swipl_grader:start((call(Module:Goal), call(Module:Check), write(ok), flush_output)).",
-      ),
+      run.prolog.call("use_module('/dp/grader_cases.pl'), \\+ current_module(reference)."),
       true,
       stderr.join("\n"),
     );
+    grader.loadGraderCases(cases);
+    const { host, requests } = testHost((payload) => ({
+      outcome: "ok",
+      payload: callSwiplStudent(studentBridge, payload, payloadBytes),
+    }));
     assert.deepEqual(
-      await runSwiplGrader(
-        run,
-        (request) => Promise.resolve(callSwiplStudent(student, request, payloadBytes)),
-        payloadBytes,
-      ),
-      ["passed"],
+      await gradeSwiplCase(grader, 0, host, payloadBytes),
+      { ok: true },
       stderr.join("\n"),
     );
+    assert.deepEqual(requests[0], { type: "beginTest", index: 0 });
+    assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
     assert.deepEqual(stdout, ["ok"]);
     assert.deepEqual(stderr, []);
   });
@@ -157,21 +168,24 @@ void describe("SWI-Prolog Wasm", () => {
       ["attributed", "passed"],
       ["ignored_attributed", "passed"],
     ] as const) {
-      assert.equal(grader.prolog.call("dp_swipl_grader:start(cases:" + name + ")."), true);
-      assert.deepEqual(await runSwiplGrader(grader, callStudent, payloadBytes), [status], name);
-      assert.equal(student.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, name);
+      assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:" + name + ")."), true);
+      assert.deepEqual(
+        await runSwiplGrader(grader.bridge, callStudent, payloadBytes),
+        [status],
+        name,
+      );
+      assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, name);
     }
   });
 
   void it("restores known names, retains unknown names as text and round-trips reserved terms", async () => {
     const { grader, callStudent } = await bridgeInstances(runtime);
-    assert.equal(grader.prolog.call("dp_swipl_grader:start(cases:terms)."), true);
-    assert.deepEqual(await runSwiplGrader(grader, callStudent, payloadBytes), ["passed"]);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:terms)."), true);
+    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, payloadBytes), ["passed"]);
   });
 
   void it("rejects malformed, oversized and misrouted replies before decoding them in Prolog", async () => {
     const { grader } = await bridgeInstances(runtime);
-    const encoder = new TextEncoder();
     for (const [reply, expected] of [
       [
         '["answer",0,"last",[["atom",{"dp_untrusted_json_key":"x"}]]]',
@@ -182,32 +196,237 @@ void describe("SWI-Prolog Wasm", () => {
       ['["answer",0,"last",[["compound","x",1]]]', /invalid SWI-Prolog student reply/],
       [" ".repeat(payloadBytes + 1), /student reply exceeds its limit/],
     ] as const) {
-      assert.equal(grader.prolog.call("dp_swipl_grader:start(cases:det)."), true);
+      assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:det)."), true);
       let requests = 0;
       const callStudent = () =>
         Promise.resolve(encoder.encode(requests++ === 0 ? '["opened",0]' : reply));
-      await assert.rejects(runSwiplGrader(grader, callStudent, payloadBytes), expected);
-      assert.equal(grader.prolog.call("\\+ dp_swipl_grader:running_engine(_)."), true);
+      await assert.rejects(runSwiplGrader(grader.bridge, callStudent, payloadBytes), expected);
+      assert.equal(grader.module.prolog.call("\\+ dp_swipl_grader:running_engine(_)."), true);
     }
     assert.equal(
-      grader.prolog.call(
+      grader.module.prolog.call(
         '\\+ (current_atom(A), atom_string(A, Text), Text == "dp_untrusted_json_key").',
       ),
       true,
     );
   });
+
+  void it("lets a student use file I/O while exchanging UTF-8 messages", async () => {
+    const { grader, student, callStudent } = await bridgeInstances(runtime);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:file_io)."), true);
+    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, payloadBytes), ["passed"]);
+    assert.equal(student.module.FS.readFile("/notes.txt", { encoding: "utf8" }), "árvíz 🌻");
+    assert.equal(grader.module.FS.analyzePath("/notes.txt").exists, false);
+  });
+
+  void it("bounds a Wasm reply before copying it out and leaves the foreign query closed", async () => {
+    const { grader, student, callStudent } = await bridgeInstances(runtime);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:big_reply)."), true);
+    await assert.rejects(
+      runSwiplGrader(grader.bridge, callStudent, payloadBytes),
+      /bridge message exceeds its limit/,
+    );
+    assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:det)."), true);
+    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, payloadBytes), ["passed"]);
+  });
+
+  void it("evaluates compiled expectations and reports feedback through GraderHost", async () => {
+    const { grader, student } = await bridgeInstances(runtime);
+    const tests: [string, EndTestRequest | RegExp][] = [
+      [
+        "test(det, [true(X == ok)]) :- student_call(tricky(X)).",
+        verdict({ kind: "fail" }, "The test body left a choice point."),
+      ],
+      ["test(single, [all(X == [ok])]) :- student_call(tricky(X)).", verdict({ kind: "pass" })],
+      [
+        "test(bag, [all(X == [2, 1, 2])]) :- student_call(member(X, [2, 1, 2])).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(set, [set(X == [1, 2])]) :- student_call(member(X, [2, 1, 2])).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(order, [all(X == [2, 1]), feedback("Order matters.")]) :- student_call(choices(X)).',
+        verdict({ kind: "fail" }, "Order matters."),
+      ],
+      ["test(fail, [fail]) :- student_call(fail).", verdict({ kind: "pass" })],
+      [
+        "test(throws, [throws(dp_test_exception(_))]) :- student_call(raises).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(unexpected, []) :- student_call(raises).",
+        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_)).',
+        verdict({ kind: "fail" }, "Could not transfer the answer."),
+      ],
+      [
+        "test(rethrows, []) :- student_call(raises, [on_exception(throw)]).",
+        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(grader_error, []) :- catch(student_call(raises), dp_test_exception(3), true), throw(dp_test_exception(3)).",
+        /expectations\.pl:\d+: dp_test_exception\(3\)/,
+      ],
+      [
+        'test(partial, [max_score(2), verdict(V), feedback(F)]) :- V = score(1), F = "Found one answer.".',
+        verdict({ kind: "score", score: 1 }, "Found one answer."),
+      ],
+      [
+        'test(full_feedback, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999, "Full credit").',
+        verdict({ kind: "score", score: 1.9999999 }, "Full credit"),
+      ],
+      [
+        'test(full, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999).',
+        verdict({ kind: "score", score: 1.9999999 }),
+      ],
+      [
+        'test(silent, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1, none).',
+        verdict({ kind: "score", score: 1 }),
+      ],
+      ["test(silent_diag, [feedback(none), true(fail)]) :- true.", verdict({ kind: "fail" })],
+      [
+        'test(zero_pass, [max_score(0), verdict(V), feedback("Fallback")]) :- V = pass.',
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(bad_verdict, [verdict(V)]) :- V = nonsense.",
+        /expectations\.pl:\d+: error\(domain_error\(grader_verdict,nonsense\),/,
+      ],
+    ];
+    await installCompiledCases(
+      runtime,
+      grader,
+      tests.map(([source]) => source),
+    );
+    for (const [index, [source, expected]] of tests.entries()) {
+      const { host, requests } = testHost((payload) => ({
+        outcome: "ok",
+        payload: callSwiplStudent(student.bridge, payload, payloadBytes),
+      }));
+      assert.deepEqual(
+        await gradeSwiplCase(grader.bridge, index, host, payloadBytes),
+        { ok: true },
+        source,
+      );
+      assert.deepEqual(requests[0], { type: "beginTest", index });
+      const ended = requests.at(-1);
+      if (expected instanceof RegExp) {
+        assert.ok(ended?.type === "endTest" && ended.outcome.kind === "grader_error", source);
+        assert.match(ended.outcome.error, expected);
+      } else {
+        assert.deepEqual(ended, expected, source);
+      }
+      assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, source);
+    }
+  });
+
+  void it("keeps host failures out of Prolog throws checks and rejects invalid student replies", async () => {
+    const { grader } = await bridgeInstances(runtime);
+    await installCompiledCases(runtime, grader, [
+      "test(throws, [throws(_)]) :- student_call(raises).",
+      "test(feedback, [verdict(V)]) :- format(string(Text), '~12000c', [120]), V = fail(Text).",
+    ]);
+
+    const timedOut = testHost(() => ({ outcome: "timeout" }));
+    assert.deepEqual(await gradeSwiplCase(grader.bridge, 0, timedOut.host, payloadBytes), {
+      ok: false,
+      error: "timeout",
+    });
+    assert.deepEqual(
+      timedOut.requests.map(({ type }) => type),
+      ["beginTest", "call"],
+    );
+
+    const rejected = testHost(() => ({ outcome: "ok", payload: encoder.encode("[]") }));
+    assert.deepEqual(await gradeSwiplCase(grader.bridge, 0, rejected.host, payloadBytes), {
+      ok: false,
+      error: "invalid SWI-Prolog student reply",
+    });
+    assert.deepEqual(rejected.requests.at(-1), {
+      type: "rejectReply",
+      testId: "test",
+      detail: "invalid SWI-Prolog student reply",
+    });
+
+    const feedback = testHost(() => assert.fail("This case makes no student calls"));
+    assert.deepEqual(await gradeSwiplCase(grader.bridge, 1, feedback.host, 64), { ok: true });
+    assert.deepEqual(feedback.requests, [
+      { type: "beginTest", index: 1 },
+      verdict({ kind: "fail" }, "x".repeat(MAX_TEXT - 3) + "..."),
+    ]);
+  });
 });
+
+function encode(message: unknown): Uint8Array {
+  return encoder.encode(JSON.stringify(message));
+}
+
+function verdict(outcome: EndTestRequest["outcome"], feedback?: string): EndTestRequest {
+  return feedback === undefined
+    ? { type: "endTest", testId: "test", outcome }
+    : { type: "endTest", testId: "test", outcome, feedback };
+}
+
+function testHost(call: (payload: Uint8Array) => CallReply) {
+  const requests: GraderRequest[] = [];
+  const host: GraderHost = {
+    beginTest: (request) => {
+      requests.push(request);
+      return Promise.resolve({ ok: true, testId: "test" });
+    },
+    call: (request) => {
+      requests.push(request);
+      return Promise.resolve(call(request.payload));
+    },
+    rejectReply: (request) => {
+      requests.push(request);
+      return Promise.resolve({ ok: true });
+    },
+    endTest: (request) => {
+      requests.push(request);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  return { host, requests };
+}
+
+async function installCompiledCases(
+  runtime: SwiplWasm,
+  grader: TestInstance,
+  declarations: string[],
+): Promise<void> {
+  const stderr: string[] = [];
+  const { module: build, bridge: compiler } = await runtime.boot(
+    initialize,
+    bootOptions(64 * MiB, [], stderr),
+  );
+  await installLibrary(build);
+  build.FS.writeFile(
+    "/expectations.pl",
+    [":- module(expectations, []).", ":- use_module('/dp/grader.pl').", ...declarations].join("\n"),
+  );
+  assert.equal(build.prolog.call("use_module('/dp/grader_compiler.pl')."), true, stderr.join("\n"));
+  assert.equal(grader.module.prolog.call("use_module('/dp/grader_cases.pl')."), true);
+  grader.bridge.loadGraderCases(
+    compiler.compileArtifact(encode(["/expectations.pl", [], []]), payloadBytes),
+  );
+}
 
 async function bridgeInstances(runtime: SwiplWasm) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const options = bootOptions(64 * MiB, stdout, stderr);
-  const [{ module: grader }, { module: student }] = await Promise.all([
+  const [grader, student] = await Promise.all([
     runtime.boot(initialize, options),
     runtime.boot(initialize, options),
   ]);
-  await Promise.all([installLibrary(grader), installLibrary(student)]);
-  student.FS.writeFile(
+  await Promise.all([installLibrary(grader.module), installLibrary(student.module)]);
+  student.module.FS.writeFile(
     "/solution.pl",
     [
       ":- module(solution, []).",
@@ -222,20 +441,23 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "watched(X) :- setup_call_cleanup(true, choices(X), assertz(cleaned)).",
       "raises :- throw(dp_test_exception(3)).",
       "attributed(X) :- X in 1..5.",
+      "save(File, Text) :- setup_call_cleanup(open(File, write, S, [encoding(utf8)]), format(S, '~s', [Text]), close(S)).",
+      "restore(File, Text) :- read_file_to_string(File, Text, [encoding(utf8)]).",
+      "big_text(Text) :- format(string(Text), '~70000c', [120]).",
       "terms(dp_test_atom, dp_test_functor(1, a), dp_test_new_atom, dp_test_functor(7),",
       "      '$dp_unknown_atom'(\"collision\")).",
       "term_roundtrip(dp_test_new_atom, dp_test_functor(7), '$dp_unknown_atom'(\"collision\")).",
     ].join("\n"),
   );
   assert.equal(
-    student.prolog.call(
+    student.module.prolog.call(
       "use_module('/dp/student_bridge.pl'), dp_swipl_student:load_submission('/solution.pl').",
     ),
     true,
     stderr.join("\n"),
   );
 
-  grader.FS.writeFile(
+  grader.module.FS.writeFile(
     "/cases.pl",
     [
       ":- module(cases, []).",
@@ -253,6 +475,10 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "check_exception(Value, dp_test_exception(Value)).",
       "attributed :- catch(student_call(attributed(_)), error(student_term_transfer, _), true).",
       "ignored_attributed :- student_call(attributed(X), [ignore(X)]), var(X).",
+      'file_io :- student_call(save("/notes.txt", "árvíz 🌻")),',
+      '           student_call(restore("/notes.txt", Text)),',
+      '           Text == "árvíz 🌻".',
+      "big_reply :- student_call(big_text(_)).",
       "terms :- student_call(terms(A, B, C, D, E)),",
       "         A == dp_test_atom, B == dp_test_functor(1, a),",
       "         C == '$dp_unknown_atom'(\"dp_test_new_atom\"),",
@@ -262,12 +488,12 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "         student_call(term_roundtrip(C, D, E)).",
     ].join("\n"),
   );
-  assert.equal(grader.prolog.call("use_module('/cases.pl')."), true, stderr.join("\n"));
+  assert.equal(grader.module.prolog.call("use_module('/cases.pl')."), true, stderr.join("\n"));
   return {
     student,
     grader,
     callStudent: (request: Uint8Array) =>
-      Promise.resolve(callSwiplStudent(student, request, payloadBytes)),
+      Promise.resolve(callSwiplStudent(student.bridge, request, payloadBytes)),
   };
 }
 

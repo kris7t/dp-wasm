@@ -1,4 +1,4 @@
-:- module(dp_swipl_student, [load_submission/1, step/0, stop/0]).
+:- module(dp_swipl_student, [load_submission/1, step/2, stop/0]).
 
 :- use_module(bridge_io).
 :- use_module(bridge_term).
@@ -14,10 +14,10 @@ load_submission(File) :-
     ),
     assertz(submission_module(Module)).
 
-step :-
-    read_message('/dp-student-request.json', Request),
+step(Input, Output) :-
+    parse_message(Input, Request),
     student_request(Request, Reply),
-    write_message('/dp-student-reply.json', Reply).
+    format_message(Reply, Output).
 
 student_request(["open", Tokens, Slots], ["opened", Id]) :-
     submission_module(Module),

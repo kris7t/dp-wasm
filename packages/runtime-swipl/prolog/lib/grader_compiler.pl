@@ -1,6 +1,7 @@
-:- module(dp_prolog_grader_compiler, [compile_tests/5, write_cases/2]).
+:- module(dp_prolog_grader_compiler, [compile_tests/5, compile_artifact/2, write_cases/2]).
 
 :- use_module(library(apply), [maplist/2, maplist/3]).
+:- use_module(bridge_io, [parse_message/2]).
 :- use_module(grader, []).
 
 :- multifile user:term_expansion/2, user:message_hook/3.
@@ -23,6 +24,13 @@ compile_tests(Script, CompileOnly, Include, Plan, Cases) :-
         dp_prolog_grader_compiler:register_script(Module, File, Name),
         Cases),
     maplist(case_plan, Cases, Plan).
+
+% Source files keep their normal Prolog paths. The artifact is returned
+% directly to the host as text.
+compile_artifact(Input, Artifact) :-
+    parse_message(Input, [Script, CompileOnly, Include]),
+    compile_tests(Script, CompileOnly, Include, _, Cases),
+    with_output_to(string(Artifact), write_cases(current_output, Cases)).
 
 load_grader(File, CompileOnly, Include) :-
     maplist(load_file, CompileOnly),

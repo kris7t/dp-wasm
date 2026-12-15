@@ -6,5 +6,6 @@
     "outDir": "dist",
     "lib": ["es2024", "dom"]
   },
-  "include": ["src"]
+  "include": ["src"],
+  "references": [{ "path": "../model" }, { "path": "../core" }]
 }

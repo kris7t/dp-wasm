@@ -1,11 +1,12 @@
 :- module(dp_swipl_grader,
-          [ student_call/1, student_call/2, start/1, first/0, resume/0, stop/0 ]).
+          [ student_call/1, student_call/2, start/1, start_result/1,
+            body_status/2, first/1, resume/2, stop/0 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 
-:- meta_predicate student_call(+, :), start(0).
+:- meta_predicate student_call(+, :), start(0), start_result(1), body_status(0, -).
 :- thread_local running_engine/1.
 
 student_call(Goal) :-
@@ -79,13 +80,25 @@ terminal_answer(Reply, Id, Selected, Module, Handler) :-
     ;   Reply = ["exception", Id, Tokens]
     ->  decode_term(grader, Tokens, Exception),
         (   Handler = handler(Goal)
-        ->  call(Module:Goal, Exception)
-        ;   throw(Exception)
+        ->  catch(call(Module:Goal, Exception), Rethrown,
+                  (   Rethrown =@= Exception
+                  ->  throw_student(Rethrown)
+                  ;   throw(Rethrown)
+                  ))
+        ;   throw_student(Exception)
         )
     ;   Reply = ["transfer_error", Id]
-    ->  throw(error(student_term_transfer, _))
+    ->  throw_student(error(student_term_transfer, _))
     ;   throw(error(swipl_term_protocol, _))
     ).
+
+% Keep the exception term visible to ordinary Prolog catch/3. The compiled
+% case runner checks the source of a throw before SWI unwinds this guard.
+throw_student(Exception) :-
+    setup_call_cleanup(
+        nb_setval(dp_swipl_raising_student, true),
+        throw(Exception),
+        nb_delete(dp_swipl_raising_student)).
 
 decode_bindings(Tokens, Selected, Bindings) :-
     decode_term(grader, Tokens, Bindings),
@@ -119,38 +132,45 @@ flush_close(Id) :-
     relay(["close", Id], ["closed", Id]).
 
 start(Goal) :-
+    start_result(run_goal(Goal)).
+
+start_result(Goal) :-
     stop,
     engine_create(Message, run(Goal, Message), Engine),
     assertz(running_engine(Engine)).
 
 run(Goal, ["done", Result]) :-
     nb_setval(dp_swipl_closes, []),
-    catch(run_goal(Goal, Result), Exception, error_result(Exception, Result)),
+    catch(call(Goal, Result), Exception, error_result(Exception, Result)),
     flush_closes.
 
-run_goal(Goal, Result) :-
+run_goal(Goal, [Text]) :-
+    body_status(Goal, Status),
+    atom_string(Status, Text).
+
+body_status(Goal, Status) :-
     (   call_cleanup(Goal, Det = true),
-        ( var(Det) -> Status = "nondeterministic" ; Status = "passed" )
-    ->  Result = [Status]
-    ;   Result = ["failed"]
+        ( var(Det) -> Status = nondeterministic ; Status = passed )
+    ->  true
+    ;   Status = failed
     ).
 
 error_result(Exception, ["error", Text]) :-
-    term_string(Exception, Text, [quoted(true), max_depth(8)]).
+    term_preview(Exception, Text).
 
-first :-
+first(Output) :-
     running_engine(Engine),
-    next_message(Engine).
+    next_message(Engine, Output).
 
-resume :-
+resume(Input, Output) :-
     running_engine(Engine),
-    read_message('/dp-grader-reply.json', Reply),
+    parse_message(Input, Reply),
     engine_post(Engine, Reply),
-    next_message(Engine).
+    next_message(Engine, Output).
 
-next_message(Engine) :-
+next_message(Engine, Output) :-
     engine_next(Engine, Message),
-    write_message('/dp-grader-event.json', Message).
+    format_message(Message, Output).
 
 stop :-
     (   retract(running_engine(Engine))
