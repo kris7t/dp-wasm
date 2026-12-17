@@ -1,6 +1,10 @@
 :- module(grader, [register_test/3]).
 
-:- reexport(grader_bridge, [student_call/1, student_call/2, fetch/2, fetch/3, detach/2]).
+:- reexport(grader_bridge,
+            [student_call/1, student_call/2, fetch/2, fetch/3, detach/2, rethrow_student/1]).
+:- reexport(grader_verdict,
+            [finish_test/1, pass/0, fail_test/0, fail_test/1, score/1, score/2,
+             require/1, require/2]).
 
 :- use_module(library(apply), [maplist/3]).
 :- use_module(library(error), [must_be/2]).
@@ -32,8 +36,8 @@ transfer_goal(student_call(Goal, Options), Goal,
 transfer_goal(fetch(Handle, Pattern), Pattern, Expanded, Caller, Anonymous) :-
     transfer_goal(fetch(Handle, Pattern, []), Pattern, Expanded, Caller, Anonymous).
 transfer_goal(fetch(Handle, Pattern, Options), Pattern,
-              dp_swipl_grader:fetch_ignoring(Handle, Pattern, Options, Anonymous),
-              _, Anonymous).
+              dp_swipl_grader:fetch_ignoring(Handle, Pattern, Caller:Options, Anonymous),
+              Caller, Anonymous).
 
 anonymous(Names, Var) :-
     \+ (member(_=Named, Names), Named == Var).
@@ -86,7 +90,6 @@ option_value(true(Goal), expectation, true(Goal)).
 option_value(all(Comparison), expectation, all(Comparison)).
 option_value(set(Comparison), expectation, set(Comparison)).
 option_value(fail, expectation, fail).
-option_value(throws(Pattern), expectation, throws(Pattern)).
 option_value(verdict(Verdict), expectation, verdict(Verdict)).
 
 setting(Settings, Key, Default, Value) :-

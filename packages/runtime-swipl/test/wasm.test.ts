@@ -170,6 +170,7 @@ void describe("SWI-Prolog Wasm", () => {
       ["exhausted", "failed"],
       ["throws", "passed"],
       ["handler", "passed"],
+      ["require_handler", "passed"],
       ["attributed", "passed"],
       ["ignored_attributed", "passed"],
     ] as const) {
@@ -299,11 +300,11 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       ["test(fail, [fail]) :- student_call(fail).", verdict({ kind: "pass" })],
       [
-        "test(throws, [throws(dp_test_exception(_))]) :- student_call(raises).",
+        "test(expected_exception, []) :- student_call(raises, [on_exception(dp_test_exception(3), pass)]), fail_test.",
         verdict({ kind: "pass" }),
       ],
       [
-        "test(cleanup_throws, [throws(cleanup_problem)]) :- once(student_call(raises_at_close(_))).",
+        "test(catch_cleanup, []) :- catch((once(student_call(raises_at_close(_))), student_call(true)), cleanup_problem, true).",
         verdict({ kind: "pass" }),
       ],
       [
@@ -315,20 +316,117 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
+        "test(exception_fail, [fail]) :- student_call(raises, [on_exception(fail)]).",
+        verdict({ kind: "fail" }),
+      ],
+      ...[
+        'on_exception("Invalid input.")',
+        'on_exception(fail("Invalid input."))',
+        'on_exception(_, "Invalid input.")',
+        'on_exception(_, fail("Invalid input."))',
+      ].map<[string, EndTestRequest]>((option, index) => [
+        `test(exception_feedback(${String(index)}), [feedback("Fallback")]) :- student_call(raises, [${option}]), throw(unreachable).`,
+        verdict({ kind: "fail" }, "Invalid input."),
+      ]),
+      [
+        'test(exception_silent, [feedback("Fallback")]) :- student_call(raises, [on_exception(fail(none))]).',
+        verdict({ kind: "fail" }),
+      ],
+      [
         'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_Named)).',
         verdict({ kind: "fail" }, "Could not transfer the answer."),
+      ],
+      [
+        'test(call_transfer_feedback, []) :- student_call(attributed(_Named), [on_exception("Could not read the answer.")]).',
+        verdict({ kind: "fail" }, "Could not read the answer."),
+      ],
+      [
+        'test(fetch_feedback, []) :- student_call(attributed(H), [handle(H)]), fetch(H, _Value, [on_exception("Could not fetch the value.")]), throw(unreachable).',
+        verdict({ kind: "fail" }, "Could not fetch the value."),
+      ],
+      [
+        'test(fetch_pattern_handler, []) :- student_call(model(H), [handle(H)]), fetch(H, pair(_Value,_), [on_exception(error(student_term_transfer, _), fail_test("The field needs a handle."))]).',
+        verdict({ kind: "fail" }, "The field needs a handle."),
+      ],
+      [
+        'test(fetch_mismatch, [fail]) :- student_call(H = pair(a,b), [handle(H)]), fetch(H, pair(a,c), [on_exception("Could not fetch the value.")]).',
+        verdict({ kind: "pass" }),
       ],
       [
         "test(wildcard, []) :- findall(ok, student_call(attributed(_)), [ok]).",
         verdict({ kind: "pass" }),
       ],
       [
-        "test(rethrows, []) :- student_call(raises, [on_exception(throw)]).",
+        "test(grader_error, []) :- catch(student_call(raises), dp_test_exception(3), true), throw(dp_test_exception(3)).",
+        /expectations\.pl:\d+: dp_test_exception\(3\)/,
+      ],
+      [
+        "test(grader_error_in_failure, [fail]) :- throw(dp_test_exception(3)).",
+        /expectations\.pl:\d+: dp_test_exception\(3\)/,
+      ],
+      [
+        'test(exception_score, [max_score(4)]) :- student_call(raises, [on_exception(dp_test_exception(N), score(N, "Partial credit"))]), throw(unreachable).',
+        verdict({ kind: "score", score: 3 }, "Partial credit"),
+      ],
+      [
+        'test(exception_score_unconditional, [max_score(4)]) :- student_call(raises, [on_exception(score(1, "Partial credit"))]), throw(unreachable).',
+        verdict({ kind: "score", score: 1 }, "Partial credit"),
+      ],
+      [
+        "test(handler_goal, [true(Result == recovered)]) :- student_call(raises, [on_exception(Result = recovered)]).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(handler_error, []) :- student_call(raises, [on_exception(dp_test_exception(N), throw(dp_test_exception(N)))]).",
+        /expectations\.pl:\d+: dp_test_exception\(3\)/,
+      ],
+      [
+        "test(handler_forwards, []) :- student_call(raises, [on_exception(Error, rethrow_student(Error))]).",
         verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
-        "test(grader_error, []) :- catch(student_call(raises), dp_test_exception(3), true), throw(dp_test_exception(3)).",
-        /expectations\.pl:\d+: dp_test_exception\(3\)/,
+        "test(pattern_miss, []) :- student_call(raises, [on_exception(dp_test_exception(4), pass)]).",
+        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(require_binds, [true(X == key)]) :- require(pair(X, 2) = pair(key, 2)).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(require_choices, []) :- require(student_call(tricky(X))), X == ok.",
+        verdict({ kind: "fail" }, "The test body left a choice point."),
+      ],
+      [
+        'test(require_score, [max_score(2)]) :- require(pair(a, 2) = pair(b, 2), score(1, "Second field matches")), throw(unreachable).',
+        verdict({ kind: "score", score: 1 }, "Second field matches"),
+      ],
+      [
+        "test(require_fail, [fail]) :- require(fail), throw(unreachable).",
+        verdict({ kind: "fail" }, "The check fail failed."),
+      ],
+      [
+        'test(require_message, []) :- require(a = b, "Expected matching keys."), throw(unreachable).',
+        verdict({ kind: "fail" }, "Expected matching keys."),
+      ],
+      [
+        "test(require_action, [true(Result == recovered)]) :- require(fail, Result = recovered).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(require_skips_action, []) :- require(true, throw(unreachable)).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(require_action_error, []) :- require(fail, throw(recovery_error)).",
+        /expectations\.pl:\d+: recovery_error/,
+      ],
+      [
+        "test(require_raises, []) :- require(student_call(raises), pass).",
+        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(early_cleanup, []) :- student_call(raises_at_close(_)), pass.",
+        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
         'test(partial, [max_score(2), verdict(V), feedback(F)]) :- V = score(1), F = "Found one answer.".',
@@ -383,10 +481,10 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 
-  void it("keeps host failures out of Prolog throws checks and rejects invalid student replies", async () => {
+  void it("keeps host failures out of exception handlers and rejects invalid student replies", async () => {
     const { grader } = await bridgeInstances(runtime);
     await installCompiledCases(runtime, grader, [
-      "test(throws, [throws(_)]) :- student_call(raises).",
+      'test(host_failure, []) :- student_call(raises, [on_exception("The student raised an exception.")]).',
       "test(feedback, [verdict(V)]) :- format(string(Text), '~12000c', [120]), V = fail(Text).",
     ]);
 
@@ -560,7 +658,8 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "cut :- once(student_call(watched(X))), X == 1, student_call(cleaned).",
       "exhausted :- student_call(fail).",
       "throws :- catch(student_call(raises), dp_test_exception(3), true).",
-      "handler :- student_call(raises, [on_exception(check_exception(Value))]), Value == 3.",
+      "handler :- student_call(raises, [on_exception(Error, check_exception(Value, Error))]), Value == 3.",
+      "require_handler :- require(system:fail, check_exception(Value, dp_test_exception(3))), Value == 3.",
       "check_exception(Value, dp_test_exception(Value)).",
       "attributed :- catch(student_call(attributed(_Named)), error(student_term_transfer, _), true).",
       "ignored_attributed :- student_call(attributed(X), [ignore(X)]), var(X).",

@@ -293,9 +293,88 @@ The grader computes `Expected` during compilation. `student_call/1` binds
 `Actual` and preserves the student's choice points. A `true(...)` test
 requires the body to succeed without a choice point. Use `all(Actual == List)`
 to check every answer in order or `set(Actual == List)` to check distinct
-answers. The other expectation forms are `fail`, `throws(Pattern)`, and
-`verdict(Verdict)`. See the [Prolog grader design](architecture.md#prolog-librarygrader)
+answers. The other expectation forms are `fail` and `verdict(Verdict)`.
+See the [Prolog grader design](architecture.md#prolog-librarygrader)
 for the expectation and feedback rules.
+
+### Checking student answers
+
+Use `require(Goal)` for a check that should stop the test on failure.
+It preserves successful bindings and choice points. On failure it awards
+zero and supplies a diagnostic. Use a unification to unpack an answer or
+`==/2` to check two terms without binding them. Exceptions propagate normally.
+`require(Goal, Action)` uses the same actions as `on_exception`. On failure,
+a verdict finishes the test and a string acts as `fail(Message)`. A grader
+goal runs as written and gives the result of the requirement. For example,
+`require(find_key(Pair, Key), Key = fallback)` binds the default key if
+`find_key/2` fails.
+
+```prolog
+test(pair, [max_score(2)]) :-
+    student_call(make_pair(Pair)),
+    require(Pair = pair(Key, Value), "Expected a pair."),
+    require(Key == first, score(1, "The pair has the wrong key.")),
+    require(Value == 42).
+```
+
+Check the shape and type of student values before using them in operations
+that can throw. For example, put
+`require(number(Actual), "Expected a number.")` before an arithmetic
+comparison. If the comparison throws in the grader, it produces a grader
+error even when it is inside `require/1` or `require/2`.
+Use `all/1` or `set/1` when the test needs to check multiple solutions.
+
+Call `score/1`, `score/2`, `pass/0`, `fail_test/0`, or `fail_test/1` to
+finish the test immediately. `finish_test(Verdict)` also accepts a computed
+verdict. These goals work in ordinary test bodies and in exception handlers.
+
+### Handling student exceptions
+
+An uncaught student exception earns zero. The test reports the exception
+unless it has fallback feedback or `feedback(none)`. A student goal with no
+solutions or a fetch pattern that does not match fails as an ordinary Prolog
+goal. Use `[fail]` to test for that outcome.
+
+Both `student_call/2` and `fetch/3` accept these options for exceptions
+returned by the operation, including term transfer errors.
+
+| Option                               | Effect                                                         |
+| ------------------------------------ | -------------------------------------------------------------- |
+| `on_exception("Invalid slot.")`      | Finish with zero and the supplied feedback.                    |
+| `on_exception(fail)`                 | Finish with zero and use the test's fallback feedback, if set. |
+| `on_exception(fail(none))`           | Finish with zero and omit feedback.                            |
+| `on_exception(score(1, "Feedback"))` | Finish with one point and the supplied feedback.               |
+| `on_exception(pass)`                 | Finish with full credit.                                       |
+
+`on_exception(Action)` is shorthand for `on_exception(_, Action)`. Both
+forms accept a verdict, a feedback string, or a grader goal. A string acts
+as `fail(Message)`, and a goal runs as written. Use
+`on_exception(Pattern, Action)` to match a specific exception or bind
+variables from the exception for your goal. An unmatched exception keeps
+its student attribution.
+This test passes when the student throws the specified exception.
+
+```prolog
+test(reject_invalid_slot, []) :-
+    student_call(schedule(-1, _), [on_exception(error(domain_error(slot, -1), _), pass)]),
+    fail_test("Expected the student to reject slot -1.").
+```
+
+Use `on_exception(Exception, handle_error(Exception))` to give a grader
+helper the entire exception. The success or failure of a handler goal becomes
+the call's result. If the handler raises its own uncaught exception, the test
+reports a grader error. A handler can explicitly forward the original
+exception with `rethrow_student(Exception)` to retain student attribution.
+Direct `catch/3` also works. Catch specific exceptions so errors from your
+own checks can reach the grader. A catch-all can intercept both grader errors
+and early verdicts from `require` or `finish_test/1`.
+
+The bridge reports a student term that cannot be copied by value as
+`error(student_term_transfer, _)`. For example, if an answer contains a
+constrained variable, request it as a handle or compute an ordinary value in
+the student VM and transfer that value.
+
+### Keeping terms in the student VM
 
 Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.
 This lets you query and refine a term with CLP(FD) constraints across calls.
@@ -312,6 +391,37 @@ test(first_field, [true(Key == k)]) :-
 Handles follow refinements on the current grader branch. Backtracking
 restores earlier bindings. Use `detach(Handle, Copy)` or a `detached(Variable)`
 output to work on an independent snapshot. Handles are valid within one test.
+
+### Diagnosing a grader
+
+Read the individual test's `status`, `feedback`, and `detail` in the grading
+result. They tell you whether to look at the submission, your grader, or the
+sandbox.
+
+| Test status                 | What to look at                                                                                                                              |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failed`                    | A check failed, the test awarded partial credit, or a student exception went uncaught. Look at `feedback` when present.                      |
+| `grader_error`              | An uncaught grader exception or an invalid grader verdict. Look at `detail` for the exception and the test's source location when available. |
+| `timeout` or `crashed`      | The student VM reached a limit, stopped unexpectedly, or returned an invalid reply. The sandbox records the outcome and reason in `detail`.  |
+| `grader_timeout` or `error` | The grader ran out of wall time, or the test could not complete because of a job or host failure. Look at `detail`.                          |
+
+The sandbox handles limits and invalid replies outside the Prolog exception
+handlers. A student cleanup exception after a cut can surface when the bridge
+next runs or when the test finishes, and can fail the test with student
+attribution.
+
+Before using a grader for marks, run it against a known-good submission and
+against small submissions that return a wrong answer, have no solution, or
+throw a student exception. Check that the good submission earns the expected
+score and that each bad submission gets the intended failure, score, and
+feedback. Investigate `grader_error` and `grader_timeout` before using the
+results. The [Prolog Fibonacci example](../examples/prolog-fib) shows a local
+grading run with correct and incorrect submissions.
+
+The build checks that each `prepare(Goal)` succeeds without a choice point.
+Put helpers used by test bodies or exception handlers in `include`. Use
+`compileOnly` for helpers that compute expected answers during preparation.
+Run the tests to exercise runtime calls and handler branches.
 
 ## Verdicts
 

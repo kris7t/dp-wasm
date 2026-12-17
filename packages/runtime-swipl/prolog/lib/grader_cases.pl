@@ -5,6 +5,8 @@
 :- use_module(grader, []).
 :- use_module(grader_bridge, [body_status/2, drain_closes/1, flush_closes/0, start_result/1]).
 :- use_module(grader_compiler, [checked_load/1]).
+:- use_module(grader_verdict,
+              [with_verdict_context/2, test_exit/4, explicit_verdict/4, feedback_value/2]).
 
 :- multifile prolog:prolog_exception_hook/5.
 
@@ -16,11 +18,11 @@ load_cases(Path) :-
     maplist(import_grader, Modules).
 
 import_grader(Module) :-
-    Module:import(grader:student_call/1),
-    Module:import(grader:student_call/2),
-    Module:import(grader:fetch/2),
-    Module:import(grader:fetch/3),
-    Module:import(grader:detach/2).
+    maplist(Module:import,
+            [grader:student_call/1, grader:student_call/2, grader:fetch/2, grader:fetch/3,
+             grader:detach/2, grader:rethrow_student/1, grader:finish_test/1, grader:pass/0,
+             grader:fail_test/0, grader:fail_test/1, grader:score/1, grader:score/2,
+             grader:require/1, grader:require/2]).
 
 load_support(Input) :-
     parse_message(Input, Files),
@@ -40,6 +42,13 @@ start_case(Input) :-
 evaluate_case(compiled_case(Plan, Site, Body, Expectation, Feedback), TextLimit,
               ["case", Max, Verdict, Override, Fallback, Diagnostic]) :-
     Max is float(Plan.max_score),
+    with_verdict_context(Max,
+        case_result(Site, Body, Expectation, Feedback, Max,
+                    Verdict, Explicit, Default, Diagnostic)),
+    limit_text(Explicit, TextLimit, Override),
+    limit_text(Default, TextLimit, Fallback).
+
+case_result(Site, Body, Expectation, Feedback, Max, Verdict, Explicit, Default, Diagnostic) :-
     prolog_current_frame(Frame),
     nb_setval(dp_swipl_case_catcher, Frame),
     nb_setval(dp_swipl_case_error, grader),
@@ -48,12 +57,21 @@ evaluate_case(compiled_case(Plan, Site, Body, Expectation, Feedback), TextLimit,
             fallback_feedback(Feedback, Default)
           ),
           Error,
-          (drain_closes(_),
-           case_exception(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic))),
+          recover_case(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic)),
     nb_delete(dp_swipl_case_catcher),
-    nb_delete(dp_swipl_case_error),
-    limit_text(Explicit, TextLimit, Override),
-    limit_text(Default, TextLimit, Fallback).
+    nb_delete(dp_swipl_case_error).
+
+recover_case(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic) :-
+    drain_closes(Cleanup),
+    (   test_exit(Error, EarlyVerdict, EarlyFeedback, EarlyDiagnostic)
+    ->  (   Cleanup = exception(Fault)
+        ->  Verdict = ["fail"], Explicit = @(null),
+            student_failure(Fault, Feedback, Default, Diagnostic)
+        ;   Verdict = EarlyVerdict, Explicit = EarlyFeedback, Diagnostic = EarlyDiagnostic,
+            fallback_feedback(Feedback, Default)
+        )
+    ;   case_exception(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic)
+    ).
 
 % The hook runs before unwinding. Record only a student throw that reaches
 % the case's own catch, so a handled student exception cannot taint a
@@ -68,16 +86,20 @@ note_student_exception(Catcher) :-
     nb_setval(dp_swipl_case_error, student).
 
 case_exception(Error, Site, Feedback, Verdict, @(null), Fallback, Diagnostic) :-
-    term_preview(Error, Text),
     (   nb_getval(dp_swipl_case_error, student)
     ->  Verdict = ["fail"],
-        fallback_feedback(Feedback, Fallback),
-        format(string(Diagnostic), 'The student call threw ~s.', [Text])
-    ;   Verdict = ["grader_error", Detail],
+        student_failure(Error, Feedback, Fallback, Diagnostic)
+    ;   term_preview(Error, Text),
+        Verdict = ["grader_error", Detail],
         source_error(Site, Text, Detail),
         Fallback = @(null),
         Diagnostic = @(null)
     ).
+
+student_failure(Error, Feedback, Fallback, Diagnostic) :-
+    term_preview(Error, Text),
+    fallback_feedback(Feedback, Fallback),
+    format(string(Diagnostic), 'The student call threw ~s.', [Text]).
 
 source_error(source(File, Line), Text, Detail) :-
     !,
@@ -108,22 +130,6 @@ expect(fail, Body, _, Verdict, @(null), Diagnostic) :-
     ->  Verdict = ["fail"], Diagnostic = "Expected the body to fail."
     ;   Verdict = ["pass"], Diagnostic = @(null)
     ).
-expect(throws(Pattern), Body, _, Verdict, @(null), Diagnostic) :-
-    catch(( (call(Body) -> Result = succeeded ; Result = failed),
-            flush_closes
-          ),
-          Exception,
-          (drain_closes(_), Result = exception(Exception))),
-    (   Result = exception(Thrown)
-    ->  (   subsumes_term(Pattern, Thrown)
-        ->  Verdict = ["pass"], Diagnostic = @(null)
-        ;   Verdict = ["fail"],
-            term_preview(Thrown, Text),
-            format(string(Diagnostic), 'The body threw ~s instead of the expected exception.', [Text])
-        )
-    ;   Verdict = ["fail"],
-        Diagnostic = "Expected the body to throw."
-    ).
 expect(verdict(Term), Body, Max, Verdict, Override, Diagnostic) :-
     body_status(Body, Status),
     (   Status == passed
@@ -153,40 +159,9 @@ compare_answers(Op, Expected, Actual, Verdict, Diagnostic) :-
     ;   Verdict = ["fail"], Diagnostic = "The student returned a different collection of answers."
     ).
 
-explicit_verdict(Term, Max, Verdict, Feedback) :-
-    (   nonvar(Term), verdict_term(Term, Max, Verdict, Feedback)
-    ->  true
-    ;   throw(error(domain_error(grader_verdict, Term), _))
-    ).
-
-verdict_term(pass, _, ["pass"], @(null)).
-verdict_term(fail, _, ["fail"], @(null)).
-verdict_term(fail(Text), _, ["fail"], Feedback) :-
-    feedback_value(Text, Feedback).
-verdict_term(score(Score), Max, ["score", Points], @(null)) :-
-    wire_score(Score, Max, Points).
-verdict_term(score(Score, Text), Max, ["score", Points], Feedback) :-
-    wire_score(Score, Max, Points),
-    feedback_value(Text, Feedback).
-
-% Bound the score before converting arbitrary Prolog numbers to JSON
-% doubles. The coordinator and the feedback selector round to micropoints.
-wire_score(Score, Max, Points) :-
-    must_be(number, Score),
-    (   float(Score), float_class(Score, Class), memberchk(Class, [infinite, nan])
-    ->  Points = 0
-    ;   Points is float(min(max(Score, 0), Max))
-    ).
-
 fallback_feedback(default, @(null)).
 fallback_feedback(feedback(Text), Feedback) :-
     (   var(Text)
     ->  Feedback = @(null)
     ;   feedback_value(Text, Feedback)
-    ).
-
-feedback_value(Text, Feedback) :-
-    (   Text == none
-    ->  Feedback = @(false)
-    ;   must_be(string, Text), Feedback = Text
     ).

@@ -1,5 +1,5 @@
 :- module(dp_swipl_grader,
-          [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2,
+          [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2, rethrow_student/1,
             start/1, start_result/1,
             body_status/2, flush_closes/0, drain_closes/1, first/1, resume/2, stop/0 ]).
 
@@ -7,8 +7,10 @@
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles).
+:- use_module(grader_verdict, [action_verdict/2]).
 
 :- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
+                  fetch(+, +, :), fetch_ignoring(+, +, :, +),
                   start(0), start_result(1), body_status(0, -).
 :- thread_local running_engine/1.
 
@@ -35,21 +37,23 @@ student_call_ignoring(Goal, QualifiedOptions, Ignored) :-
 fetch(Handle, Pattern) :-
     fetch(Handle, Pattern, []).
 
-fetch(Handle, Pattern, Options) :-
-    fetch_ignoring(Handle, Pattern, Options, []).
+fetch(Handle, Pattern, QualifiedOptions) :-
+    fetch_ignoring(Handle, Pattern, QualifiedOptions, []).
 
-fetch_ignoring(Handle, Pattern, Options, Ignored) :-
+fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
     handle_group(Handle, Slot, Group),
     Group = group(_, Snapshot, _),
+    strip_module(QualifiedOptions, Caller, Options),
     encode_term(grader, Pattern, Tokens, Vars, _),
-    transfer_slots(Options, Ignored, Vars, Slots, Selected),
+    call_options(Options, Handler, Transfer),
+    transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
     exchange(["fetch", Snapshot, Slot, Tokens, Slots], Reply),
     (   Reply = ["matched", Values, Live, Detached]
     ->  bind_answer(Selected, [Group], Values, Live, Detached)
     ;   Reply = ["mismatch"]
     ->  fail
     ;   Reply = ["fetch_error"]
-    ->  throw_student(error(student_term_transfer, _))
+    ->  handle_exception(Handler, Caller, error(student_term_transfer, _))
     ;   throw(error(swipl_term_protocol, _))
     ).
 
@@ -60,17 +64,24 @@ call_options(Options, Handler, Transfer) :-
     partition(exception_option, Options, Handlers, Transfer),
     (   Handlers == []
     ->  Handler = none
-    ;   Handlers = [on_exception(Goal)], callable(Goal)
-    ->  Handler = handler(Goal)
+    ;   Handlers = [Option], exception_handler(Option, Handler)
+    ->  true
     ;   throw(error(domain_error(student_call_options, Options), _))
+    ).
+
+exception_handler(on_exception(Action), Handler) :-
+    exception_handler(on_exception(_, Action), Handler).
+exception_handler(on_exception(Pattern, Action), handler(Pattern, Goal)) :-
+    (   action_verdict(Action, Verdict)
+    ->  Goal = dp_swipl_verdict:finish_test(Verdict)
+    ;   callable(Action), Goal = Action
     ).
 
 exception_option(Option) :-
     nonvar(Option),
-    Option = on_exception(_).
+    ( Option = on_exception(_) ; Option = on_exception(_, _) ).
 
 transfer_slots(Options, Ignored, Vars, Slots, Selected) :-
-    must_be(list, Options),
     maplist(check_transfer_option(Vars), Options),
     select_slots(Vars, Options, Ignored, 0, Slots, Selected).
 
@@ -129,18 +140,21 @@ terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
     ->  fail
     ;   Reply = ["exception", Id, Tokens]
     ->  decode_student_term(Tokens, Exception),
-        (   Handler = handler(Goal)
-        ->  catch(call(Module:Goal, Exception), Rethrown,
-                  (   Rethrown =@= Exception
-                  ->  throw_student(Rethrown)
-                  ;   throw(Rethrown)
-                  ))
-        ;   throw_student(Exception)
-        )
+        handle_exception(Handler, Module, Exception)
     ;   Reply = ["transfer_error", Id]
-    ->  throw_student(error(student_term_transfer, _))
+    ->  handle_exception(Handler, Module, error(student_term_transfer, _))
     ;   throw(error(swipl_term_protocol, _))
     ).
+
+handle_exception(Handler, Module, Exception) :-
+    (   Handler = handler(Pattern, Goal), subsumes_term(Pattern, Exception)
+    ->  Pattern = Exception,
+        call(Module:Goal)
+    ;   throw_student(Exception)
+    ).
+
+rethrow_student(Exception) :-
+    throw_student(Exception).
 
 % Keep the exception term visible to ordinary Prolog catch/3. The compiled
 % case runner checks the source of a throw before SWI unwinds this guard.
