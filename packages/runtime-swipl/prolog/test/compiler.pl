@@ -44,15 +44,17 @@ test(prepared_cases_run_in_a_fresh_process,
 
         test(no_cases, [forall(fail)]) :- throw(unexpected).
 
+        test(short_form) :- runtime_helper:actual(0, 0).
+
         build_tests :- fib_reference:register_extra(fib_grader).
     ", Script),
     compile_tests(Script, [Reference], [Helper], Plan, Cases),
     findall(Name, (member(Test, Plan), get_dict(name, Test, Name)), Names),
-    assertion(Names == ["fib(0)", "fib(1)", "fib(5)", "extra(1)", "extra(5)"]),
+    assertion(Names == ["fib(0)", "fib(1)", "fib(5)", "short_form", "extra(1)", "extra(5)"]),
     Plan = [First | _],
     assertion(First == test{max_score:2, name:"fib(0)", required:1, timeout:"500ms",
                             grader_timeout:1000}),
-    assertion(length(Cases, 5)),
+    assertion(length(Cases, 6)),
     directory_file_path(Dir, 'compiled.pl', Generated),
     dp_swipl_io:format_message([Script, [Reference], [Helper], Generated], Request),
     compile_build(Request, Response),
@@ -71,7 +73,7 @@ test(prepared_cases_run_in_a_fresh_process,
                      \\+ current_module(fib_reference),
                      \\+ current_predicate(fib_grader:build_tests/0),
                      findall(Case, dp_swipl_compiled_grader:runtime_case(_, Case), Cases),
-                     length(Cases, 5),
+                     length(Cases, 6),
                      forall(member(compiled_case(_, _, Context:Body, Check, _), Cases),
                             ( Context == fib_grader,
                               call(Context:Body),

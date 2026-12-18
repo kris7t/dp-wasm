@@ -291,8 +291,10 @@ Put the reference module in `compileOnly` and runtime helpers in `include`.
 Import the runtime helpers from the grader script with `use_module/1` or
 `use_module/2`.
 The grader computes `Expected` during compilation. `student_call/1` binds
-`Actual` and preserves the student's choice points. A `true(...)` test
-requires the body to succeed without a choice point. Use `all(Actual == List)`
+`Actual` and preserves the student's choice points. A `true(Check)` test
+requires both the body and the check to succeed without a choice point.
+Use `test(Name) :- Body` for a test with no options, where the body must
+succeed deterministically. Use `all(Actual == List)`
 to check every answer in order or `set(Actual == List)` to check distinct
 answers. The other expectation forms are `fail` and `verdict(Verdict)`.
 See the [Prolog grader design](architecture.md#prolog-librarygrader)

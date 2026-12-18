@@ -333,9 +333,40 @@ void describe("SWI-Prolog Wasm", () => {
   void it("evaluates compiled expectations and reports feedback through GraderHost", async () => {
     const { grader, student } = await bridgeInstances(runtime);
     const tests: [string, EndTestRequest | RegExp][] = [
+      ["test(short_form) :- student_call(one(X)), X == 42.", verdict({ kind: "pass" })],
+      ["test(short_form_fails) :- fail.", verdict({ kind: "fail" }, "The test body failed.")],
+      [
+        "test(short_form_choices) :- student_call(tricky(ok)).",
+        verdict({ kind: "fail" }, "The test body left a choice point."),
+      ],
       [
         "test(det, [true(X == ok)]) :- student_call(tricky(X)).",
         verdict({ kind: "fail" }, "The test body left a choice point."),
+      ],
+      ["test(check_det, [true(student_call(one(42)))]) :- true.", verdict({ kind: "pass" })],
+      [
+        "test(check_choices, [true(student_call(tricky(ok)))]) :- true.",
+        verdict({ kind: "fail" }, "The check left a choice point."),
+      ],
+      [
+        "test(check_local_choices, [true(member(1,[1,1]))]) :- true.",
+        verdict({ kind: "fail" }, "The check left a choice point."),
+      ],
+      [
+        "test(check_once, [true(once(student_call(tricky(ok))))]) :- true.",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(check_cleanup, [true(student_call(raises_at_close(_)))]) :- true.",
+        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
+      ],
+      [
+        "test(check_student_error, [true(student_call(raises))]) :- true.",
+        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(check_grader_error, [true(throw(dp_test_exception(3)))]) :- true.",
+        /expectations\.pl:\d+: dp_test_exception\(3\)/,
       ],
       ["test(single, [all(X == [ok])]) :- student_call(tricky(X)).", verdict({ kind: "pass" })],
       [
@@ -405,7 +436,7 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "pass" }),
       ],
       [
-        "test(wildcard, []) :- findall(ok, student_call(attributed(_)), [ok]).",
+        "test(wildcard) :- findall(ok, student_call(attributed(_)), [ok]).",
         verdict({ kind: "pass" }),
       ],
       [

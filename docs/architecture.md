@@ -389,7 +389,7 @@ At `reset`, `vm`, and `process` isolation, each test starts with fresh proof sta
 
 #### Compiling Prolog graders
 
-Test declarations use PlUnit's clause form and `forall(Generator)` option. The compiler passes each declaration to `grader:register_test/3`, which expands the generator in the build VM. The variables in a case name such as `fib(N)` identify its parameters. The optional `prepare(Goal)` runs in the build VM for each generated case before registration. A preparation goal must succeed without leaving a choice point. It can compute expected answers, test inputs, and plan metadata using helpers and a reference solution from `compileOnly`. [PlUnit test options](https://www.swi-prolog.org/pldoc/package/plunit)
+Test declarations use PlUnit's clause form and `forall(Generator)` option. `test(Name) :- Body` is shorthand for `test(Name, []) :- Body`. The compiler passes each declaration to `grader:register_test/3`, which expands the generator in the build VM. The variables in a case name such as `fib(N)` identify its parameters. The optional `prepare(Goal)` runs in the build VM for each generated case before registration. A preparation goal must succeed without leaving a choice point. It can compute expected answers, test inputs, and plan metadata using helpers and a reference solution from `compileOnly`. [PlUnit test options](https://www.swi-prolog.org/pldoc/package/plunit)
 
 ```prolog
 :- use_module(library(grader)).
@@ -473,7 +473,7 @@ Use `handle(Var)` to keep a live binding in the student VM, `detached(Var)` to k
 
 The student stub reports whether each answer left a choice point, and the grader call mirrors it. The same relational call works with each way of checking or scoring a test.
 
-- `true(Actual == Expected)` requires the body to succeed without a choice point, then checks the binding. A leftover choice point fails the sandbox test. Stock PlUnit reports a warning. Checking the binding as an expectation lets the runner observe determinism before the comparison can backtrack through other answers.
+- `true(Actual == Expected)` requires the body to succeed without a choice point, then checks the binding. Both the body and the check must succeed deterministically. A leftover choice point in either fails the sandbox test. Stock PlUnit reports a warning. Checking the binding as an expectation lets the runner observe determinism before the comparison can backtrack through other answers.
 - `all(Actual == Expected)` compares the complete answer sequence, including order and duplicates. An expected list of length one checks for exactly one answer and permits a choice point whose remaining branches all fail.
 - `set(Actual == Expected)` compares distinct answers, ignoring order and duplicates.
 - `fail` expects normal exhaustion without an answer.

@@ -109,12 +109,8 @@ source_error(_, Text, Text).
 expect(true(Check), Module:Body, _, Verdict, @(null), Diagnostic) :-
     body_status(Module:Body, Status),
     (   Status == passed
-    ->  (   Module:Check
-        ->  Verdict = ["pass"], Diagnostic = @(null)
-        ;   Verdict = ["fail"],
-            term_preview(Check, Text),
-            format(string(Diagnostic), 'The check ~s failed.', [Text])
-        )
+    ->  body_status(Module:Check, CheckStatus),
+        check_result(CheckStatus, Check, Verdict, Diagnostic)
     ;   failed_body(Status, Verdict, Diagnostic)
     ).
 expect(all(Comparison), Body, _, Verdict, @(null), Diagnostic) :-
@@ -141,6 +137,12 @@ expect(verdict(Term), Body, Max, Verdict, Override, Diagnostic) :-
 
 failed_body(failed, ["fail"], "The test body failed.").
 failed_body(nondeterministic, ["fail"], "The test body left a choice point.").
+
+check_result(passed, _, ["pass"], @(null)).
+check_result(failed, Check, ["fail"], Diagnostic) :-
+    term_preview(Check, Text),
+    format(string(Diagnostic), 'The check ~s failed.', [Text]).
+check_result(nondeterministic, _, ["fail"], "The check left a choice point.").
 
 collect_answers(Comparison, Body, Op, Expected, Actual) :-
     (   compound(Comparison),

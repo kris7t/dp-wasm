@@ -191,6 +191,8 @@ runtime_import(File, RuntimeFiles) :-
         atom_concat(Prefix, _, File)
     ).
 
+expand_test((test(Name) :- Body), Expanded) :-
+    expand_test((test(Name, []) :- Body), Expanded).
 expand_test((test(Name, Options) :- Body),
             [ (:- discontiguous('$dp_test_declaration'/4)),
               '$dp_test_declaration'(source(File, Line), Name, ExpandedOptions, Expanded)
