@@ -96,12 +96,14 @@ void describe("SWI-Prolog Wasm", () => {
         "expected(Domain) :- X in 1..5, X #> 2, fd_dom(X, Domain).",
       ].join("\n"),
     );
+    build.FS.writeFile("/build_helper.pl", "build_expected(Domain) :- reference:expected(Domain).");
     build.FS.writeFile(
       "/grader.pl",
       [
         ":- use_module(library(grader)).",
-        "test(domain, [prepare(reference:expected(Expected)), true(Actual == Expected)]) :-",
-        "    student_call(actual(Actual)), write(ok), flush_output.",
+        "actual_domain(Actual) :- student_call(actual(Actual)), write(ok), flush_output.",
+        "test(domain, [prepare(build_expected(Expected)), true(Actual == Expected)]) :-",
+        "    actual_domain(Actual).",
       ].join("\n"),
     );
 
@@ -113,7 +115,10 @@ void describe("SWI-Prolog Wasm", () => {
       stderr.join("\n"),
     );
 
-    const cases = compileCases(build, compiler, "/grader.pl", ["/reference.pl"]);
+    const cases = compileCases(build, compiler, "/grader.pl", [
+      "/reference.pl",
+      "/build_helper.pl",
+    ]);
     const [{ module: run, bridge: grader }, { module: student, bridge: studentBridge }] =
       await Promise.all([runtime.boot(initialize, options), runtime.boot(initialize, options)]);
     await Promise.all([installLibrary(run), installLibrary(student)]);
@@ -137,6 +142,10 @@ void describe("SWI-Prolog Wasm", () => {
     );
     loadCases(run, grader, cases);
     assert.equal(run.prolog.call("\\+ current_module(reference)."), true);
+    assert.equal(
+      run.prolog.call("\\+ current_predicate(dp_prolog_grader_script:build_expected/1)."),
+      true,
+    );
     assert.equal(
       run.prolog.call("\\+ current_predicate(dp_swipl_compiled_grader:build_only_rule/1)."),
       true,
@@ -368,6 +377,25 @@ void describe("SWI-Prolog Wasm", () => {
         "test(check_grader_error, [true(throw(dp_test_exception(3)))]) :- true.",
         /expectations\.pl:\d+: dp_test_exception\(3\)/,
       ],
+      [
+        "test(local_helpers, [true(expected_answer(Actual))]) :- read_answer(Actual).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(local_exception_handler) :- student_call(raises, [on_exception(Error, recover(N, Error))]), N == 3.",
+        verdict({ kind: "pass" }),
+      ],
+      ["test(local_meta) :- twice(read_answer(42)).", verdict({ kind: "pass" })],
+      [
+        "test(local_dynamic) :- assertz(seen(mark)), retract(seen(mark)), \\+ seen(_).",
+        verdict({ kind: "pass" }),
+      ],
+      ["test(local_table) :- once(path(a,c)).", verdict({ kind: "pass" })],
+      ["test(local_wildcard) :- ignore_attributed.", verdict({ kind: "pass" })],
+      [
+        "test(build_only) :- \\+ current_predicate(build_tests/0), \\+ nb_current(dp_build_marker, _).",
+        verdict({ kind: "pass" }),
+      ],
       ["test(single, [all(X == [ok])]) :- student_call(tricky(X)).", verdict({ kind: "pass" })],
       [
         "test(bag, [all(X == [2, 1, 2])]) :- student_call(member(X, [2, 1, 2])).",
@@ -537,11 +565,23 @@ void describe("SWI-Prolog Wasm", () => {
         /expectations\.pl:\d+: error\(domain_error\(grader_verdict,nonsense\),/,
       ],
     ];
-    await installCompiledCases(
-      runtime,
-      grader,
-      tests.map(([source]) => source),
-    );
+    await installCompiledCases(runtime, grader, [
+      ":- initialization(nb_setval(dp_build_marker, true), now).",
+      ":- meta_predicate twice(0).",
+      ":- dynamic seen/1.",
+      ":- table path/2.",
+      "build_tests :- nb_current(dp_build_marker, true).",
+      "read_answer(X) :- student_call(one(X)).",
+      "expected_answer(42).",
+      "recover(N, dp_test_exception(N)).",
+      "twice(Goal) :- call(Goal), call(Goal).",
+      "path(X,Y) :- edge(X,Y).",
+      "path(X,Y) :- path(X,Z), edge(Z,Y).",
+      "edge(a,b).",
+      "edge(b,c).",
+      "ignore_attributed :- student_call(attributed(_)).",
+      ...tests.map(([source]) => source),
+    ]);
     for (const [index, [source, expected]] of tests.entries()) {
       const { host, requests } = testHost((payload) => ({
         outcome: "ok",

@@ -32,19 +32,28 @@ test(prepared_cases_run_in_a_fresh_process,
         actual(5, 5).
     ", Helper),
     write_file(Dir, script, "
-        :- module(fib_grader, []).
+        :- module(fib_grader, [runtime_answer/2, build_tests/0]).
         :- use_module(library(grader)).
+        :- use_module('./helper.pl', [actual/2]).
+        :- initialization(fib_reference:expected(0, 0), now).
+        :- meta_predicate twice(0).
+        :- dynamic seen/1.
+        :- table runtime_answer/2.
+
+        runtime_answer(N, Actual) :- actual(N, Actual).
+        twice(Goal) :- call(Goal), call(Goal).
 
         test(fib(N), [forall(member(N, [0, 1, 5])),
                       prepare(fib_reference:expected(N, Expected)),
                       true(Actual == Expected),
                       max_score(2), required(1), timeout(\"500ms\"),
                       grader_timeout(1000)]) :-
-            runtime_helper:actual(N, Actual).
+            runtime_answer(N, Actual).
 
         test(no_cases, [forall(fail)]) :- throw(unexpected).
 
-        test(short_form) :- runtime_helper:actual(0, 0).
+        test(short_form) :-
+            twice(actual(0, 0)), assertz(seen(mark)), retract(seen(mark)).
 
         build_tests :- fib_reference:register_extra(fib_grader).
     ", Script),
@@ -72,6 +81,13 @@ test(prepared_cases_run_in_a_fresh_process,
                      dp_swipl_cases:load_cases(Path),
                      \\+ current_module(fib_reference),
                      \\+ current_predicate(fib_grader:build_tests/0),
+                     \\+ current_predicate(fib_grader:'$dp_test_declaration'/4),
+                     predicate_property(fib_grader:runtime_answer(_, _), tabled),
+                     predicate_property(fib_grader:twice(_), meta_predicate(twice(0))),
+                     predicate_property(fib_grader:seen(_), dynamic),
+                     module_property(fib_grader, exports([runtime_answer/2])),
+                     source_file(fib_grader:runtime_answer(_, _), RuntimeSource),
+                     file_base_name(RuntimeSource, 'script.pl'),
                      findall(Case, dp_swipl_compiled_grader:runtime_case(_, Case), Cases),
                      length(Cases, 6),
                      forall(member(compiled_case(_, _, Context:Body, Check, _), Cases),

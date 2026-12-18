@@ -287,9 +287,13 @@ test(double(N), [
     student_call(double(N, Actual)).
 ```
 
-Put the reference module in `compileOnly` and runtime helpers in `include`.
-Import the runtime helpers from the grader script with `use_module/1` or
-`use_module/2`.
+Put the reference module and other build-only helpers in `compileOnly`.
+Runtime helper predicates can be defined directly in the grader script or
+in files listed in `include`. Import modules from those files with
+`use_module/1` or `use_module/2`. The compiled script keeps its helper
+clauses and their predicate declarations, including local and exported
+predicates. The build hook, test declarations and compile-time goals run
+during the build.
 The grader computes `Expected` during compilation. `student_call/1` binds
 `Actual` and preserves the student's choice points. A `true(Check)` test
 requires both the body and the check to succeed without a choice point.
@@ -435,8 +439,9 @@ results. The [Prolog Fibonacci example](../examples/prolog-fib) shows a local
 grading run with correct and incorrect submissions.
 
 The build checks that each `prepare(Goal)` succeeds without a choice point.
-Put helpers used by test bodies or exception handlers in `include`. Use
-`compileOnly` for helpers that compute expected answers during preparation.
+Define helpers used by test bodies or exception handlers in the grader
+script or `include`. Use `compileOnly` for helpers that compute expected
+answers during preparation.
 Run the tests to exercise runtime calls and handler branches.
 
 ## Verdicts
