@@ -7,7 +7,7 @@ import {
 } from "@dp-wasm/core";
 import { roundScore } from "@dp-wasm/model";
 
-import { InvalidSwiplStudentReply, runSwiplGrader, type SwiplBridgeResult } from "./bridge.ts";
+import { runSwiplGrader, type StudentVmFailure, type SwiplBridgeResult } from "./bridge.ts";
 import type { SwiplBridgeModule } from "./foreign-bridge.ts";
 
 const encoder = new TextEncoder();
@@ -27,6 +27,7 @@ export async function gradeSwiplCase(
   const { testId } = began;
 
   let result: SwiplBridgeResult;
+  let vmFailure: StudentVmFailure | undefined;
   try {
     grader.startGraderCase(encoder.encode(JSON.stringify([index, MAX_TEXT])));
     result = await runSwiplGrader(
@@ -34,30 +35,40 @@ export async function gradeSwiplCase(
       async (payload) => {
         const reply = await host.call({ type: "call", testId, payload });
         if (reply.outcome === "ok") return reply.payload;
-        throw new StudentCallEnded(reply.outcome === "invalid" ? reply.error : reply.outcome);
+        if (reply.outcome === "invalid") throw new Error(reply.error);
+        vmFailure = reply.outcome;
+        return vmFailure;
       },
       payloadBytes,
+      async (detail) => {
+        const rejected = await host.rejectReply({
+          type: "rejectReply",
+          testId,
+          detail: truncate(detail, 1000),
+        });
+        if (!rejected.ok) throw new Error(rejected.error);
+        vmFailure = "protocol_error";
+      },
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    if (error instanceof InvalidSwiplStudentReply) {
-      const rejected = await host.rejectReply({
-        type: "rejectReply",
-        testId,
-        detail: truncate(detail, 1000),
-      });
-      return rejected.ok ? { ok: false, error: detail } : rejected;
-    }
-    if (error instanceof StudentCallEnded) return { ok: false, error: detail };
     return host.endTest({ type: "endTest", testId, outcome: graderError(detail) });
   }
 
-  return host.endTest({ type: "endTest", testId, ...caseVerdict(result) });
+  return host.endTest({ type: "endTest", testId, ...caseVerdict(result, vmFailure) });
 }
 
-class StudentCallEnded extends Error {}
+const vmFailureFeedback: Record<StudentVmFailure, string> = {
+  timeout: "The student VM ran out of time.",
+  crashed: "The student VM crashed.",
+  output_limit: "The student VM exceeded its output limit.",
+  protocol_error: "The student VM returned an invalid reply.",
+};
 
-function caseVerdict(result: SwiplBridgeResult): Pick<EndTestRequest, "outcome" | "feedback"> {
+function caseVerdict(
+  result: SwiplBridgeResult,
+  vmFailure: StudentVmFailure | undefined,
+): Pick<EndTestRequest, "outcome" | "feedback"> {
   if (result[0] !== "case") {
     return {
       outcome: graderError(
@@ -71,8 +82,11 @@ function caseVerdict(result: SwiplBridgeResult): Pick<EndTestRequest, "outcome" 
   if (kind === "grader_error") return { outcome: graderError(verdict[1]) };
   const outcome = kind === "score" ? { kind, score: verdict[1] } : { kind };
   const incomplete =
-    kind === "fail" || (kind === "score" && roundScore(verdict[1], maxScore) < maxScore);
-  const feedback = override ?? (incomplete ? (fallback ?? diagnostic) : null);
+    vmFailure !== undefined ||
+    kind === "fail" ||
+    (kind === "score" && roundScore(verdict[1], maxScore) < maxScore);
+  const defaultFeedback = vmFailure === undefined ? diagnostic : vmFailureFeedback[vmFailure];
+  const feedback = override ?? (incomplete ? (fallback ?? defaultFeedback) : null);
   return typeof feedback === "string"
     ? { outcome, feedback: truncate(feedback, MAX_TEXT) }
     : { outcome };

@@ -1,4 +1,4 @@
-import { MAX_TEXT } from "@dp-wasm/core";
+import { MAX_TEXT, type CallReply } from "@dp-wasm/core";
 import { ExactScore } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -152,6 +152,8 @@ const Result = z.union([
 ]);
 export type SwiplBridgeResult = z.infer<typeof Result>;
 
+export type StudentVmFailure = Exclude<CallReply["outcome"], "ok" | "invalid">;
+
 export class InvalidSwiplStudentReply extends Error {}
 
 const Event = z.union([
@@ -169,8 +171,9 @@ const encoder = new TextEncoder();
  */
 export async function runSwiplGrader(
   grader: SwiplBridgeModule,
-  callStudent: (request: Uint8Array) => Promise<Uint8Array>,
+  callStudent: (request: Uint8Array) => Promise<Uint8Array | StudentVmFailure>,
   payloadBytes: number,
+  rejectReply?: (detail: string) => Promise<void>,
 ): Promise<SwiplBridgeResult> {
   const state: Session = { cursors: new Map(), snapshots: new Map() };
   const eventBytes = Math.max(payloadBytes + 16, RESULT_BYTES);
@@ -178,16 +181,37 @@ export async function runSwiplGrader(
     let bytes = grader.firstGraderEvent(eventBytes);
     for (;;) {
       const event = decode(bytes, Event, "grader event", eventBytes);
-      if (event[0] === "invalid_reply") throw new InvalidSwiplStudentReply(event[1]);
       if (event[0] === "done") {
         if (state.cursors.size !== 0)
           throw new Error("SWI-Prolog grader left student cursors open");
         return event[1];
       }
-      const request = event[1];
-      const replyBytes = await callStudent(encode(request, payloadBytes));
-      const reply = acceptReply(request, replyBytes, payloadBytes, state);
-      bytes = grader.resumeGrader(reply, eventBytes);
+      let reply: Uint8Array | StudentVmFailure;
+      try {
+        if (event[0] === "invalid_reply") throw new InvalidSwiplStudentReply(event[1]);
+        const request = event[1];
+        const received = await callStudent(encode(request, payloadBytes));
+        reply =
+          typeof received === "string"
+            ? received
+            : acceptReply(request, received, payloadBytes, state);
+      } catch (error) {
+        if (!(error instanceof InvalidSwiplStudentReply) || rejectReply === undefined) throw error;
+        await rejectReply(error.message);
+        reply = "protocol_error";
+      }
+      if (typeof reply === "string") {
+        // Only the trusted transport can report terminal VM failures. Student
+        // payloads still have to match Reply and the outstanding request.
+        state.cursors.clear();
+        state.snapshots.clear();
+        bytes = grader.resumeGrader(
+          encoder.encode(JSON.stringify(["vm_failure", reply])),
+          eventBytes,
+        );
+      } else {
+        bytes = grader.resumeGrader(reply, eventBytes);
+      }
     }
   } finally {
     grader.stopGrader();

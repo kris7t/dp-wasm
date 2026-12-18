@@ -7,10 +7,11 @@
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles).
-:- use_module(grader_verdict, [action_verdict/2]).
+:- use_module(grader_verdict, [action_verdict/2, finish_test/1]).
 
 :- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
                   fetch(+, +, :), fetch_ignoring(+, +, :, +),
+                  with_vm_handler(0, +, +),
                   start(0), start_result(1), body_status(0, -).
 :- thread_local running_engine/1.
 
@@ -24,15 +25,18 @@ student_call_ignoring(Goal, QualifiedOptions, Ignored) :-
     must_be(callable, Goal),
     strip_module(QualifiedOptions, Caller, Options),
     encode_term(goal, Goal, Tokens, Vars, Groups),
-    call_options(Options, Handler, Transfer),
+    call_options(Options, Handler, VmHandler, Transfer),
     transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
     maplist(group_snapshot, Groups, Snapshots),
-    exchange(["open", Tokens, Slots, Snapshots], ["opened", Id]),
-    State = cursor(Id, open),
-    setup_call_cleanup(
-        true,
-        answers(State, Selected, Groups, Caller, Handler),
-        queue_close(State)).
+    with_vm_handler(
+        ( exchange(["open", Tokens, Slots, Snapshots], ["opened", Id]),
+          State = cursor(Id, open),
+          setup_call_cleanup(
+              true,
+              answers(State, Selected, Groups, Caller, Handler),
+              queue_close(State))
+        ),
+        Caller, VmHandler).
 
 fetch(Handle, Pattern) :-
     fetch(Handle, Pattern, []).
@@ -45,8 +49,13 @@ fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
     Group = group(_, Snapshot, _),
     strip_module(QualifiedOptions, Caller, Options),
     encode_term(grader, Pattern, Tokens, Vars, _),
-    call_options(Options, Handler, Transfer),
+    call_options(Options, Handler, VmHandler, Transfer),
     transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
+    with_vm_handler(
+        fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group, Caller, Handler),
+        Caller, VmHandler).
+
+fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group, Caller, Handler) :-
     exchange(["fetch", Snapshot, Slot, Tokens, Slots], Reply),
     (   Reply = ["matched", Values, Live, Detached]
     ->  bind_answer(Selected, [Group], Values, Live, Detached)
@@ -59,27 +68,29 @@ fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
 
 group_snapshot(group(_, Snapshot, _), Snapshot).
 
-call_options(Options, Handler, Transfer) :-
+call_options(Options, Handler, VmHandler, Transfer) :-
     must_be(list, Options),
-    partition(exception_option, Options, Handlers, Transfer),
-    (   Handlers == []
-    ->  Handler = none
-    ;   Handlers = [Option], exception_handler(Option, Handler)
+    partition(handler_option(on_exception), Options, Exceptions, Remaining),
+    partition(handler_option(on_vm_failure), Remaining, Failures, Transfer),
+    (   parse_handler(Exceptions, Handler),
+        parse_handler(Failures, VmHandler)
     ->  true
     ;   throw(error(domain_error(student_call_options, Options), _))
     ).
 
-exception_handler(on_exception(Action), Handler) :-
-    exception_handler(on_exception(_, Action), Handler).
-exception_handler(on_exception(Pattern, Action), handler(Pattern, Goal)) :-
+parse_handler([], none).
+parse_handler([Option], handler(Pattern, Goal)) :-
+    compound_name_arguments(Option, _, Args),
+    ( Args = [Action] ; Args = [Pattern, Action] ),
     (   action_verdict(Action, Verdict)
     ->  Goal = dp_swipl_verdict:finish_test(Verdict)
     ;   callable(Action), Goal = Action
     ).
 
-exception_option(Option) :-
-    nonvar(Option),
-    ( Option = on_exception(_) ; Option = on_exception(_, _) ).
+handler_option(Name, Option) :-
+    compound(Option),
+    functor(Option, Name, Arity),
+    memberchk(Arity, [1, 2]).
 
 transfer_slots(Options, Ignored, Vars, Slots, Selected) :-
     maplist(check_transfer_option(Vars), Options),
@@ -147,10 +158,28 @@ terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
     ).
 
 handle_exception(Handler, Module, Exception) :-
-    (   Handler = handler(Pattern, Goal), subsumes_term(Pattern, Exception)
-    ->  Pattern = Exception,
-        call(Module:Goal)
+    (   matching_handler(Handler, Exception, Goal)
+    ->  call(Module:Goal)
     ;   throw_student(Exception)
+    ).
+
+matching_handler(handler(Pattern, Goal), Reason, Goal) :-
+    subsumes_term(Pattern, Reason),
+    Pattern = Reason.
+
+% Only a trusted transport reply can raise this control exception. Like the
+% verdict token, the database reference cannot cross the student term codec.
+with_vm_handler(Goal, Module, Handler) :-
+    nb_getval(dp_swipl_vm_token, Token),
+    catch(Goal, Token,
+          ( nb_getval(dp_swipl_vm_failure, Reason),
+            handle_vm_failure(Handler, Module, Reason)
+          )).
+
+handle_vm_failure(Handler, Module, Reason) :-
+    (   matching_handler(Handler, Reason, Goal)
+    ->  call(Module:Goal)
+    ;   finish_test(fail)
     ).
 
 rethrow_student(Exception) :-
@@ -181,6 +210,7 @@ decode_student_term(Tokens, Term) :-
     catch(decode_term(grader, Tokens, Term),
           error(swipl_term_protocol, _),
           ( engine_yield(["invalid_reply", "Invalid term in SWI-Prolog student reply."]),
+            receive_reply(_),
             throw(error(swipl_term_protocol, _))
           )).
 
@@ -217,28 +247,53 @@ exchange(Request, Reply) :-
     relay(Request, Reply).
 
 relay(Request, Reply) :-
-    engine_yield(["call", Request]),
-    engine_fetch(Reply).
+    (   nb_current(dp_swipl_vm_failure, _)
+    ->  throw_vm_failure
+    ;   engine_yield(["call", Request]),
+        receive_reply(Reply)
+    ).
+
+receive_reply(Reply) :-
+    engine_fetch(Message),
+    (   Message = ["vm_failure", Text]
+    ->  atom_string(Reason, Text),
+        nb_setval(dp_swipl_vm_failure, Reason),
+        nb_setval(dp_swipl_closes, []),
+        throw_vm_failure
+    ;   Reply = Message
+    ).
+
+throw_vm_failure :-
+    nb_getval(dp_swipl_vm_token, Token),
+    throw(Token).
 
 % Yielding from a cleanup goal is prohibited. Queue cuts and exceptional
 % exits and send the pending closes before the next request or final result.
 queue_close(cursor(Id, open)) :-
     !,
-    nb_getval(dp_swipl_closes, Ids),
-    nb_setval(dp_swipl_closes, [Id|Ids]).
+    (   nb_current(dp_swipl_vm_failure, _)
+    ->  true
+    ;   nb_getval(dp_swipl_closes, Ids),
+        nb_setval(dp_swipl_closes, [Id|Ids])
+    ).
 queue_close(cursor(_, closed)).
 
 flush_closes :-
     drain_closes(Error),
     (   Error = exception(Exception)
     ->  throw_student(Exception)
+    ;   Error == vm_failure
+    ->  finish_test(fail)
     ;   true
     ).
 
 drain_closes(Error) :-
     nb_getval(dp_swipl_closes, Ids),
     nb_setval(dp_swipl_closes, []),
-    drain_closes(Ids, none, Error).
+    nb_getval(dp_swipl_vm_token, Token),
+    catch(drain_closes(Ids, none, Error),
+          Token,
+          Error = vm_failure).
 
 drain_closes([], Error, Error).
 drain_closes([Id|Ids], First, Error) :-
@@ -263,7 +318,15 @@ start_result(Goal) :-
     engine_create(Message, run(Goal, Session, Message), Engine),
     assertz(running_engine(Engine)).
 
-run(Goal, Session, ["done", Result]) :-
+run(Goal, Session, Message) :-
+    setup_call_cleanup(
+        recorda(dp_swipl_vm_token, true, Token),
+        ( nb_setval(dp_swipl_vm_token, Token),
+          run_session(Goal, Session, Message)
+        ),
+        erase(Token)).
+
+run_session(Goal, Session, ["done", Result]) :-
     nb_setval(dp_swipl_closes, []),
     start_handles(Session),
     catch((call(Goal, Result), flush_closes),

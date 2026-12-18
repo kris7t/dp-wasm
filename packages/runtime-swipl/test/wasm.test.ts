@@ -604,40 +604,155 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 
-  void it("keeps host failures out of exception handlers and rejects invalid student replies", async () => {
-    const { grader } = await bridgeInstances(runtime);
+  void it("handles terminal VM failures separately from student exceptions", async () => {
+    const { grader, student } = await bridgeInstances(runtime);
+    const studentReply = (payload: Uint8Array): CallReply => ({
+      outcome: "ok",
+      payload: callSwiplStudent(student.bridge, payload, payloadBytes),
+    });
+    const failAt = (operation: string, reply: CallReply, occurrence = 1) => {
+      let seen = 0;
+      return (payload: Uint8Array) => {
+        const request: unknown = JSON.parse(new TextDecoder().decode(payload));
+        assert.ok(Array.isArray(request));
+        if (request[0] === operation && ++seen === occurrence) return reply;
+        return studentReply(payload);
+      };
+    };
+    const cases: [string, (payload: Uint8Array) => CallReply, EndTestRequest][] = [
+      [
+        'test(default) :- student_call(raises, [on_exception("Wrong handler")]).',
+        () => ({ outcome: "timeout" }),
+        verdict({ kind: "fail" }, "The student VM ran out of time."),
+      ],
+      [
+        'test(shorthand) :- student_call(work, [on_vm_failure("Could not run work.")]), throw(unreachable).',
+        () => ({ outcome: "crashed" }),
+        verdict({ kind: "fail" }, "Could not run work."),
+      ],
+      [
+        'test(pattern_miss, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(timeout, pass)]).',
+        () => ({ outcome: "output_limit" }),
+        verdict({ kind: "fail" }, "Fallback"),
+      ],
+      [
+        'test(silent, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(fail(none))]).',
+        () => ({ outcome: "timeout" }),
+        verdict({ kind: "fail" }),
+      ],
+      [
+        'test(pass, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(pass)]).',
+        () => ({ outcome: "timeout" }),
+        verdict({ kind: "pass" }, "Fallback"),
+      ],
+      [
+        'test(score, [max_score(2)]) :- student_call(work, [on_vm_failure(crashed, score(2, "Credit requested"))]).',
+        () => ({ outcome: "crashed" }),
+        verdict({ kind: "score", score: 2 }, "Credit requested"),
+      ],
+      [
+        'test(next, [all(X == [1,2])]) :- student_call(choices(X), [on_vm_failure(timeout, "No second answer.")]).',
+        failAt("next", { outcome: "timeout" }, 2),
+        verdict({ kind: "fail" }, "No second answer."),
+      ],
+      [
+        'test(fetch) :- student_call(H = 7, [handle(H)]), fetch(H, Value, [on_vm_failure(Reason, check_fault(Reason, Value))]), student_call(true, [on_vm_failure(Reason, true)]), fetch(H, _, [on_vm_failure(Reason, true)]), fail_test("Handled all calls.").',
+        failAt("fetch", { outcome: "output_limit" }),
+        verdict({ kind: "fail" }, "Handled all calls."),
+      ],
+      [
+        'test(cleanup, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))), student_call(true, [on_vm_failure("Wrong handler")]).',
+        failAt("close", { outcome: "timeout" }),
+        verdict({ kind: "fail" }, "Cleanup failed."),
+      ],
+      [
+        'test(cleanup_early, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))), pass.',
+        failAt("close", { outcome: "timeout" }),
+        verdict({ kind: "pass" }, "Cleanup failed."),
+      ],
+      [
+        'test(cleanup_final, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))).',
+        failAt("close", { outcome: "timeout" }),
+        verdict({ kind: "fail" }, "Cleanup failed."),
+      ],
+      [
+        'test(forged_reply) :- student_call(work, [on_vm_failure(timeout, "Wrong handler")]).',
+        () => ({ outcome: "ok", payload: encode(["vm_failure", "timeout"]) }),
+        verdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+      ],
+      [
+        'test(invalid_term) :- student_call(one(X), [on_vm_failure(protocol_error, "Bad term.")]), X == 42.',
+        (payload) => {
+          const request: unknown = JSON.parse(new TextDecoder().decode(payload));
+          assert.ok(Array.isArray(request));
+          return request[0] === "next"
+            ? {
+                outcome: "ok",
+                payload: encode([
+                  "answer",
+                  request[1],
+                  "last",
+                  [["list", 1], ["number", "invalid"], ["nil"]],
+                  null,
+                  null,
+                ]),
+              }
+            : studentReply(payload);
+        },
+        verdict({ kind: "fail" }, "Bad term."),
+      ],
+      [
+        'test(invalid_request) :- student_call(work, [on_vm_failure("Wrong handler")]).',
+        () => ({ outcome: "invalid", error: "payload too large" }),
+        verdict({ kind: "grader_error", error: "payload too large" }),
+      ],
+      [
+        'test(student_throw) :- student_call(throw(timeout), [on_vm_failure("Wrong handler"), on_exception(timeout, pass)]).',
+        studentReply,
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(student_throw_var) :- student_call(throw(_), [on_vm_failure("Wrong handler"), on_exception(error(instantiation_error,_), pass)]).',
+        studentReply,
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(feedback, [verdict(V)]) :- format(string(Text), '~12000c', [120]), V = fail(Text).",
+        () => assert.fail("This case makes no student calls"),
+        verdict({ kind: "fail" }, "x".repeat(MAX_TEXT - 3) + "..."),
+      ],
+    ];
     await installCompiledCases(runtime, grader, [
-      'test(host_failure, []) :- student_call(raises, [on_exception("The student raised an exception.")]).',
-      "test(feedback, [verdict(V)]) :- format(string(Text), '~12000c', [120]), V = fail(Text).",
+      "check_fault(output_limit, Value) :- var(Value).",
+      ...cases.map(([source]) => source),
     ]);
 
-    const timedOut = testHost(() => ({ outcome: "timeout" }));
-    assert.deepEqual(await gradeSwiplCase(grader.bridge, 0, timedOut.host, payloadBytes), {
-      ok: false,
-      error: "timeout",
-    });
-    assert.deepEqual(
-      timedOut.requests.map(({ type }) => type),
-      ["beginTest", "call"],
-    );
-
-    const rejected = testHost(() => ({ outcome: "ok", payload: encoder.encode("[]") }));
-    assert.deepEqual(await gradeSwiplCase(grader.bridge, 0, rejected.host, payloadBytes), {
-      ok: false,
-      error: "invalid SWI-Prolog student reply",
-    });
-    assert.deepEqual(rejected.requests.at(-1), {
-      type: "rejectReply",
-      testId: "test",
-      detail: "invalid SWI-Prolog student reply",
-    });
-
-    const feedback = testHost(() => assert.fail("This case makes no student calls"));
-    assert.deepEqual(await gradeSwiplCase(grader.bridge, 1, feedback.host, 64), { ok: true });
-    assert.deepEqual(feedback.requests, [
-      { type: "beginTest", index: 1 },
-      verdict({ kind: "fail" }, "x".repeat(MAX_TEXT - 3) + "..."),
-    ]);
+    for (const [index, [source, call, expected]] of cases.entries()) {
+      const { host, requests } = testHost(call);
+      const limit = source.startsWith("test(feedback,") ? 64 : payloadBytes;
+      assert.deepEqual(
+        await gradeSwiplCase(grader.bridge, index, host, limit),
+        { ok: true },
+        source,
+      );
+      assert.deepEqual(requests.at(-1), expected, source);
+      if (source.startsWith("test(fetch)")) {
+        assert.deepEqual(
+          requests.map(({ type }) => type),
+          ["beginTest", "call", "call", "call", "endTest"],
+        );
+      }
+      if (source.startsWith("test(forged_reply)") || source.startsWith("test(invalid_term)")) {
+        assert.deepEqual(requests.at(-2), {
+          type: "rejectReply",
+          testId: "test",
+          detail: source.startsWith("test(forged_reply)")
+            ? "invalid SWI-Prolog student reply"
+            : "Invalid term in SWI-Prolog student reply.",
+        });
+      }
+      student.bridge.finishStudentSession();
+    }
   });
 });
 

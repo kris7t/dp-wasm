@@ -394,6 +394,39 @@ A dict with an unknown key or tag instead arrives as
 The unknown names can be passed back to the student, including inside the
 dict, without creating atoms in the grader.
 
+### Handling student VM failures
+
+When the student VM times out, crashes, exceeds its output limit, or returns
+an invalid reply, the host stops it and records a timeout or crash with zero
+credit. The grader can still provide feedback within its own time budget.
+
+Both `student_call/2` and `fetch/3` accept `on_vm_failure(Reason, Action)`
+with the same action syntax as `on_exception`. The reason is one of
+`timeout`, `crashed`, `output_limit` or `protocol_error`.
+`on_vm_failure(Action)` handles any of these reasons. Without a matching
+handler, the test finishes with its fallback feedback or a diagnostic.
+
+```prolog
+test(large_schedule, [timeout("200ms"), feedback("Could not solve the large case.")]) :-
+    student_call(schedule(10000, Schedule), [
+        on_vm_failure(timeout, "The solver took too long."),
+        on_exception("The solver raised an exception.")
+    ]),
+    require(valid_schedule(Schedule)).
+```
+
+The host retains its status and zero score even if the handler produces
+`pass` or `score/2`. Explicit feedback is preserved, and `fail(none)`
+suppresses feedback. An ordinary grader goal can compute feedback using
+the bound reason. If it returns, subsequent student calls and fetches in
+the same test encounter the same VM failure. The student-side cursors and
+held terms are gone.
+
+The bridge applies the test's fallback feedback or a VM-failure diagnostic
+when a deferred cursor close encounters a VM failure.
+Host process losses and grader deadlines are handled by the coordinator.
+Invalid requests from the grader itself are grader errors.
+
 ### Keeping terms in the student VM
 
 Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.
@@ -425,10 +458,10 @@ sandbox.
 | `timeout` or `crashed`      | The student VM reached a limit, stopped unexpectedly, or returned an invalid reply. The sandbox records the outcome and reason in `detail`.  |
 | `grader_timeout` or `error` | The grader ran out of wall time, or the test could not complete because of a job or host failure. Look at `detail`.                          |
 
-The sandbox handles limits and invalid replies outside the Prolog exception
-handlers. A student cleanup exception after a cut can surface when the bridge
-next runs or when the test finishes, and can fail the test with student
-attribution.
+A student cleanup exception after a cut can surface when the bridge next
+runs or when the test finishes, and can fail the test with student attribution.
+VM failures keep the host's recorded status. Use `on_vm_failure` or
+`feedback/1` to customize their feedback.
 
 Before using a grader for marks, run it against a known-good submission and
 against small submissions that return a wrong answer, have no solution, or

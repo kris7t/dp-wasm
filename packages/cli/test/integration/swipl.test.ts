@@ -60,7 +60,8 @@ void describe("SWI-Prolog in sandbox host processes", () => {
           "    fetch(Pair, pair(Actual, _)).",
           "test(state(N), [forall(member(N, [1, 2])), true(Value == 1)]) :-",
           "    student_call(bump(Value)).",
-          'test(work, [timeout("200ms")]) :- student_call(work).',
+          'test(work, [timeout("200ms"), feedback("Work failed.")]) :-',
+          '    student_call(work, [on_vm_failure(timeout, score(1, "Work timed out."))]).',
         ].join("\n"),
       ),
       writeFile(
@@ -134,7 +135,10 @@ void describe("SWI-Prolog in sandbox host processes", () => {
   void it("terminates a busy student worker at the call budget", async () => {
     const result = await grade("busy", solution.replace("check_file, writeln(done)", "work"));
     assert.equal(result.status, "graded");
-    assert.equal(result.tests.at(-1)?.status, "timeout", JSON.stringify(result.tests));
+    const test = result.tests.at(-1);
+    assert.equal(test?.status, "timeout", JSON.stringify(result.tests));
+    assert.equal(test.score, 0);
+    assert.equal(test.feedback, "Work timed out.");
   });
 
   void it("bounds student output even when it contains no newline", async () => {
@@ -145,6 +149,8 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     assert.equal(result.status, "graded");
     const test = result.tests.at(-1);
     assert.equal(test?.status, "crashed", JSON.stringify(result.tests));
+    assert.equal(test.score, 0);
+    assert.equal(test.feedback, "Work failed.");
     assert.equal(test.detail, "Output limit exceeded.");
     assert.equal(Buffer.byteLength(test.stdout ?? ""), 4096);
   });
