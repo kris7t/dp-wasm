@@ -5,7 +5,6 @@ import {
   type GraderHost,
   type GraderRun,
 } from "@dp-wasm/core";
-import { roundScore } from "@dp-wasm/model";
 
 import { runSwiplGrader, type StudentVmFailure, type SwiplBridgeResult } from "./bridge.ts";
 import type { SwiplBridgeModule } from "./foreign-bridge.ts";
@@ -68,7 +67,7 @@ const vmFailureFeedback: Record<StudentVmFailure, string> = {
 function caseVerdict(
   result: SwiplBridgeResult,
   vmFailure: StudentVmFailure | undefined,
-): Pick<EndTestRequest, "outcome" | "feedback"> {
+): Pick<EndTestRequest, "outcome" | "feedback" | "failureFeedback"> {
   if (result[0] !== "case") {
     return {
       outcome: graderError(
@@ -77,18 +76,18 @@ function caseVerdict(
     };
   }
 
-  const [, maxScore, verdict, override, fallback, diagnostic] = result;
+  const [, , verdict, override, fallback, diagnostic] = result;
   const [kind] = verdict;
   if (kind === "grader_error") return { outcome: graderError(verdict[1]) };
   const outcome = kind === "score" ? { kind, score: verdict[1] } : { kind };
-  const incomplete =
-    vmFailure !== undefined ||
-    kind === "fail" ||
-    (kind === "score" && roundScore(verdict[1], maxScore) < maxScore);
+  if (typeof override === "string") {
+    return { outcome, feedback: truncate(override, MAX_TEXT) };
+  }
+  if (override === false) return { outcome };
   const defaultFeedback = vmFailure === undefined ? diagnostic : vmFailureFeedback[vmFailure];
-  const feedback = override ?? (incomplete ? (fallback ?? defaultFeedback) : null);
+  const feedback = fallback ?? defaultFeedback;
   return typeof feedback === "string"
-    ? { outcome, feedback: truncate(feedback, MAX_TEXT) }
+    ? { outcome, failureFeedback: truncate(feedback, MAX_TEXT) }
     : { outcome };
 }
 

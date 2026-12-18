@@ -149,12 +149,13 @@ calls, e.g. from a compile-only file. The body runs for each submission, with
 the variables it uses captured at registration; these and the options must be
 plain data (no pids, references, ports or funs).
 
-| Option           | Meaning                                                                        |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `max_score`      | points for the test                                                            |
-| `required`       | `true` if the test must pass, or a score it must reach, for its grader to pass |
-| `timeout`        | student VM time, e.g. `"500ms"`; at most `limits.testTimeout`                  |
-| `grader_timeout` | grader wall time, e.g. `"30s"`; overrides `limits.graderTimeout`               |
+| Option           | Meaning                                                                         |
+| ---------------- | ------------------------------------------------------------------------------- |
+| `max_score`      | points for the test                                                             |
+| `required`       | `true` if the test must pass, or a score it must reach, for its grader to pass  |
+| `timeout`        | student VM time, e.g. `"500ms"`; at most `limits.testTimeout`                   |
+| `grader_timeout` | grader wall time, e.g. `"30s"`; overrides `limits.graderTimeout`                |
+| `feedback`       | fallback feedback for a failed or incomplete test; `nil` suppresses diagnostics |
 
 Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
 
@@ -178,8 +179,8 @@ The error reason is one of `{:raise, "ArgumentError", message}`,
 `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`. A function the
 submission lacks fails with `{:raise, "UndefinedFunctionError", message}`.
 After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`, the student
-VM is gone: later calls in the test fail the same way, and the test fails
-whatever its body returns. `:protocol_error` means the grader couldn't accept
+VM is gone: later calls in the test fail the same way, and the recorded VM
+failure takes precedence over the test's verdict. `:protocol_error` means the grader couldn't accept
 the reply. The test's detail says why: a reply over the payload size or the
 transfer limits (below), which an honest submission can return, or one that
 isn't a reply to the call, which only a submission that tampers with its VM
@@ -241,14 +242,9 @@ structs whose implementations handle any data.
 
 ### Scoring
 
-A test only scores what its body awards:
-
-- A body that ends with an assertion (`assert`, `refute`, `assert_raise`, …)
-  gets the full score if it completes.
-- Otherwise the body returns `:pass` (full score), `{:score, n}` or
-  `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`.
-- By default, a failed assertion or a failing student stream scores zero
-  with its message as feedback.
+A test that completes normally earns full credit. Its last expression's
+value is discarded. A failed assertion or a failing student stream scores
+zero by default.
 
 Import `Grader.Assertions` for the ExUnit-style assertion API with grading
 actions. The usual one-argument assertions and refutations work as in
@@ -258,24 +254,28 @@ For example:
 ```elixir
 Grader.test "solve and validate", max_score: 2 do
   assert {:ok, solution} = Grader.call(Solution.solve(input)), "Could not solve."
-  assert valid_structure?(solution), {:score, 1, "Invalid structure."}
+  assert valid_structure?(solution), score(1, "Invalid structure.")
   assert solution == expected
 end
 ```
 
-An assertion's failure action may be a feedback string (zero credit) or
-a verdict term. A bare `:fail` or `{:score, score}` uses the assertion's
-diagnostic as feedback, while `{:fail, nil}` and
-`{:score, score, nil}` suppress feedback. The action finishes the test
-immediately, and macro forms evaluate it only when their check fails.
+An assertion's failure action may call a verdict helper, or produce a
+feedback string (zero credit) or a verdict term. The assertion evaluates
+the action only if its check fails. For example, `assert valid?(value), score(1)`
+awards one point and uses the failed assertion's diagnostic or test
+fallback feedback. The action-taking forms are macros, including those
+of the numerical and exception assertions.
 The receive assertions and delta checks accept the action in their usual
 message argument. Use `assert_raise(exception, fun, action)` or
 `assert_raise(exception, expected_message, fun, action)` for a
 graded exception assertion. The ordinary `ExUnit.Assertions` API also
 remains available.
 
-`Grader.finish_test(verdict)` finishes the test immediately from ordinary
-grader code. A grading assertion or early verdict in a child process
+`pass()`, `fail()`, `fail(feedback)`, `score(points)` and
+`score(points, feedback)` from `Grader.Assertions` finish the test
+immediately. `Grader.finish_test(verdict)` accepts the terms `:pass`,
+`:fail`, `{:fail, feedback}`, `{:score, points}` and
+`{:score, points, feedback}` directly. A grading assertion or early verdict in a child process
 belonging to the test also finishes the test. The first verdict received
 by the runner decides the test, and the runner stops the test's execution
 process when a child finishes it.
@@ -283,17 +283,25 @@ Terminal student VM failures keep their recorded status and zero score.
 An early verdict in the test's execution process unwinds it via a throw,
 so a catch-all handler can intercept it.
 
-Other uncaught exceptions, throws and exits, unsupported test return
-values (including `true` and `false`), and invalid feedback produce
+Feedback supplied explicitly by a verdict or grading assertion is preserved,
+even for a score that reaches the maximum. Use `fail(nil)`,
+`score(points, nil)`, `{:fail, nil}` or `{:score, points, nil}`
+to suppress feedback. Otherwise, a non-passing test uses its `feedback:`
+option or, if absent, any generated diagnostic. Set `feedback: nil` to
+omit the default diagnostic.
+
+Other uncaught exceptions, throws and exits, and invalid verdicts produce
 status `grader_error` and a score of zero. The test's detail says where
 in the grader it happened. `dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
 `assert 55 = Grader.call!(Solution.fib(10))`. A bare match would raise
 `MatchError` when a submission returns something else, which reads as a
-mistake in the grader. A body that ends with a bare `Grader.call`,
-`Grader.fetch`, `Grader.call!` or `Grader.fetch!` doesn't compile, since it
-would award the score whatever the submission returned.
+mistake in the grader. A test that only calls `Grader.call!` checks
+successful execution. Use an assertion or a branch on the tagged result
+from `Grader.call` and `Grader.fetch` to check the returned answer.
+Update older grader scripts that returned verdict terms to use these
+explicit verdict helpers, and recompile them.
 
 Award marks only for behaviour the grader observes through calls, never for
 what the student VM claims about the submission.

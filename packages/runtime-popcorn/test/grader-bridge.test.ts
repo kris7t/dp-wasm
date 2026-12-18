@@ -125,6 +125,7 @@ void describe("graderEventHandler", () => {
       ...envelope,
       type: "endTest",
       feedback: long,
+      failure_feedback: long,
       outcome: { kind: "grader_error", error: long },
     });
     assert.equal(requests.length, 3);
@@ -138,6 +139,7 @@ void describe("graderEventHandler", () => {
     assert.equal(reject.detail.length, 1000);
     assert.equal(end.testId, "t1");
     assert.equal(end.feedback?.length, MAX_TEXT);
+    assert.equal(end.failureFeedback?.length, MAX_TEXT);
     assert.equal(end.outcome.error.length, MAX_TEXT);
   });
 });

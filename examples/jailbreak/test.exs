@@ -1,5 +1,6 @@
 require Grader
+import Grader.Assertions
 
 Grader.test "Try me", max_score: 2, required: 2 do
-  if Grader.call!(Jailbreak.escape()), do: {:score, 1, "Not quite"}, else: :fail
+  if Grader.call!(Jailbreak.escape()), do: score(1, "Not quite"), else: fail()
 end

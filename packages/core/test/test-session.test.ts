@@ -548,6 +548,32 @@ void describe("calls across test boundaries", () => {
 });
 
 void describe("scores and retries", () => {
+  void it("selects failure feedback from the recorded VM outcome", async () => {
+    await simulate(1, async (clock) => {
+      const { session, finish } = fixture(clock);
+      for (const [index, feedback] of [undefined, "Explicit"].entries()) {
+        const host = session(index);
+        const testId = await begin(host, index);
+        assert.equal((await call(host, testId, "crash")).outcome, "crashed");
+        await host.endTest({
+          type: "endTest",
+          testId,
+          outcome: { kind: "pass" },
+          failureFeedback: "Fallback",
+          ...(feedback === undefined ? {} : { feedback }),
+        });
+      }
+      const tests = await finish();
+      assert.deepEqual(
+        tests.map(({ status, score, feedback }) => [status, score, feedback]),
+        [
+          ["crashed", 0, "Fallback"],
+          ["crashed", 0, "Explicit"],
+        ],
+      );
+    });
+  });
+
   void it("clamps and rounds each verdict and sums exactly, even with repeated test names", async () => {
     await simulate(1, async (clock) => {
       const runtime = new FakeRuntime(clock);
@@ -571,7 +597,12 @@ void describe("scores and retries", () => {
           async run(host, index) {
             const started = await host.beginTest({ type: "beginTest", index });
             assert.ok(started.ok);
-            await end(host, started.testId, outcome);
+            await host.endTest({
+              type: "endTest",
+              testId: started.testId,
+              outcome,
+              failureFeedback: "Fallback",
+            });
           },
         })),
       );
@@ -583,6 +614,10 @@ void describe("scores and retries", () => {
         cases.map(([max, , score, status]) => [max, score, status]),
       );
       assert.equal(result.score, 6.299999);
+      assert.deepEqual(
+        result.tests.map((t) => t.feedback),
+        cases.map(([, , , status]) => (status === "failed" ? "Fallback" : undefined)),
+      );
       assert.equal(result.graders[0]?.score, result.score);
       assert.equal(result.maxScore, 14);
       assert.equal(result.verdict.kind, "error");

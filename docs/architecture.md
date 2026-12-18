@@ -92,16 +92,17 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 The protocol is language-agnostic. The Popcorn and SWI-Prolog adapters bind the coordinator's test ID for each grader run.
 
-| Request                                | Reply                                                                                               |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `beginTest {index}`                    | `{testId}` \| error                                                                                 |
-| `call {testId, payload}`               | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
-| `rejectReply {testId, detail}`         | `ok` \| error                                                                                       |
-| `endTest {testId, outcome, feedback?}` | `ok` \| error                                                                                       |
+| Request                                                  | Reply                                                                                               |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `beginTest {index}`                                      | `{testId}` \| error                                                                                 |
+| `call {testId, payload}`                                 | `ok {payload}` \| `timeout` \| `crashed` \| `output_limit` \| `protocol_error` \| `invalid {error}` |
+| `rejectReply {testId, detail}`                           | `ok` \| error                                                                                       |
+| `endTest {testId, outcome, feedback?, failureFeedback?}` | `ok` \| error                                                                                       |
 
 - The coordinator accepts `beginTest` once for the index it passed to `runGrader`. This distinguishes successive tests even when their names and settings are identical. The compiled plan alone supplies the name, maximum score, requirement and any overrides to the student and grader timeouts.
 - Popcorn tags BEAM events with the adapter's run number so that an event from a previous test cannot enter the current test's session. Each test has a fresh BEAM group leader. Its group and tasks whose caller chain includes the test process can resolve the live run. The runner receives the test's verdict from its execution process, or from a child that finishes the test, and reports it through `endTest`. A verdict in the execution process unwinds it through a throw carrying a grader-only reference. A child reports its verdict to the runner and waits for teardown so a linked task cannot exit before the runner receives the verdict. The runner removes the association when it takes the verdict or the execution process exits, including when the VM is reused without a reset.
 - **`outcome`** is the grader's verdict: `{kind: "pass"}`, `{kind: "fail"}`, `{kind: "score", score}`, or `{kind: "grader_error", error}`.
+- **`feedback`** supplies explicit feedback regardless of score. Otherwise the coordinator uses `failureFeedback` when the recorded status is `failed`, `timeout` or `crashed`. Both runtimes choose the conditional message from the test's fallback feedback or the generated diagnostic; the coordinator decides whether to include it using the actual rounded score and VM outcome.
 - A planned test with `required: true` must pass for its grader to pass. A numeric `required` sets the minimum score for that test, greater than zero and at most `maxScore`.
 
 - **Language-level errors are part of the payload.** An exception raised by student code is encoded by the student-side stub in the runtime's codec, e.g. `{:error, {:raise, "ArgumentError", msg}}` in ETF. Like any payload, it is untrusted data.
@@ -370,7 +371,7 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 - **Tests registered from functions:** the body of a `Grader.test` in a function is compiled into the grader script when the function runs, as if the function were a macro, so it can't call the function's own module: a local call in it is a compile error, rather than a call to a function of the grader script's that happens to have the same name.
 - **Compile-only modules are checked statically:** a run-time call into them is a compile error, but calls through `apply/3` with a computed module can't be detected.
-- **The bare-call check** resolves a test body's last expression as the compiler would, so an alias, an import, a pipe or a helper macro that expands to a bare `Grader.call` is caught, and one that expands to an assertion counts as an assertion. Only direct calls are seen: `r = Grader.call!(…); r` compiles, and returns the student's value, which is a grader error unless it happens to be a result. This guards against a grader author's mistakes; graders are trusted.
+- **Test completion** awards full credit when the body completes. The runner discards the body's value, so a student value cannot become a verdict. The grading assertion and verdict helpers finish a test explicitly via the grader context. A test's compile-time `feedback:` option is stored in that context for its execution process and children. Assertion actions run only on failure, with a process-local diagnostic scope that is restored on unwind, so verdict helpers use the enclosing assertion's diagnostic.
 - **Durations** may be integer milliseconds, so results of OTP helpers such as `:timer.seconds(2)` work. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 
 ### Prolog (`library(grader)`)
@@ -483,13 +484,13 @@ A student-side engine retains the query's choice points between requests. On a g
 
 An uncaught student exception fails the test for zero credit and supplies a diagnostic. An uncaught exception from grader code, including handler code, produces a grader error. SWI-Prolog's exception hook records when the throw reaches the case runner and preserves the exception term for ordinary `catch/3`. Both `student_call/2` and `fetch/3` accept exception handlers for faults reported by the operation, including term transfer errors. `on_exception(Action)` is shorthand for `on_exception(_, Action)`. Both forms can run a grader goal or finish the test with a verdict. A feedback string acts as `fail(Message)`. A matching exception binds the pattern variables before applying the action, and an unmatched exception propagates with student attribution. Goals run in the supplying grader module and can explicitly forward the term with `rethrow_student(Exception)`. [SWI-Prolog exception hook](https://www.swi-prolog.org/pldoc/man?section=excepthook)
 
-Terminal student VM failures reach the grader engine through a separate trusted bridge reply. The adapter reports rejected student replies to the coordinator before resuming the engine with `protocol_error`, and reports invalid outgoing grader requests as grader errors. The transport clears its cursor and snapshot inventory on a VM failure. The grader engine remembers the failure across backtracking and discards queued closes, so subsequent calls receive the same reason without further student requests. An opaque engine-local reference protects the control exception used to route the failure to its operation's `on_vm_failure` handler. An unmatched failure finishes the test with `fail`, and a VM failure during implicit cursor cleanup uses the test's fallback feedback. The adapter considers the observed VM failure when selecting feedback even if the grader returns a passing verdict. The coordinator retains the recorded VM status and zero score, including when a handler attempts to award credit. Host process losses and grader deadlines follow the shared coordinator lifecycle.
+Terminal student VM failures reach the grader engine through a separate trusted bridge reply. The adapter reports rejected student replies to the coordinator before resuming the engine with `protocol_error`, and reports invalid outgoing grader requests as grader errors. The transport clears its cursor and snapshot inventory on a VM failure. The grader engine remembers the failure across backtracking and discards queued closes, so subsequent calls receive the same reason without further student requests. An opaque engine-local reference protects the control exception used to route the failure to its operation's `on_vm_failure` handler. An unmatched failure finishes the test with `fail`, and a VM failure during implicit cursor cleanup uses the test's fallback feedback. The adapter supplies the observed VM failure as the default diagnostic. The coordinator retains the recorded VM status and zero score, including when a handler attempts to award credit, and selects the conditional feedback using that recorded outcome. Host process losses and grader deadlines follow the shared coordinator lifecycle.
 
 #### Prolog feedback and partial credit
 
 For `true`, `all`, `set`, and `fail` tests, a satisfied expectation earns the full score. A failed expectation earns zero and can produce a bounded diagnostic, such as the expected and actual binding, the first differing answer, or the leftover choice point.
 
-With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict` to a term. The `pass`, `fail`, and `score` terms follow [Elixir's scoring API](assignments.md#scoring), with an explicit feedback override available in Prolog.
+With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict` to a term. The `pass`, `fail`, and `score` terms follow [Elixir's scoring API](assignments.md#scoring).
 
 `finish_test(Verdict)` validates the same terms and carries the verdict to the case runner in a throw tagged with a grader-only reference. It overrides the case expectation. The runner drains pending closes before reporting the verdict. An exception raised while closing a student query follows the ordinary student fault policy. Local catch-all handlers can intercept the throw, and feedback computed before exiting can be carried in the verdict term.
 
@@ -509,9 +510,9 @@ With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict`
 
 Feedback is selected in this order:
 
-1. A feedback argument in a verdict term takes precedence. A string supplies the message. The atom `none` suppresses both fallback text and generated feedback, so the `endTest` request omits the feedback field. With `max_score(2)`, `score(2, Text)` passes and preserves `Text`. This also applies when the score reaches the maximum after clamping or rounding.
-2. `feedback(Text)` supplies fallback text for a failure or a score below the maximum. The build generator can supply it, or a deterministic test body can bind it from observed results. A bare `pass`, a bare score that reaches the maximum, and a satisfied standard expectation carry no feedback.
-3. If the test supplies neither kind of message, the runner uses any generated diagnostic. Bare `fail` and `score(Points)` omit the feedback field in this case. `feedback(none)` suppresses generated feedback while preserving a message supplied in a verdict term.
+1. A feedback argument in a verdict term takes precedence. A string supplies the message. The atom `none` suppresses both fallback text and generated feedback, so the `endTest` request omits both feedback fields. With `max_score(2)`, `score(2, Text)` passes and preserves `Text`. This also applies when the score reaches the maximum after clamping or rounding.
+2. `feedback(Text)` supplies fallback text for a failure or a score below the maximum. The build generator can supply it, or a deterministic test body can bind it from observed results. The coordinator omits conditional feedback when the recorded test status is `passed`.
+3. If the test supplies neither kind of message, the runner uses any generated diagnostic as conditional feedback. `feedback(none)` suppresses generated feedback while preserving a message supplied in a verdict term.
 
 This example collects the complete answer sequence and awards two points for returning the exact bag of paths and one point for finding an expected path. An empty answer list fails silently. Other zero-credit answers use the fallback message.
 
@@ -535,7 +536,7 @@ test(paths_with_partial_credit, [
     ).
 ```
 
-The Prolog grader sends `pass`, `fail`, or `score` through the existing `endTest` request, with one optional feedback string. The adapter uses the shared `roundScore` helper and the compiled case maximum to decide whether a bare score gets fallback feedback. The coordinator applies the same cap and micropoint rounding, then checks the required score. In the example, one point meets the requirement while the case's status remains `failed` because it earned less than its maximum. A student timeout, crash, or protocol failure takes precedence over a requested score. Feedback is part of the instructor's grading result. [Grader protocol](#grader-protocol-grader-vm--host) · [Grading results](#assignments-and-results)
+The Prolog grader sends `pass`, `fail`, or `score` through `endTest`, with explicit or conditional feedback as appropriate. The coordinator applies the cap and micropoint rounding, then selects the feedback and checks the required score. In the example, one point meets the requirement while the case's status remains `failed` because it earned less than its maximum. A student timeout, crash, or protocol failure takes precedence over a requested score. Feedback is part of the instructor's grading result. [Grader protocol](#grader-protocol-grader-vm--host) · [Grading results](#assignments-and-results)
 
 #### Prolog terms and handles
 

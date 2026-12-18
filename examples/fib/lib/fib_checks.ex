@@ -4,9 +4,8 @@ defmodule FibChecks do
   import ExUnit.Assertions
   require Grader
 
-  @doc "Checks `Solution.fib(n)` against the expected answer; the test's result."
+  @doc "Checks `Solution.fib(n)` against the expected answer."
   def check_fib(n, expected) do
     assert ^expected = Grader.call!(Solution.fib(n))
-    :pass
   end
 end

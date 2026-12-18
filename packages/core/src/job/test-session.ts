@@ -109,6 +109,7 @@ type Ending =
       kind: "grader";
       outcome: Exclude<TestOutcome, { kind: "grader_error" }>;
       feedback?: string | undefined;
+      failureFeedback?: string | undefined;
     }
   /** The grader ended it, reporting an error of its own. */
   | { kind: "grader_error"; error: string; feedback?: string | undefined }
@@ -504,12 +505,12 @@ export class TestSession implements GraderHost {
     if (test?.id !== request.testId) return { ok: false, error: "no such open test" };
     const expired = this.#checkDeadlines(test);
     if (expired) return { ok: false, error: expired };
-    const { outcome, feedback } = request;
+    const { outcome, feedback, failureFeedback } = request;
     await this.#record(
       test,
       outcome.kind === "grader_error"
         ? { kind: "grader_error", error: outcome.error, feedback }
-        : { kind: "grader", outcome, feedback },
+        : { kind: "grader", outcome, feedback, failureFeedback },
     );
     return { ok: true };
   }
@@ -570,7 +571,10 @@ export class TestSession implements GraderHost {
       failure === undefined && ending.kind === "grader"
         ? verdictOf(ending.outcome, this.#planned.maxScore)
         : { status: failure?.status ?? "error", score: 0 };
-    const feedback = "feedback" in ending ? ending.feedback : undefined;
+    const explicit = "feedback" in ending ? ending.feedback : undefined;
+    const incomplete = status === "failed" || status === "timeout" || status === "crashed";
+    const feedback =
+      explicit ?? (ending.kind === "grader" && incomplete ? ending.failureFeedback : undefined);
     const { required } = this.#planned;
     // A host can report any finite time. Bound it before summing across
     // tests, using the coordinator's clock and excluding teardown.

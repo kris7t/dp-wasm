@@ -5,18 +5,31 @@ defmodule Grader.Assertions do
   Import this module in place of `ExUnit.Assertions`. Assertions support
   the usual message argument and additionally accept a grader verdict, such
   as `{:score, 1, "The first part is correct."}` or `{:fail, nil}`.
-  Bare failure and score verdicts use the assertion's diagnostic as feedback.
+  The action may also call a verdict helper, for example `score(1)`.
+  Bare failure and score verdicts use the test's fallback feedback or the
+  assertion's diagnostic.
   Successful matching assertions bind variables in the caller's scope,
   including assertions with a message or verdict.
 
       assert {:ok, answer} = Grader.call(Solution.solve(input)), "No answer"
-      assert answer == expected, {:score, 1, "Incorrect answer"}
+      assert answer == expected, score(1, "Incorrect answer")
 
   Within a test, a failed assertion finishes the test with the chosen
   verdict. Expressions evaluated by an assertion retain their normal
-  exception semantics. The macro forms evaluate their failure action only
-  if the assertion fails.
+  exception semantics. Assertion actions are evaluated only if the
+  assertion fails, and verdict helpers inherit its diagnostic.
+
+  Use `pass/0`, `fail/0`, `fail/1`, `score/1` or `score/2`
+  to finish a test explicitly from ordinary grading code.
   """
+
+  alias DpPopcorn.GraderContext
+
+  def pass, do: Grader.finish_test(:pass)
+  def fail, do: Grader.finish_test(:fail)
+  def fail(feedback), do: Grader.finish_test({:fail, feedback})
+  def score(points), do: Grader.finish_test({:score, points})
+  def score(points, feedback), do: Grader.finish_test({:score, points, feedback})
 
   defmacro assert(assertion, action \\ nil),
     do: expand(:assert, [assertion], action, __CALLER__)
@@ -36,26 +49,65 @@ defmodule Grader.Assertions do
   defmacro refute_received(pattern, action \\ nil),
     do: expand(:refute_received, [pattern], action, __CALLER__)
 
-  def assert_in_delta(value1, value2, delta, action \\ nil),
-    do: check(fn -> ExUnit.Assertions.assert_in_delta(value1, value2, delta) end, action)
+  def assert_in_delta(value1, value2, delta),
+    do:
+      __check__(fn -> ExUnit.Assertions.assert_in_delta(value1, value2, delta) end, fn -> nil end)
 
-  def refute_in_delta(value1, value2, delta, action \\ nil),
-    do: check(fn -> ExUnit.Assertions.refute_in_delta(value1, value2, delta) end, action)
+  defmacro assert_in_delta(value1, value2, delta, action),
+    do: expand_function(:assert_in_delta, [value1, value2, delta], action)
+
+  def refute_in_delta(value1, value2, delta),
+    do:
+      __check__(fn -> ExUnit.Assertions.refute_in_delta(value1, value2, delta) end, fn -> nil end)
+
+  defmacro refute_in_delta(value1, value2, delta, action),
+    do: expand_function(:refute_in_delta, [value1, value2, delta], action)
 
   def assert_raise(exception, fun),
-    do: check(fn -> ExUnit.Assertions.assert_raise(exception, fun) end, nil)
+    do: __check__(fn -> ExUnit.Assertions.assert_raise(exception, fun) end, fn -> nil end)
 
-  def assert_raise(exception, fun, action) when is_function(fun, 0),
-    do: check(fn -> ExUnit.Assertions.assert_raise(exception, fun) end, action)
+  defmacro assert_raise(exception, message_or_fun, fun_or_action) do
+    quote do
+      Grader.Assertions.__assert_raise__(
+        unquote(exception),
+        unquote(message_or_fun),
+        fn -> unquote(fun_or_action) end
+      )
+    end
+  end
 
-  def assert_raise(exception, message, fun),
-    do: assert_raise(exception, message, fun, nil)
+  defmacro assert_raise(exception, message, fun, action),
+    do: expand_function(:assert_raise, [exception, message, fun], action)
 
-  def assert_raise(exception, message, fun, action),
-    do: check(fn -> ExUnit.Assertions.assert_raise(exception, message, fun) end, action)
+  @doc false
+  def __assert_raise__(exception, fun, action) when is_function(fun, 0),
+    do: __check__(fn -> ExUnit.Assertions.assert_raise(exception, fun) end, action)
+
+  def __assert_raise__(exception, message, fun_expression) do
+    fun = fun_expression.()
+    __check__(fn -> ExUnit.Assertions.assert_raise(exception, message, fun) end, fn -> nil end)
+  end
+
+  # Evaluate the checked arguments in the caller, in order, just as a
+  # function call would. Only the failure action is deferred.
+  defp expand_function(name, arguments, action) do
+    variables = Macro.generate_unique_arguments(length(arguments), __MODULE__)
+
+    assignments =
+      Enum.zip_with(variables, arguments, fn var, argument ->
+        quote do: unquote(var) = unquote(argument)
+      end)
+
+    call = {{:., [], [ExUnit.Assertions, name]}, [], variables}
+
+    quote do
+      unquote_splicing(assignments)
+      Grader.Assertions.__check__(fn -> unquote(call) end, fn -> unquote(action) end)
+    end
+  end
 
   def flunk(action \\ nil),
-    do: failed(ExUnit.AssertionError.exception(message: "Flunked!"), action)
+    do: failed(ExUnit.AssertionError.exception(message: "Flunked!"), fn -> action end)
 
   # These helpers capture an exception, exit or throw for further checks.
   for name <- [:catch_error, :catch_exit, :catch_throw] do
@@ -178,53 +230,57 @@ defmodule Grader.Assertions do
 
   @doc false
   def __assert__(value, opts, action) do
-    if value, do: true, else: failed(ExUnit.AssertionError.exception(opts), action.())
+    if value, do: true, else: failed(ExUnit.AssertionError.exception(opts), action)
   end
 
   @doc false
   def __refute__(value, opts, action) do
-    if value, do: failed(ExUnit.AssertionError.exception(opts), action.()), else: false
+    if value, do: failed(ExUnit.AssertionError.exception(opts), action), else: false
   end
 
   @doc false
-  def __failed__(error, action), do: failed(error, action.())
+  def __failed__(error, action), do: failed(error, action)
 
   @doc false
   def __check__(fun, action) do
     fun.()
   rescue
-    error in ExUnit.AssertionError -> failed(error, action.())
+    error in ExUnit.AssertionError -> failed(error, action)
   end
-
-  defp check(fun, action), do: __check__(fun, fn -> action end)
 
   defp failed(error, action) do
-    case action do
-      nil ->
-        fail_assertion(error)
+    GraderContext.with_assertion_diagnostic(fn -> String.trim(Exception.message(error)) end, fn ->
+      case action.() do
+        nil ->
+          fail_assertion(error)
 
-      message when is_binary(message) ->
-        feedback_failure(message)
+        message when is_binary(message) ->
+          feedback_failure(message)
 
-      opts when is_list(opts) ->
-        fail_assertion(ExUnit.AssertionError.exception(opts))
+        opts when is_list(opts) ->
+          fail_assertion(ExUnit.AssertionError.exception(opts), true)
 
-      verdict ->
-        Grader.__finish_assertion__(verdict, fn -> String.trim(Exception.message(error)) end)
-    end
+        verdict ->
+          Grader.finish_test(verdict)
+      end
+    end)
   end
 
-  defp fail_assertion(error) do
-    if DpPopcorn.GraderContext.active?() do
-      Grader.__finish_assertion__(:fail, fn -> String.trim(Exception.message(error)) end)
+  defp fail_assertion(error, explicit? \\ false) do
+    if GraderContext.active?() do
+      if explicit? do
+        Grader.finish_test({:fail, String.trim(Exception.message(error))})
+      else
+        fail()
+      end
     else
       raise error
     end
   end
 
   defp feedback_failure(message) do
-    if DpPopcorn.GraderContext.active?() do
-      Grader.__finish_assertion__({:fail, message}, nil)
+    if GraderContext.active?() do
+      fail(message)
     else
       raise ExUnit.AssertionError, message: message
     end

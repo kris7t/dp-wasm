@@ -130,4 +130,40 @@ defmodule GraderAssertionsTest do
 
     assert_raise ExUnit.AssertionError, ~r/Flunked/, fn -> A.flunk() end
   end
+
+  test "evaluates numerical and exception assertion actions only on failure" do
+    A.assert_in_delta(
+      value =
+        (
+          send(self(), :evaluated)
+          1.1
+        ),
+      1,
+      0.2,
+      A.fail("Unexpected failure")
+    )
+
+    assert value == 1.1
+    assert_received :evaluated
+    refute_received :evaluated
+
+    A.refute_in_delta(1, 2, 0.2, A.fail("Unexpected failure"))
+
+    throwing = fn -> raise "boom" end
+    assert %RuntimeError{} = A.assert_raise(RuntimeError, throwing, A.fail("Unexpected failure"))
+
+    assert %RuntimeError{} =
+             A.assert_raise(RuntimeError, "boom", throwing, A.fail("Unexpected failure"))
+
+    assert_raise ExUnit.AssertionError, ~r/Inner check/, fn ->
+      value = Process.get(:checked_value)
+
+      A.assert_in_delta(
+        value || ExUnit.Assertions.flunk("Inner check"),
+        1,
+        0.1,
+        "Wrong feedback"
+      )
+    end
+  end
 end

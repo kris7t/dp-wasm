@@ -104,8 +104,13 @@ defmodule Grader.Plan do
 
       @doc false
       def run_test(index) do
-        {body, _name, _opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
-        Grader.run_test(index, apply(__MODULE__, body, [values]))
+        {body, _name, opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
+
+        Grader.run_test(
+          index,
+          apply(__MODULE__, body, [values]),
+          Keyword.get(opts, :feedback, :default)
+        )
       end
     end
   end
@@ -227,7 +232,16 @@ defmodule Grader.Plan do
       do: raise(ArgumentError, "a test name must be a string of 1 to 500 characters")
 
     unless Keyword.keyword?(opts), do: raise(ArgumentError, "test options must be a keyword list")
-    Keyword.validate!(opts, [:max_score, :required, :timeout, :grader_timeout])
+    Keyword.validate!(opts, [:max_score, :required, :timeout, :grader_timeout, :feedback])
+
+    feedback = Keyword.get(opts, :feedback)
+
+    unless is_binary(feedback) or is_nil(feedback),
+      do:
+        raise(
+          ArgumentError,
+          "the feedback option of test #{inspect(name)} must be a string or nil"
+        )
 
     max_score = Keyword.get(opts, :max_score, 1)
 

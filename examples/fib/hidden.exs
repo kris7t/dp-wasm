@@ -1,5 +1,5 @@
 # Hidden tests: run on the server only.
-import ExUnit.Assertions
+import Grader.Assertions
 require Grader
 
 # The top level runs once, when the grader is compiled: a test per input,
@@ -16,8 +16,8 @@ end
 
 Grader.test "fib(-1) raises ArgumentError" do
   case Grader.call(Solution.fib(-1)) do
-    {:error, {:raise, "ArgumentError", _}} -> :pass
-    other -> {:fail, "expected an ArgumentError, got #{inspect(other)}"}
+    {:error, {:raise, "ArgumentError", _}} -> pass()
+    other -> fail("expected an ArgumentError, got #{inspect(other)}")
   end
 end
 
@@ -31,9 +31,9 @@ Grader.test "counter keeps state across calls", max_score: 2 do
   results = for _ <- 1..3, do: Grader.call(Solution.increment(pid))
 
   case Enum.map(results, &elem(&1, 1)) do
-    [1, 2, 3] -> :pass
-    [1 | _] -> {:score, 1, "the count is not kept"}
-    _ -> {:fail, "got #{inspect(results)}"}
+    [1, 2, 3] -> pass()
+    [1 | _] -> score(1, "the count is not kept")
+    _ -> fail("got #{inspect(results)}")
   end
 end
 

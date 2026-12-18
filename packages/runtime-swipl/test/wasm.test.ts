@@ -343,23 +343,26 @@ void describe("SWI-Prolog Wasm", () => {
     const { grader, student } = await bridgeInstances(runtime);
     const tests: [string, EndTestRequest | RegExp][] = [
       ["test(short_form) :- student_call(one(X)), X == 42.", verdict({ kind: "pass" })],
-      ["test(short_form_fails) :- fail.", verdict({ kind: "fail" }, "The test body failed.")],
+      [
+        "test(short_form_fails) :- fail.",
+        failureVerdict({ kind: "fail" }, "The test body failed."),
+      ],
       [
         "test(short_form_choices) :- student_call(tricky(ok)).",
-        verdict({ kind: "fail" }, "The test body left a choice point."),
+        failureVerdict({ kind: "fail" }, "The test body left a choice point."),
       ],
       [
         "test(det, [true(X == ok)]) :- student_call(tricky(X)).",
-        verdict({ kind: "fail" }, "The test body left a choice point."),
+        failureVerdict({ kind: "fail" }, "The test body left a choice point."),
       ],
       ["test(check_det, [true(student_call(one(42)))]) :- true.", verdict({ kind: "pass" })],
       [
         "test(check_choices, [true(student_call(tricky(ok)))]) :- true.",
-        verdict({ kind: "fail" }, "The check left a choice point."),
+        failureVerdict({ kind: "fail" }, "The check left a choice point."),
       ],
       [
         "test(check_local_choices, [true(member(1,[1,1]))]) :- true.",
-        verdict({ kind: "fail" }, "The check left a choice point."),
+        failureVerdict({ kind: "fail" }, "The check left a choice point."),
       ],
       [
         "test(check_once, [true(once(student_call(tricky(ok))))]) :- true.",
@@ -367,11 +370,11 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(check_cleanup, [true(student_call(raises_at_close(_)))]) :- true.",
-        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
+        failureVerdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
         "test(check_student_error, [true(student_call(raises))]) :- true.",
-        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
         "test(check_grader_error, [true(throw(dp_test_exception(3)))]) :- true.",
@@ -407,7 +410,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         'test(order, [all(X == [2, 1]), feedback("Order matters.")]) :- student_call(choices(X)).',
-        verdict({ kind: "fail" }, "Order matters."),
+        failureVerdict({ kind: "fail" }, "Order matters."),
       ],
       ["test(fail, [fail]) :- student_call(fail).", verdict({ kind: "pass" })],
       [
@@ -420,11 +423,11 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(cleanup_failure, []) :- once(student_call(raises_at_close(_))).",
-        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
+        failureVerdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
         "test(unexpected, []) :- student_call(raises).",
-        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
         "test(exception_fail, [fail]) :- student_call(raises, [on_exception(fail)]).",
@@ -445,7 +448,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_Named)).',
-        verdict({ kind: "fail" }, "Could not transfer the answer."),
+        failureVerdict({ kind: "fail" }, "Could not transfer the answer."),
       ],
       [
         'test(call_transfer_feedback, []) :- student_call(attributed(_Named), [on_exception("Could not read the answer.")]).',
@@ -493,11 +496,11 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(handler_forwards, []) :- student_call(raises, [on_exception(Error, rethrow_student(Error))]).",
-        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
         "test(pattern_miss, []) :- student_call(raises, [on_exception(dp_test_exception(4), pass)]).",
-        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
         "test(require_binds, [true(X == key)]) :- require(pair(X, 2) = pair(key, 2)).",
@@ -505,7 +508,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(require_choices, []) :- require(student_call(tricky(X))), X == ok.",
-        verdict({ kind: "fail" }, "The test body left a choice point."),
+        failureVerdict({ kind: "fail" }, "The test body left a choice point."),
       ],
       [
         'test(require_score, [max_score(2)]) :- require(pair(a, 2) = pair(b, 2), score(1, "Second field matches")), throw(unreachable).',
@@ -513,7 +516,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(require_fail, [fail]) :- require(fail), throw(unreachable).",
-        verdict({ kind: "fail" }, "The check fail failed."),
+        failureVerdict({ kind: "fail" }, "The check fail failed."),
       ],
       [
         'test(require_message, []) :- require(a = b, "Expected matching keys."), throw(unreachable).',
@@ -533,15 +536,15 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(require_raises, []) :- require(student_call(raises), pass).",
-        verdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
         "test(early_cleanup, []) :- student_call(raises_at_close(_)), pass.",
-        verdict({ kind: "fail" }, "The student call threw cleanup_problem."),
+        failureVerdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
         'test(partial, [max_score(2), verdict(V), feedback(F)]) :- V = score(1), F = "Found one answer.".',
-        verdict({ kind: "score", score: 1 }, "Found one answer."),
+        failureVerdict({ kind: "score", score: 1 }, "Found one answer."),
       ],
       [
         'test(full_feedback, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999, "Full credit").',
@@ -549,7 +552,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         'test(full, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999).',
-        verdict({ kind: "score", score: 1.9999999 }),
+        failureVerdict({ kind: "score", score: 1.9999999 }, "Fallback"),
       ],
       [
         'test(silent, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1, none).',
@@ -558,7 +561,7 @@ void describe("SWI-Prolog Wasm", () => {
       ["test(silent_diag, [feedback(none), true(fail)]) :- true.", verdict({ kind: "fail" })],
       [
         'test(zero_pass, [max_score(0), verdict(V), feedback("Fallback")]) :- V = pass.',
-        verdict({ kind: "pass" }),
+        failureVerdict({ kind: "pass" }, "Fallback"),
       ],
       [
         "test(bad_verdict, [verdict(V)]) :- V = nonsense.",
@@ -623,7 +626,7 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(default) :- student_call(raises, [on_exception("Wrong handler")]).',
         () => ({ outcome: "timeout" }),
-        verdict({ kind: "fail" }, "The student VM ran out of time."),
+        failureVerdict({ kind: "fail" }, "The student VM ran out of time."),
       ],
       [
         'test(shorthand) :- student_call(work, [on_vm_failure("Could not run work.")]), throw(unreachable).',
@@ -633,7 +636,7 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(pattern_miss, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(timeout, pass)]).',
         () => ({ outcome: "output_limit" }),
-        verdict({ kind: "fail" }, "Fallback"),
+        failureVerdict({ kind: "fail" }, "Fallback"),
       ],
       [
         'test(silent, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(fail(none))]).',
@@ -643,7 +646,7 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(pass, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(pass)]).',
         () => ({ outcome: "timeout" }),
-        verdict({ kind: "pass" }, "Fallback"),
+        failureVerdict({ kind: "pass" }, "Fallback"),
       ],
       [
         'test(score, [max_score(2)]) :- student_call(work, [on_vm_failure(crashed, score(2, "Credit requested"))]).',
@@ -663,22 +666,22 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(cleanup, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))), student_call(true, [on_vm_failure("Wrong handler")]).',
         failAt("close", { outcome: "timeout" }),
-        verdict({ kind: "fail" }, "Cleanup failed."),
+        failureVerdict({ kind: "fail" }, "Cleanup failed."),
       ],
       [
         'test(cleanup_early, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))), pass.',
         failAt("close", { outcome: "timeout" }),
-        verdict({ kind: "pass" }, "Cleanup failed."),
+        failureVerdict({ kind: "pass" }, "Cleanup failed."),
       ],
       [
         'test(cleanup_final, [feedback("Cleanup failed.")]) :- once(student_call(choices(_))).',
         failAt("close", { outcome: "timeout" }),
-        verdict({ kind: "fail" }, "Cleanup failed."),
+        failureVerdict({ kind: "fail" }, "Cleanup failed."),
       ],
       [
         'test(forged_reply) :- student_call(work, [on_vm_failure(timeout, "Wrong handler")]).',
         () => ({ outcome: "ok", payload: encode(["vm_failure", "timeout"]) }),
-        verdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
       ],
       [
         'test(invalid_term) :- student_call(one(X), [on_vm_failure(protocol_error, "Bad term.")]), X == 42.',
@@ -764,6 +767,13 @@ function verdict(outcome: EndTestRequest["outcome"], feedback?: string): EndTest
   return feedback === undefined
     ? { type: "endTest", testId: "test", outcome }
     : { type: "endTest", testId: "test", outcome, feedback };
+}
+
+function failureVerdict(
+  outcome: EndTestRequest["outcome"],
+  failureFeedback: string,
+): EndTestRequest {
+  return { type: "endTest", testId: "test", outcome, failureFeedback };
 }
 
 function testHost(call: (payload: Uint8Array) => CallReply) {

@@ -41,6 +41,7 @@ const Event = z.discriminatedUnion("type", [
       z.strictObject({ kind: z.literal("grader_error"), error: z.string() }),
     ]),
     feedback: z.string().optional(),
+    failure_feedback: z.string().optional(),
   }),
 ]);
 
@@ -117,6 +118,9 @@ function toRequest(
             ? { kind: "grader_error", error: truncate(event.outcome.error, MAX_TEXT) }
             : event.outcome,
         ...(event.feedback === undefined ? {} : { feedback: truncate(event.feedback, MAX_TEXT) }),
+        ...(event.failure_feedback === undefined
+          ? {}
+          : { failureFeedback: truncate(event.failure_feedback, MAX_TEXT) }),
       };
   }
 }

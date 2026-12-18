@@ -77,8 +77,8 @@ export const TestOutcome = z.discriminatedUnion("kind", [
    */
   z.strictObject({ kind: z.literal("score"), score: z.number() }),
   /**
-   * The grader failed in the test: an exception other than a failed
-   * assertion, or a body that returned no result, and where in the grader.
+   * The grader failed in the test, e.g. with an exception other than a
+   * failed assertion, and where in the grader.
    */
   z.strictObject({ kind: z.literal("grader_error"), error: z.string().max(100_000) }),
 ]);
@@ -89,6 +89,8 @@ export const EndTestRequest = z.strictObject({
   testId: z.string(),
   outcome: TestOutcome,
   feedback: z.string().max(100_000).optional(),
+  /** Feedback to use for a failed or incomplete test, including a student VM failure. */
+  failureFeedback: z.string().max(100_000).optional(),
 });
 export type EndTestRequest = z.infer<typeof EndTestRequest>;
 
