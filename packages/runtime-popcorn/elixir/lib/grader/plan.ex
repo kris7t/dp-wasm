@@ -1,14 +1,14 @@
-defmodule Sandbox.Plan do
+defmodule Grader.Plan do
   @moduledoc false
   # A compiled grader script's tests. The script becomes the body of a module,
-  # so its top level runs once, when the grader is compiled; `Sandbox.test`
+  # so its top level runs once, when the grader is compiled; `Grader.test`
   # registers each test then, with the values its body captures, and defines
   # the body as a function of them in the script's module: directly at its
   # top level, or when a function called there runs (see `register/5`), as if
   # the function were a macro. `__tests__/0` is the plan the host gets;
   # `run_test/1` runs one test, in a grader VM reset after each test;
   # `__structs__/0` lists the structs the script lets transferred values
-  # contain (see `Sandbox.transfer_structs/1`).
+  # contain (see `Grader.transfer_structs/1`).
 
   @compiling {__MODULE__, :compiling}
   # The environment of the grader module being compiled, at its top level.
@@ -22,10 +22,10 @@ defmodule Sandbox.Plan do
       quote do
         defmodule unquote(module) do
           @moduledoc false
-          @before_compile Sandbox.Plan
-          Module.register_attribute(__MODULE__, :sandbox_tests, accumulate: true)
-          Module.register_attribute(__MODULE__, :sandbox_structs, accumulate: true)
-          Sandbox.Plan.__grader__(__ENV__)
+          @before_compile Grader.Plan
+          Module.register_attribute(__MODULE__, :grader_tests, accumulate: true)
+          Module.register_attribute(__MODULE__, :grader_structs, accumulate: true)
+          Grader.Plan.__grader__(__ENV__)
           unquote(script)
         end
       end
@@ -58,14 +58,14 @@ defmodule Sandbox.Plan do
   @spec compiling?() :: boolean()
   def compiling?, do: Process.get(@compiling, false)
 
-  @doc "Lets transferred values contain the structs of `modules` (see `Sandbox.transfer_structs/1`)."
+  @doc "Lets transferred values contain the structs of `modules` (see `Grader.transfer_structs/1`)."
   @spec transfer_structs([module()]) :: :ok
   def transfer_structs(modules) do
     grader = Process.get(@grader)
 
     unless grader && Module.open?(grader.module) do
       raise ArgumentError,
-            "Sandbox.transfer_structs/1 must be called at the top level of a grader " <>
+            "Grader.transfer_structs/1 must be called at the top level of a grader " <>
               "script, while it is compiled"
     end
 
@@ -74,18 +74,18 @@ defmodule Sandbox.Plan do
     for mod <- modules do
       unless is_atom(mod) and Code.ensure_compiled(mod) == {:module, mod} and
                function_exported?(mod, :__struct__, 0) do
-        raise ArgumentError, "Sandbox.transfer_structs/1: #{inspect(mod)} isn't a struct"
+        raise ArgumentError, "Grader.transfer_structs/1: #{inspect(mod)} isn't a struct"
       end
 
-      Module.put_attribute(grader.module, :sandbox_structs, mod)
+      Module.put_attribute(grader.module, :grader_structs, mod)
     end
 
     :ok
   end
 
   defmacro __before_compile__(env) do
-    tests = env.module |> Module.get_attribute(:sandbox_tests) |> Enum.reverse()
-    structs = env.module |> Module.get_attribute(:sandbox_structs) |> Enum.uniq()
+    tests = env.module |> Module.get_attribute(:grader_tests) |> Enum.reverse()
+    structs = env.module |> Module.get_attribute(:grader_structs) |> Enum.uniq()
 
     plan =
       for {_body, name, opts, _values} <- tests do
@@ -105,7 +105,7 @@ defmodule Sandbox.Plan do
       @doc false
       def run_test(index) do
         {body, _name, _opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
-        Sandbox.run_test(index, apply(__MODULE__, body, [values]))
+        Grader.run_test(index, apply(__MODULE__, body, [values]))
       end
     end
   end
@@ -118,9 +118,9 @@ defmodule Sandbox.Plan do
   """
   @spec next_body(module()) :: atom()
   def next_body(module) do
-    count = Module.get_attribute(module, :sandbox_body_count) || 0
-    Module.put_attribute(module, :sandbox_body_count, count + 1)
-    :"__sandbox_test_#{count}__"
+    count = Module.get_attribute(module, :grader_body_count) || 0
+    Module.put_attribute(module, :grader_body_count, count + 1)
+    :"__grader_test_#{count}__"
   end
 
   @doc """
@@ -161,9 +161,9 @@ defmodule Sandbox.Plan do
   """
   @spec register(module(), term(), term(), [{atom(), term()}]) :: atom()
   def register(module, name, opts, values) do
-    unless Module.has_attribute?(module, :sandbox_tests) do
+    unless Module.has_attribute?(module, :grader_tests) do
       raise ArgumentError,
-            "Sandbox.test defines a test at the top level of a grader script, " <>
+            "Grader.test defines a test at the top level of a grader script, " <>
               "or in a function or macro used there, not in another module's body " <>
               "(#{inspect(module)})"
     end
@@ -174,7 +174,7 @@ defmodule Sandbox.Plan do
   end
 
   @doc """
-  Registers a test from a function (`site` is where in it `Sandbox.test`
+  Registers a test from a function (`site` is where in it `Grader.test`
   is) called at the top level of the script being compiled, defining its body
   in the script's module like a test at the top level, once per site.
   """
@@ -184,16 +184,16 @@ defmodule Sandbox.Plan do
 
     unless grader && Module.open?(grader.module) do
       raise ArgumentError,
-            "Sandbox.test in #{inspect(module)} defines a test only when called at the " <>
+            "Grader.test in #{inspect(module)} defines a test only when called at the " <>
               "top level of a grader script, while it is compiled"
     end
 
-    sites = Module.get_attribute(grader.module, :sandbox_sites) || %{}
+    sites = Module.get_attribute(grader.module, :grader_sites) || %{}
 
     body =
       Map.get_lazy(sites, site, fn ->
         body = next_body(grader.module)
-        Module.put_attribute(grader.module, :sandbox_sites, Map.put(sites, site, body))
+        Module.put_attribute(grader.module, :grader_sites, Map.put(sites, site, body))
         definition = quote do: def(unquote(body)(unquote(pattern)), do: unquote(block))
         env = %{grader | file: file, line: line}
         locals = __MODULE__.Locals.traced(definition, env)
@@ -216,7 +216,7 @@ defmodule Sandbox.Plan do
 
     {name, arity, _} = hd(locals)
 
-    "Sandbox.test in #{inspect(module)} (#{Path.relative_to_cwd(file)}:#{line}) calls " <>
+    "Grader.test in #{inspect(module)} (#{Path.relative_to_cwd(file)}:#{line}) calls " <>
       "#{calls} as a local function, but the test is compiled into the grader script, " <>
       "not #{inspect(module)}: call #{inspect(module)}.#{name}/#{arity} remotely (if " <>
       "#{inspect(module)} isn't compile-only), or compute what the test needs outside it"
@@ -255,7 +255,7 @@ defmodule Sandbox.Plan do
       data!(value, "variable #{var}, which test #{inspect(name)} uses,")
     end
 
-    Module.put_attribute(grader, :sandbox_tests, {body, name, opts, values})
+    Module.put_attribute(grader, :grader_tests, {body, name, opts, values})
   end
 
   # Scores are exact to a micropoint, a millionth of a point (see the
@@ -267,7 +267,7 @@ defmodule Sandbox.Plan do
   @doc """
   The variables of the surrounding code (where the macro is expanded) that
   `body` uses, as variable ASTs. Hygienic variables, such as those of a
-  macro that calls `Sandbox.test`, count too.
+  macro that calls `Grader.test`, count too.
   """
   @spec captured(Macro.t(), Macro.Env.t()) :: [Macro.t()]
   def captured(body, env) do

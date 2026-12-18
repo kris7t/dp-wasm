@@ -30,13 +30,13 @@ defmodule DpPopcorn.GraderContext do
   end
 
   defp no_test! do
-    if Sandbox.Plan.compiling?() do
+    if Grader.Plan.compiling?() do
       raise ArgumentError,
             "a grader script's top level runs when the grader is compiled, without a " <>
-              "submission; use Sandbox.test to define tests, and call the student VM " <>
+              "submission; use Grader.test to define tests, and call the student VM " <>
               "in their bodies"
     end
 
-    raise ArgumentError, "student calls require a process belonging to an open Sandbox.test"
+    raise ArgumentError, "student calls require a process belonging to an open Grader.test"
   end
 end

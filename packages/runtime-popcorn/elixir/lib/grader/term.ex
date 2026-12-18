@@ -1,4 +1,4 @@
-defmodule Sandbox.Term do
+defmodule Grader.Term do
   @moduledoc false
   # Grader-VM side of the value contract (see DpPopcorn.Transfer).
   #
@@ -6,7 +6,7 @@ defmodule Sandbox.Term do
   # here dispatches on a decoded value (no protocols, no `Map.new` or `Enum`
   # on maps, no calls into struct modules) until it has been checked.
 
-  alias Sandbox.{Handle, Shape, UnknownAtom}
+  alias Grader.{Handle, Shape, UnknownAtom}
 
   # Data structures from the standard library that replies can contain, with
   # their keys. Their fields are checked (see `valid_fields?/2`), so that a
@@ -39,7 +39,7 @@ defmodule Sandbox.Term do
 
   @doc """
   Also accepts the structs of `modules` in replies: the grader calls this with
-  the modules its script lists with `Sandbox.transfer_structs/1`, when it is
+  the modules its script lists with `Grader.transfer_structs/1`, when it is
   loaded. Their keys are read now, so that decoding never calls their code.
   """
   @spec allow_structs([module()]) :: :ok
@@ -60,7 +60,7 @@ defmodule Sandbox.Term do
        has `:value` (where it may contain handles), a handle only where it
        has `:handle`, a stream only where it has `{:stream, element}`, with
        the shape of its items. Atoms are restored (unknown ones as
-       `Sandbox.UnknownAtom`). A map whose `__struct__` is a known module
+       `Grader.UnknownAtom`). A map whose `__struct__` is a known module
        becomes a struct only for the standard data structures above, with
        valid fields, and the structs the grader allows, and only with
        exactly the struct's keys. Other structs of known modules are
@@ -208,7 +208,7 @@ defmodule Sandbox.Term do
   defp shaped({:"$a", "nil"}, :ignore, _test), do: nil
 
   defp shaped({:"$s", id}, {:stream, element}, test) when is_integer(id) and id > 0,
-    do: Sandbox.remote_stream(test, id, element)
+    do: Grader.remote_stream(test, id, element)
 
   defp shaped(_value, {:stream, _element}, _test), do: forged()
   defp shaped(list, [element], test) when is_list(list), do: shaped_list(list, element, test)

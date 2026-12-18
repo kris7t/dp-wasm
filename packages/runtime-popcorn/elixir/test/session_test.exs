@@ -3,7 +3,7 @@ defmodule DpPopcorn.SessionTest do
   use ExUnitProperties
 
   alias DpPopcorn.{Reset, Session, Student}
-  alias Sandbox.{Handle, Term}
+  alias Grader.{Handle, Term}
 
   @owner 1
 

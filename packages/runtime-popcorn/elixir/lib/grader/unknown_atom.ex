@@ -1,4 +1,4 @@
-defmodule Sandbox.UnknownAtom do
+defmodule Grader.UnknownAtom do
   @moduledoc """
   An atom from the student VM that doesn't exist in the grader VM. A grader
   can only expect atoms it mentions itself, so such an atom is never a
@@ -11,8 +11,8 @@ defmodule Sandbox.UnknownAtom do
   @type t :: %__MODULE__{name: String.t()}
 
   defimpl Inspect do
-    def inspect(%Sandbox.UnknownAtom{name: name}, _opts),
-      do: "#Sandbox.UnknownAtom<#{Sandbox.UnknownAtom.literal(name)}>"
+    def inspect(%Grader.UnknownAtom{name: name}, _opts),
+      do: "#Grader.UnknownAtom<#{Grader.UnknownAtom.literal(name)}>"
   end
 
   @doc """

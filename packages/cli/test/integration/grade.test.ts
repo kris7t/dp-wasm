@@ -116,7 +116,7 @@ void describe(
     void it("refuses submissions that define modules the sandbox has", async () => {
       for (const [mod, source] of [
         ["Enum", "defmodule Enum do\n  def fib(n), do: n\nend\n"],
-        ["Sandbox.Mine", "defmodule Sandbox.Mine do\nend\n"],
+        ["Grader.Mine", "defmodule Grader.Mine do\nend\n"],
       ]) {
         const result = await runJob(pool, jobSpec(assignment, mod ?? "", source ?? ""));
         assert.equal(result.status, "compile_error");
@@ -177,19 +177,19 @@ void describe(
             fileName: "streams.exs",
             include: [],
             source: `
-            require Sandbox
+            require Grader
 
-            Sandbox.test "printing" do
-              {:ok, :ok} = Sandbox.call(Solution.print())
-              {:ok, :ok} = Sandbox.call(Solution.print())
+            Grader.test "printing" do
+              {:ok, :ok} = Grader.call(Solution.print())
+              {:ok, :ok} = Grader.call(Solution.print())
               :pass
             end
 
-            Sandbox.test "overflow" do
-              {:error, :output_limit} = Sandbox.call(Solution.overflow())
+            Grader.test "overflow" do
+              {:error, :output_limit} = Grader.call(Solution.overflow())
             end
 
-            Sandbox.test "quiet" do
+            Grader.test "quiet" do
               :pass
             end
             `,
@@ -222,11 +222,11 @@ void describe(
             fileName: "missing.exs",
             include: [],
             source: `
-            require Sandbox
+            require Grader
 
-            Sandbox.test "fib" do
+            Grader.test "fib" do
               {:error, {:raise, "UndefinedFunctionError", message}} =
-                Sandbox.call(Solution.fib(1))
+                Grader.call(Solution.fib(1))
 
               {:fail, message}
             end
@@ -259,10 +259,10 @@ void describe(
         include: [],
         source: `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
-        Sandbox.test "big" do
-          assert {:error, :protocol_error} = Sandbox.call(Solution.big())
+        Grader.test "big" do
+          assert {:error, :protocol_error} = Grader.call(Solution.big())
         end
         `,
       };
@@ -291,7 +291,7 @@ void describe(
         fileName: "embedded.exs",
         include: [],
         source: `
-        require Sandbox
+        require Grader
 
         # Pseudorandom, so that compressing the literal doesn't shrink it.
         {expected, _} =
@@ -302,7 +302,7 @@ void describe(
 
         expected = IO.iodata_to_binary(expected)
 
-        Sandbox.test "embedded" do
+        Grader.test "embedded" do
           if byte_size(expected) == 100_000, do: :pass, else: :fail
         end
         `,
@@ -406,15 +406,15 @@ void describe(
         compileOnly: [reference],
         source: `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
         IO.puts("planning")
 
         for n <- [1, 2, 3] do
           expected = Ref.double(n)
 
-          Sandbox.test "double(#{n})" do
-            assert {:ok, ^expected} = Sandbox.call(Solution.double(n))
+          Grader.test "double(#{n})" do
+            assert {:ok, ^expected} = Grader.call(Solution.double(n))
           end
         end
         `,
@@ -456,8 +456,8 @@ void describe(
               for n <- unquote(inputs) do
                 expected = 2 * n
 
-                Sandbox.test "#{unquote(name)}(#{n})" do
-                  ExUnit.Assertions.assert {:ok, actual} = Sandbox.call(Solution.double(n))
+                Grader.test "#{unquote(name)}(#{n})" do
+                  ExUnit.Assertions.assert {:ok, actual} = Grader.call(Solution.double(n))
                   ExUnit.Assertions.assert actual == expected
                 end
               end
@@ -474,14 +474,14 @@ void describe(
         compileOnly: [],
         source: `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
         require DoubleTests
 
         n = 5
         DoubleTests.test_all("double", [1, 2])
 
-        Sandbox.test "outer n" do
-          assert {:ok, 10} = Sandbox.call(Solution.double(n))
+        Grader.test "outer n" do
+          assert {:ok, 10} = Grader.call(Solution.double(n))
         end
         `,
       };
@@ -518,20 +518,20 @@ void describe(
         compileOnly: [],
         source: `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
-        Sandbox.test "returns the value" do
-          h = Sandbox.call!(Solution.pair(), return: {:value, :handle})
+        Grader.test "returns the value" do
+          h = Grader.call!(Solution.pair(), return: {:value, :handle})
           assert {1, handle} = h
-          assert Sandbox.fetch!(handle) == 2
+          assert Grader.fetch!(handle) == 2
         end
 
-        Sandbox.test "raises" do
-          assert :ok = Sandbox.call!(Solution.fail("bad input"))
+        Grader.test "raises" do
+          assert :ok = Grader.call!(Solution.fail("bad input"))
         end
 
-        Sandbox.test "throws" do
-          assert :ok = Sandbox.call!(Solution.toss())
+        Grader.test "throws" do
+          assert :ok = Grader.call!(Solution.toss())
         end
         `,
       };
@@ -571,7 +571,7 @@ void describe(
         fileName: "lib/double_tests.ex",
         source: `
         defmodule DoubleTests do
-          require Sandbox
+          require Grader
           @factor 2
 
           def test_all(name, inputs) do
@@ -581,8 +581,8 @@ void describe(
             for n <- inputs do
               expected = R.double(n)
 
-              Sandbox.test "#{name}(#{n})" do
-                assert {:ok, actual} = Sandbox.call(Solution.double(n))
+              Grader.test "#{name}(#{n})" do
+                assert {:ok, actual} = Grader.call(Solution.double(n))
                 assert actual == @factor * n and actual == expected
               end
             end
@@ -636,10 +636,10 @@ void describe(
         fileName: "lib/local_tests.ex",
         source: `
         defmodule LocalTests do
-          require Sandbox
+          require Grader
 
           def test_all do
-            Sandbox.test "local" do
+            Grader.test "local" do
               expected(:value, &expected/1)
             end
           end
@@ -664,7 +664,7 @@ void describe(
           compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
           {
             message:
-              /Sandbox\.test in LocalTests \(lib\/local_tests\.ex:6\) calls expected\/2 at line 7, expected\/1 at line 7 as a local function, but the test is compiled into the grader script, not LocalTests: call LocalTests\.expected\/2 remotely/,
+              /Grader\.test in LocalTests \(lib\/local_tests\.ex:6\) calls expected\/2 at line 7, expected\/1 at line 7 as a local function, but the test is compiled into the grader script, not LocalTests: call LocalTests\.expected\/2 remotely/,
           },
           script,
         );
@@ -676,10 +676,10 @@ void describe(
         fileName: "lib/late.ex",
         source: `
         defmodule Late do
-          require Sandbox
+          require Grader
 
           def register do
-            Sandbox.test "late" do
+            Grader.test "late" do
               :pass
             end
           end
@@ -693,9 +693,9 @@ void describe(
         include: [late],
         compileOnly: [],
         source: `
-        require Sandbox
+        require Grader
 
-        Sandbox.test "registers another test" do
+        Grader.test "registers another test" do
           Late.register()
         end
         `,
@@ -712,7 +712,7 @@ void describe(
       const [only] = result.tests;
       assert.equal(result.tests.length, 1);
       assert.equal(only?.status, "grader_error");
-      assert.match(only.detail ?? "", /Sandbox\.test in Late defines a test only when called/);
+      assert.match(only.detail ?? "", /Grader\.test in Late defines a test only when called/);
     });
 
     void it("keeps compile-only modules out of compiled graders", async () => {
@@ -725,10 +725,10 @@ void describe(
           { fileName: "lib/reference.ex", source: "defmodule Ref do\n  def answer, do: 42\nend\n" },
         ],
         source: `
-        require Sandbox
+        require Grader
 
-        Sandbox.test "answer" do
-          Sandbox.call(Solution.answer()) == {:ok, Ref.answer()}
+        Grader.test "answer" do
+          Grader.call(Solution.answer()) == {:ok, Ref.answer()}
         end
         `,
       };
@@ -762,7 +762,7 @@ void describe(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits);
       // Raised by a compile-only module the script's top level calls.
       await assert.rejects(
-        compile(failing("raises", "require Sandbox\n\nexpected = Ref.answer(-1)\n")),
+        compile(failing("raises", "require Grader\n\nexpected = Ref.answer(-1)\n")),
         {
           message:
             "grader raises does not compile: ** (ArgumentError) negative\n" +
@@ -773,7 +773,7 @@ void describe(
       // Raised by an included module the script's top level calls: located by
       // the module's file where the VM reports no line, as for a clause that didn't match.
       await assert.rejects(
-        compile(failing("calls", "require Sandbox\n\ntwice = Helpers.twice(0)\n")),
+        compile(failing("calls", "require Grader\n\ntwice = Helpers.twice(0)\n")),
         {
           message:
             /^grader calls does not compile: \*\* \(FunctionClauseError\) no function clause matching in Helpers\.twice\/1[^]*\n {4}lib\/helpers\.ex(?::2)?: Helpers\.twice\/1\n {4}calls\.exs:3: \(module\)$/,
@@ -799,39 +799,39 @@ void describe(
         include: [],
         compileOnly: [{ fileName: "lib/point.ex", source: "defmodule Point, do: defstruct [:x]" }],
         source: `
-        require Sandbox
+        require Grader
 
-        Sandbox.transfer_structs([Point])
+        Grader.transfer_structs([Point])
 
-        Sandbox.test "point" do
+        Grader.test "point" do
           :pass
         end
         `,
       };
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
-        { message: /Sandbox\.transfer_structs\/1: Point isn't defined in the grader script/ },
+        { message: /Grader\.transfer_structs\/1: Point isn't defined in the grader script/ },
       );
     });
 
-    void it("only accepts remote calls in Sandbox.call", async () => {
+    void it("only accepts remote calls in Grader.call", async () => {
       const grader = {
         kind: "source" as const,
         name: "local",
         fileName: "local.exs",
         include: [],
         source: `
-        require Sandbox
+        require Grader
 
-        Sandbox.test "a local call" do
-          {:ok, _} = Sandbox.call(fib(10))
+        Grader.test "a local call" do
+          {:ok, _} = Grader.call(fib(10))
         end
         `,
       };
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
         {
-          message: /Sandbox.call expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
+          message: /Grader.call expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
         },
       );
     });
@@ -852,38 +852,38 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.test "ends with an assertion" do
-              assert {:ok, 1} = Sandbox.call(Solution.id(1))
+            Grader.test "ends with an assertion" do
+              assert {:ok, 1} = Grader.call(Solution.id(1))
             end
 
-            Sandbox.test "returns a student call's result by mistake" do
-              {:ok, _} = Sandbox.call(Solution.id({:error, :crashed}))
+            Grader.test "returns a student call's result by mistake" do
+              {:ok, _} = Grader.call(Solution.id({:error, :crashed}))
             end
 
-            Sandbox.test "returns partial credit", max_score: 2 do
+            Grader.test "returns partial credit", max_score: 2 do
               {:score, 1}
             end
 
-            Sandbox.test "returns a comparison" do
-              Sandbox.call(Solution.id(1)) == {:ok, 1}
+            Grader.test "returns a comparison" do
+              Grader.call(Solution.id(1)) == {:ok, 1}
             end
 
-            Sandbox.test "fails an assertion" do
-              assert {:ok, 2} = Sandbox.call(Solution.id(1))
+            Grader.test "fails an assertion" do
+              assert {:ok, 2} = Grader.call(Solution.id(1))
             end
 
-            Sandbox.test "matches a student's result without asserting" do
-              {:ok, 2} = Sandbox.call(Solution.id(1))
+            Grader.test "matches a student's result without asserting" do
+              {:ok, 2} = Grader.call(Solution.id(1))
               :pass
             end
 
-            Sandbox.test "fails with feedback that isn't a string" do
+            Grader.test "fails with feedback that isn't a string" do
               {:fail, %{reason: "missing counter"}}
             end
 
-            Sandbox.test "has a bug of its own" do
+            Grader.test "has a bug of its own" do
               rubric = %{points: 1}
               {:score, rubric.pionts}
             end
@@ -942,16 +942,16 @@ void describe(
             include: [],
             source: `
             defmodule Helpers do
-              require Sandbox
+              require Grader
 
-              def keep(value), do: Sandbox.call!(Solution.id(value), return: :handle)
-              def read(handle), do: Sandbox.fetch!(handle)
+              def keep(value), do: Grader.call!(Solution.id(value), return: :handle)
+              def read(handle), do: Grader.fetch!(handle)
             end
 
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.test "retain a child, handle and stream" do
+            Grader.test "retain a child, handle and stream" do
               parent = self()
               child = spawn(fn ->
                 {:ok, supervisor} = Task.Supervisor.start_link()
@@ -968,19 +968,19 @@ void describe(
                 Process.sleep(:infinity)
               end)
               assert_receive {:ready, supervisor}, 1000
-              stream = Sandbox.call!(Solution.id([1, 2]), return: {:stream, :value})
+              stream = Grader.call!(Solution.id([1, 2]), return: {:stream, :value})
               :persistent_term.put(:previous_test, {supervisor, child, Helpers.keep(:old), stream})
               :pass
             end
 
-            Sandbox.test "new scope for spawned and supervised processes" do
+            Grader.test "new scope for spawned and supervised processes" do
               {supervisor, child, old_handle, old_stream} = :persistent_term.get(:previous_test)
               assert_raise ArgumentError, ~r/belongs to another test/, fn -> Helpers.read(old_handle) end
               assert_raise ArgumentError, ~r/belongs to another test/, fn -> Enum.to_list(old_stream) end
 
               parent = self()
               send(child, {:check, parent})
-              assert_receive {:old_child, "student calls require a process belonging to an open Sandbox.test"}
+              assert_receive {:old_child, "student calls require a process belonging to an open Grader.test"}
 
               spawn(fn -> send(parent, {:spawned, Helpers.keep(:spawned)}) end)
               assert_receive {:spawned, handle}, 1000
@@ -1013,9 +1013,9 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.test "leaves state behind" do
+            Grader.test "leaves state behind" do
               parent = self()
               spawn(fn ->
                 Process.register(self(), :leftover)
@@ -1036,7 +1036,7 @@ void describe(
               :pass
             end
 
-            Sandbox.test "finds none of it" do
+            Grader.test "finds none of it" do
               assert :persistent_term.get(:leftover_vm, false)
               assert Process.whereis(:leftover) == nil
               assert :ets.whereis(:leftover_table) == :undefined
@@ -1115,15 +1115,15 @@ void describe(
         include: [],
         source: `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
-        Sandbox.test "leaves state behind" do
-          assert :ok = Sandbox.call!(Solution.leave())
+        Grader.test "leaves state behind" do
+          assert :ok = Grader.call!(Solution.leave())
           :pass
         end
 
-        Sandbox.test "looks for it" do
-          assert ${expected} = Sandbox.call!(Solution.found())
+        Grader.test "looks for it" do
+          assert ${expected} = Grader.call!(Solution.found())
           :pass
         end
         `,
@@ -1182,15 +1182,15 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.test "starts an application" do
-              assert :ok = Sandbox.call!(Solution.start())
+            Grader.test "starts an application" do
+              assert :ok = Grader.call!(Solution.start())
               :pass
             end
 
-            Sandbox.test "runs in a fresh VM" do
-              refute Sandbox.call!(Solution.running())
+            Grader.test "runs in a fresh VM" do
+              refute Grader.call!(Solution.running())
               :pass
             end
             `,
@@ -1220,8 +1220,8 @@ void describe(
       const tests = Array.from(
         { length: 6 },
         (_, i) => `
-        Sandbox.test "round ${String(i + 1)}" do
-          assert 3_000_000 = Sandbox.call!(Solution.build(3_000_000))
+        Grader.test "round ${String(i + 1)}" do
+          assert 3_000_000 = Grader.call!(Solution.build(3_000_000))
           :pass
         end
         `,
@@ -1236,7 +1236,7 @@ void describe(
             name: "heaps",
             fileName: "heaps.exs",
             include: [],
-            source: `import ExUnit.Assertions\nrequire Sandbox\n${tests.join("")}`,
+            source: `import ExUnit.Assertions\nrequire Grader\n${tests.join("")}`,
           },
         ],
         isolation: { student: "reset", grader: "reset" },
@@ -1252,17 +1252,17 @@ void describe(
       const spec = jobSpec(assignment, "gates", "defmodule Solution do\n  def id(x), do: x\nend\n");
       const source = `
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
-        Sandbox.test "zero-point gate", max_score: 0, required: true do
-          assert {:ok, 2} = Sandbox.call(Solution.id(1))
+        Grader.test "zero-point gate", max_score: 0, required: true do
+          assert {:ok, 2} = Grader.call(Solution.id(1))
         end
 
-        Sandbox.test "zero-point pass", max_score: 0 do
-          assert {:ok, 1} = Sandbox.call(Solution.id(1))
+        Grader.test "zero-point pass", max_score: 0 do
+          assert {:ok, 1} = Grader.call(Solution.id(1))
         end
 
-        Sandbox.test "partial is enough", max_score: 4, required: 2 do
+        Grader.test "partial is enough", max_score: 4, required: 2 do
           {:score, 3, "most of it"}
         end
         `;
@@ -1308,9 +1308,9 @@ void describe(
           fileName: "required.exs",
           include: [],
           source: `
-          require Sandbox
+          require Grader
 
-          Sandbox.test "too much", max_score: 1, required: ${required} do
+          Grader.test "too much", max_score: 1, required: ${required} do
             :pass
           end
           `,
@@ -1335,9 +1335,9 @@ void describe(
           fileName: "weights.exs",
           include: [],
           source: `
-          require Sandbox
+          require Grader
 
-          Sandbox.test "typo", max_score: ${maxScore} do
+          Grader.test "typo", max_score: ${maxScore} do
             :pass
           end
           `,
@@ -1359,11 +1359,11 @@ void describe(
         fileName: "helpers.ex",
         source: `
         defmodule Helpers do
-          defmacro fib, do: quote(do: Sandbox.call(Solution.fib(10)))
+          defmacro fib, do: quote(do: Grader.call(Solution.fib(10)))
 
           defmacro aliased do
             quote do
-              require Sandbox, as: S2
+              require Grader, as: S2
               S2.call!(Solution.fib(10))
             end
           end
@@ -1373,15 +1373,15 @@ void describe(
       // What the script sets up, what the body sets up, the call it ends
       // with, and the call shown, if another.
       for (const [setup, before, call, shown = call] of [
-        ["", "", "Sandbox.call(Solution.fib(10))"],
-        ["", "", "Sandbox.call!(Solution.fib(10))"],
-        ["require Sandbox, as: S", "", "S.call!(Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 1]", "", "call!(Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 3]", "", "call!(Solution, :fib, [0])"],
-        ["", "", "Solution.fib(10) |> Sandbox.call!()"],
+        ["", "", "Grader.call(Solution.fib(10))"],
+        ["", "", "Grader.call!(Solution.fib(10))"],
+        ["require Grader, as: S", "", "S.call!(Solution.fib(10))"],
+        ["import Grader, only: [call!: 1]", "", "call!(Solution.fib(10))"],
+        ["import Grader, only: [call!: 3]", "", "call!(Solution, :fib, [0])"],
+        ["", "", "Solution.fib(10) |> Grader.call!()"],
         ["require Helpers", "", "Helpers.fib()"],
-        ["", "require Sandbox, as: S", "S.call!(Solution.fib(10))"],
-        ["", "import Sandbox, only: [call!: 1]", "call!(Solution.fib(10))"],
+        ["", "require Grader, as: S", "S.call!(Solution.fib(10))"],
+        ["", "import Grader, only: [call!: 1]", "call!(Solution.fib(10))"],
         ["", "require Helpers", "Helpers.fib()"],
         ["require Helpers", "", "Helpers.aliased()", "S2.call!(Solution.fib(10))"],
       ] as const) {
@@ -1391,10 +1391,10 @@ void describe(
           fileName: "bare.exs",
           include: [helpers],
           source: `
-          require Sandbox
+          require Grader
           ${setup}
 
-          Sandbox.test "bare" do
+          Grader.test "bare" do
             ${before}
             ${call}
           end
@@ -1437,10 +1437,10 @@ void describe(
               },
             ],
             source: `
-            require Sandbox
+            require Grader
             require Counted
 
-            Sandbox.test "counted", max_score: 5 do
+            Grader.test "counted", max_score: 5 do
               Counted.expansions()
             end
             `,
@@ -1485,7 +1485,7 @@ void describe(
 
                   defmacro assert_id(x) do
                     quote do
-                      assert unquote(x) == Sandbox.call!(Solution.id(unquote(x)))
+                      assert unquote(x) == Grader.call!(Solution.id(unquote(x)))
                     end
                   end
                 end
@@ -1493,35 +1493,35 @@ void describe(
               },
             ],
             source: `
-            require Sandbox
+            require Grader
             require ExUnit.Assertions, as: A
             require Helpers
             require Imports
 
-            Sandbox.test "aliased" do
-              A.assert 1 == Sandbox.call!(Solution.id(1))
+            Grader.test "aliased" do
+              A.assert 1 == Grader.call!(Solution.id(1))
             end
 
-            Sandbox.test "piped" do
-              Sandbox.call!(Solution.id(1)) |> A.assert()
+            Grader.test "piped" do
+              Grader.call!(Solution.id(1)) |> A.assert()
             end
 
-            Sandbox.test "in a helper" do
+            Grader.test "in a helper" do
               Helpers.assert_id(1)
             end
 
-            Sandbox.test "in a helper that imports" do
-              Imports.assert_true(1 == Sandbox.call!(Solution.id(1)))
+            Grader.test "in a helper that imports" do
+              Imports.assert_true(1 == Grader.call!(Solution.id(1)))
             end
 
-            Sandbox.test "imported in the body" do
+            Grader.test "imported in the body" do
               import ExUnit.Assertions
-              assert 1 == Sandbox.call!(Solution.id(1))
+              assert 1 == Grader.call!(Solution.id(1))
             end
 
-            Sandbox.test "aliased in the body" do
+            Grader.test "aliased in the body" do
               require ExUnit.Assertions, as: B
-              B.assert 1 == Sandbox.call!(Solution.id(1))
+              B.assert 1 == Grader.call!(Solution.id(1))
             end
             `,
           },
@@ -1552,11 +1552,11 @@ void describe(
             fileName: "funs.exs",
             include: [],
             source: `
-            require Sandbox
+            require Grader
 
-            Sandbox.test "a fun in the arguments" do
+            Grader.test "a fun in the arguments" do
               secret = 42
-              {:ok, _} = Sandbox.call(Solution.id(%{check: fn x -> x == secret end}))
+              {:ok, _} = Grader.call(Solution.id(%{check: fn x -> x == secret end}))
             end
             `,
           },
@@ -1618,38 +1618,38 @@ void describe(
             ],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.transfer_structs([Point])
+            Grader.transfer_structs([Point])
 
-            Sandbox.test "structs" do
-              assert {:ok, set} = Sandbox.call(Solution.set())
+            Grader.test "structs" do
+              assert {:ok, set} = Grader.call(Solution.set())
               assert set == MapSet.new([1, 2])
-              assert {:ok, 2} == Sandbox.call(Solution.size(set))
-              assert {:ok, ~D[2026-12-05]} == Sandbox.call(Solution.date())
-              assert {:ok, 1..3//1} == Sandbox.call(Solution.range())
+              assert {:ok, 2} == Grader.call(Solution.size(set))
+              assert {:ok, ~D[2026-12-05]} == Grader.call(Solution.date())
+              assert {:ok, 1..3//1} == Grader.call(Solution.range())
 
               assert {:ok, %{~D[2026-12-05] => 1}} ==
-                       Sandbox.call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
+                       Grader.call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
 
               assert {:error, {:unsupported_struct, "Range"}} =
-                       Sandbox.call(Solution.bad_range())
+                       Grader.call(Solution.bad_range())
 
-              assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(Solution.point())
+              assert {:ok, %Point{x: 1, y: 2}} == Grader.call(Solution.point())
               # Defined in an included file, but not listed.
-              assert {:error, {:unsupported_struct, "Line"}} = Sandbox.call(Solution.line())
+              assert {:error, {:unsupported_struct, "Line"}} = Grader.call(Solution.line())
 
               assert {:error, {:unsupported_struct, "Point"}} =
-                       Sandbox.call(Solution.bad_point())
+                       Grader.call(Solution.bad_point())
 
               assert {:error, {:unsupported_struct, "ArgumentError"}} =
-                       Sandbox.call(Solution.exception())
+                       Grader.call(Solution.exception())
 
-              assert {:ok, %{__struct__: %Sandbox.UnknownAtom{}} = state} =
-                       Sandbox.call(Solution.state())
+              assert {:ok, %{__struct__: %Grader.UnknownAtom{}} = state} =
+                       Grader.call(Solution.state())
 
               refute is_struct(state)
-              assert inspect(state.__struct__) == "#Sandbox.UnknownAtom<Solution.State>"
+              assert inspect(state.__struct__) == "#Grader.UnknownAtom<Solution.State>"
             end
             `,
           },
@@ -1728,7 +1728,7 @@ void describe(
 
             defp reply(:handle_struct) do
               a = &{:"$a", Atom.to_string(&1)}
-              handle = %{a.(:__struct__) => a.(Sandbox.Handle), a.(:test) => "1", a.(:id) => 1}
+              handle = %{a.(:__struct__) => a.(Grader.Handle), a.(:owner) => 1, a.(:id) => 1}
               :erlang.term_to_binary({:ok, handle})
             end
 
@@ -1765,43 +1765,43 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
             # A struct the grader doesn't accept, which a submission can return as well.
-            Sandbox.test "handle struct" do
-              assert {:ok, :ok} = Sandbox.call(Solution.install())
+            Grader.test "handle struct" do
+              assert {:ok, :ok} = Grader.call(Solution.install())
 
-              assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
-                       Sandbox.call(Solution.handle_struct())
+              assert {:error, {:unsupported_struct, "Grader.Handle"}} =
+                       Grader.call(Solution.handle_struct())
 
-              assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(Solution.fine())
+              assert {:ok, [:ok, %Grader.Handle{id: 1}]} = Grader.call(Solution.fine())
 
               # A key that wouldn't arrive back as it was sent.
               assert_raise ArgumentError, ~r/invalid shape/, fn ->
-                Sandbox.call(Solution.fine(), return: %{make_ref() => :value})
+                Grader.call(Solution.fine(), return: %{make_ref() => :value})
               end
             end
 
             for fun <- ~w(${forged.join(" ")})a do
-              Sandbox.test "#{fun}" do
-                assert {:ok, :ok} = Sandbox.call(Solution.install())
-                assert {:error, :protocol_error} = Sandbox.call(Solution, fun, [])
+              Grader.test "#{fun}" do
+                assert {:ok, :ok} = Grader.call(Solution.install())
+                assert {:error, :protocol_error} = Grader.call(Solution, fun, [])
                 # The student VM is gone.
-                assert {:error, :protocol_error} = Sandbox.call(Solution.fine())
+                assert {:error, :protocol_error} = Grader.call(Solution.fine())
                 {:fail, "rejected"}
               end
             end
 
-            Sandbox.test "too_deep" do
-              assert {:ok, :ok} = Sandbox.call(Solution.install())
-              assert {:error, :protocol_error} = Sandbox.call(Solution.too_deep())
+            Grader.test "too_deep" do
+              assert {:ok, :ok} = Grader.call(Solution.install())
+              assert {:error, :protocol_error} = Grader.call(Solution.too_deep())
               {:fail, "rejected"}
             end
 
-            Sandbox.test "stream item" do
-              assert {:ok, :ok} = Sandbox.call(Solution.install())
-              assert {:ok, items} = Sandbox.call(Solution.stream(), return: {:stream, :value})
-              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(items) end
+            Grader.test "stream item" do
+              assert {:ok, :ok} = Grader.call(Solution.install())
+              assert {:ok, items} = Grader.call(Solution.stream(), return: {:stream, :value})
+              error = assert_raise Grader.StreamError, fn -> Enum.to_list(items) end
               assert error.reason == :protocol_error
               {:fail, "rejected"}
             end
@@ -1867,41 +1867,41 @@ void describe(
             include: [],
             source: `
             import ExUnit.Assertions
-            require Sandbox
+            require Grader
 
-            Sandbox.test "lazy enumeration" do
-              {:ok, handle} = Sandbox.call(Solution.items(), return: :handle)
-              {:ok, %{items: items}} = Sandbox.fetch(handle, %{items: {:stream, {:value, :handle}}})
-              assert {:ok, {0, 0}} = Sandbox.call(Solution.counts())
+            Grader.test "lazy enumeration" do
+              {:ok, handle} = Grader.call(Solution.items(), return: :handle)
+              {:ok, %{items: items}} = Grader.fetch(handle, %{items: {:stream, {:value, :handle}}})
+              assert {:ok, {0, 0}} = Grader.call(Solution.counts())
 
               assert [{0, kept}] = Enum.take(items, 1)
-              assert {:ok, {:kept, 0}} = Sandbox.fetch(kept)
-              assert {:ok, {1, 1}} = Sandbox.call(Solution.counts())
+              assert {:ok, {:kept, 0}} = Grader.fetch(kept)
+              assert {:ok, {1, 1}} = Grader.call(Solution.counts())
 
               assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
-              assert {:ok, {4, 2}} = Sandbox.call(Solution.counts())
+              assert {:ok, {4, 2}} = Grader.call(Solution.counts())
 
-              {:ok, %{items: invalid}} = Sandbox.fetch(handle, %{items: {:stream, [:value]}})
-              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
+              {:ok, %{items: invalid}} = Grader.fetch(handle, %{items: {:stream, [:value]}})
+              error = assert_raise Grader.StreamError, fn -> Enum.to_list(invalid) end
               assert {:shape_mismatch, _} = error.reason
-              assert {:ok, {5, 3}} = Sandbox.call(Solution.counts())
+              assert {:ok, {5, 3}} = Grader.call(Solution.counts())
             end
 
-            Sandbox.test "student budget", timeout: "850ms" do
-              {:ok, items} = Sandbox.call(Solution.slow_items(), return: {:stream, :value})
+            Grader.test "student budget", timeout: "850ms" do
+              {:ok, items} = Grader.call(Solution.slow_items(), return: {:stream, :value})
               Process.sleep(950)
               assert Enum.take(items, 1) == [1]
-              error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
+              error = assert_raise Grader.StreamError, fn -> Enum.take(items, 1) end
               assert error.reason == :timeout
               {:fail, "observed cumulative stream timeout"}
             end
 
-            Sandbox.test "stalled grader", grader_timeout: "1.5s" do
+            Grader.test "stalled grader", grader_timeout: "1.5s" do
               IO.puts("grader started")
               Process.sleep(:infinity)
             end
 
-            Sandbox.test "after a stalled grader" do
+            Grader.test "after a stalled grader" do
               :pass
             end
             `,

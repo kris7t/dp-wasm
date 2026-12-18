@@ -115,8 +115,8 @@ defmodule DpPopcorn.Student do
   # namespaces, existing or not. (Not a security boundary: once its code
   # runs, the submission can load what it likes into its own VM, which is
   # why nothing it sends is trusted. But no module of the runtime is replaced
-  # before then, and a clash, say with a module named Sandbox, is reported.)
-  @namespaces ["Elixir.DpPopcorn", "Elixir.Sandbox", "Elixir.DpGrader", "Elixir.Popcorn"]
+  # before then, and a clash, say with a module named Grader, is reported.)
+  @namespaces ["Elixir.DpPopcorn", "Elixir.Grader", "Elixir.DpGrader", "Elixir.Popcorn"]
 
   defp reserved?(mod, known?) do
     name = Atom.to_string(mod)

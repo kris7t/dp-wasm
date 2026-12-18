@@ -1,5 +1,5 @@
 /**
- * Translates between the `Sandbox` Elixir library's events and the grader
+ * Translates between the `Grader` Elixir library's events and the grader
  * protocol. Events arrive through Popcorn's `onEvent` as plain objects with
  * snake_case keys; replies go back to the requesting process with `trySend`.
  */

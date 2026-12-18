@@ -107,29 +107,29 @@ helper and Landlock (see the [README](../README.md#sandboxing-outside-docker)).
 
 ```elixir
 import ExUnit.Assertions
-require Sandbox
+require Grader
 
 # The top level runs once, when the grader is compiled; test bodies run for
 # each submission, with the values of the variables they use captured.
 for n <- [0, 1, 20] do
   expected = FibReference.fib(n) # a compile-only reference solution
 
-  Sandbox.test "fib(#{n})" do
-    assert ^expected = Sandbox.call!(Solution.fib(n))
+  Grader.test "fib(#{n})" do
+    assert ^expected = Grader.call!(Solution.fib(n))
   end
 end
 
-Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
+Grader.test "stack keeps its state", max_score: 2, timeout: "500ms" do
   # call! fails the test unless the call succeeds.
-  s = Sandbox.call!(Solution.new_stack(), return: :handle)
-  s = Sandbox.call!(Solution.push(s, 1), return: :handle)
-  s = Sandbox.call!(Solution.push(s, 2), return: :handle)
+  s = Grader.call!(Solution.new_stack(), return: :handle)
+  s = Grader.call!(Solution.push(s, 1), return: :handle)
+  s = Grader.call!(Solution.push(s, 2), return: :handle)
   # Keep the second element of the result in the student VM.
-  assert {2, _s} = Sandbox.call!(Solution.pop(s), return: {:value, :handle})
+  assert {2, _s} = Grader.call!(Solution.pop(s), return: {:value, :handle})
 end
 
-Sandbox.test "naturals is a lazy stream" do
-  naturals = Sandbox.call!(Solution.naturals(), return: {:stream, :value})
+Grader.test "naturals is a lazy stream" do
+  naturals = Grader.call!(Solution.naturals(), return: {:stream, :value})
   assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
@@ -143,7 +143,7 @@ student VM. Compile-only modules aren't part of the compiled grader, so a
 public grader contains the expected answers its tests need but not the
 reference solution; a run-time call into them is a compile error.
 
-`Sandbox.test name, opts do body end` registers a test. It works in loops
+`Grader.test name, opts do body end` registers a test. It works in loops
 and other top-level expressions, and in macros and functions the top level
 calls, e.g. from a compile-only file. The body runs for each submission, with
 the variables it uses captured at registration; these and the options must be
@@ -160,15 +160,15 @@ Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
 
 ### Calling the submission
 
-- **`Sandbox.call(Solution.fun(args), opts)`** calls the submission in the
+- **`Grader.call(Solution.fun(args), opts)`** calls the submission in the
   test's student VM and returns `{:ok, value}` or `{:error, reason}`.
-  `Sandbox.call(mod, fun, args, opts)` takes a computed function. Arguments
+  `Grader.call(mod, fun, args, opts)` takes a computed function. Arguments
   are data and handles of the same test; funs are rejected, because the
   submission could read their code and captured variables.
 - **`return:`** is the result's shape (below), `:value` by default.
-- **`Sandbox.fetch(handle, shape)`** transfers a kept value later, without
+- **`Grader.fetch(handle, shape)`** transfers a kept value later, without
   running student code.
-- **`Sandbox.call!` and `Sandbox.fetch!`** return the value, or fail the test
+- **`Grader.call!` and `Grader.fetch!`** return the value, or fail the test
   like a failed assertion, with feedback that describes the call and what it
   did instead (e.g. `Solution.fib(-1) raised ArgumentError: negative`).
 
@@ -215,16 +215,16 @@ references, ports or funs.
 
 A stream can be used with `Enum` and `Stream` inside the test; each traversal
 starts the student's enumerable anew, and halting it closes the student's side.
-A failing student stream raises `Sandbox.StreamError`.
+A failing student stream raises `Grader.StreamError`.
 
 Values transferred as data are decoded safely:
 
-- Atoms the grader doesn't know arrive as `%Sandbox.UnknownAtom{}`. A grader
+- Atoms the grader doesn't know arrive as `%Grader.UnknownAtom{}`. A grader
   can only expect atoms it mentions itself, so that is enough.
 - Pids, references, ports and funs become handles.
 - Structs are restored only for `MapSet`, `Range`, `Date`, `Time`,
   `NaiveDateTime` and `DateTime` (ISO calendar) with valid fields, and for
-  structs the grader script lists with `Sandbox.transfer_structs/1`, and only
+  structs the grader script lists with `Grader.transfer_structs/1`, and only
   with exactly their keys. Other structs of modules the grader knows fail the
   call with `{:unsupported_struct, name}`; those it doesn't know arrive as
   plain maps.
@@ -232,7 +232,7 @@ Values transferred as data are decoded safely:
   deep; a larger one fails the call with `:protocol_error`, with a detail
   that says so.
 
-`Sandbox.transfer_structs([Point])` at the top level of a grader script lets
+`Grader.transfer_structs([Point])` at the top level of a grader script lets
 transferred values contain `%Point{}`, defined in the grader script or an
 included file. Only the keys are checked: the fields hold whatever the
 submission put in them, and the grader VM runs the struct's protocol
@@ -256,10 +256,10 @@ string. The test scores zero with status `grader_error`, and its detail says
 where in the grader it happened. `dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
-`assert 55 = Sandbox.call!(Solution.fib(10))`. A bare match would raise
+`assert 55 = Grader.call!(Solution.fib(10))`. A bare match would raise
 `MatchError` when a submission returns something else, which reads as a
-mistake in the grader. A body that ends with a bare `Sandbox.call`,
-`Sandbox.fetch`, `Sandbox.call!` or `Sandbox.fetch!` doesn't compile, since it
+mistake in the grader. A body that ends with a bare `Grader.call`,
+`Grader.fetch`, `Grader.call!` or `Grader.fetch!` doesn't compile, since it
 would award the score whatever the submission returned.
 
 Award marks only for behaviour the grader observes through calls, never for

@@ -1,24 +1,24 @@
-defmodule Sandbox do
+defmodule Grader do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
   separate student VMs, one per test case. Use `call/2` and `fetch/2` to
   transfer values and enumerate any streams they return within the test, or
   `call!/2` and `fetch!/2` to fail the test unless they succeed.
 
-      require Sandbox
+      require Grader
 
-      Sandbox.test "fib(10)" do
-        assert 55 = Sandbox.call!(Solution.fib(10))
+      Grader.test "fib(10)" do
+        assert 55 = Grader.call!(Solution.fib(10))
       end
 
   All calls of a test run in one session in the test's student VM. A call's
-  result is transferred according to its shape (`Sandbox.Shape`): `:value`
+  result is transferred according to its shape (`Grader.Shape`): `:value`
   parts are sent to the grader, `:handle` parts stay in the student VM and
-  arrive as `Sandbox.Handle`s that later calls can take as arguments. Pids,
+  arrive as `Grader.Handle`s that later calls can take as arguments. Pids,
   references, ports and funs always stay in the student VM as handles.
 
   Transferred values are untrusted data. Atoms the grader VM doesn't know
-  arrive as `Sandbox.UnknownAtom`s, and maps with a struct name the grader
+  arrive as `Grader.UnknownAtom`s, and maps with a struct name the grader
   doesn't know as plain maps. Of the structs the grader knows, a transferred
   value can contain `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime` and
   `DateTime`, with valid fields, and those listed with `transfer_structs/1`;
@@ -26,7 +26,7 @@ defmodule Sandbox do
   """
 
   alias DpPopcorn.GraderContext
-  alias Sandbox.{Handle, Shape, Term}
+  alias Grader.{Handle, Shape, Term}
 
   @type reason ::
           {:raise, exception :: String.t(), message :: String.t()}
@@ -56,14 +56,14 @@ defmodule Sandbox do
 
   A grader script is compiled once per assignment, and its top level runs
   then: it decides which tests there are, e.g. with a reference solution from
-  the grader's compile-only files. Each `Sandbox.test` registers a test; only
+  the grader's compile-only files. Each `Grader.test` registers a test; only
   test bodies run when a submission is graded.
 
       for n <- [0, 1, 20] do
         expected = FibReference.fib(n)
 
-        Sandbox.test "fib(\#{n})" do
-          assert ^expected = Sandbox.call!(Solution.fib(n))
+        Grader.test "fib(\#{n})" do
+          assert ^expected = Grader.call!(Solution.fib(n))
         end
       end
 
@@ -72,20 +72,20 @@ defmodule Sandbox do
   values are captured then, and must be plain data (no pids, references,
   ports or funs).
 
-  `Sandbox.test` can be used at the top level of a grader script, in loops
+  `Grader.test` can be used at the top level of a grader script, in loops
   and other expressions there, and in macros and functions used there, e.g.
   from a compile-only file:
 
       defmodule FibTests do
         import ExUnit.Assertions
-        require Sandbox
+        require Grader
 
         def test_all(inputs) do
           for n <- inputs do
             expected = FibReference.fib(n)
 
-            Sandbox.test "fib(\#{n})" do
-              assert ^expected = Sandbox.call!(Solution.fib(n))
+            Grader.test "fib(\#{n})" do
+              assert ^expected = Grader.call!(Solution.fib(n))
             end
           end
         end
@@ -118,17 +118,17 @@ defmodule Sandbox do
       that returns, say, a student call's result or a comparison by mistake
       never awards credit.
     * A failed assertion scores zero, with its message as the feedback; so
-      does a student stream that fails (`Sandbox.StreamError`).
+      does a student stream that fails (`Grader.StreamError`).
     * Any other exception, throw or exit in the body is a mistake of the
       grader's: the test scores zero and is reported as a grader error, with
       where in the grader it happened. So check what the student VM returns
       with assertions: `call!/2` fails the test unless the call succeeds,
       and `assert` checks the value, binding as well:
-      `assert {2, s} = Sandbox.call!(Solution.pop(s), return: {:value, :handle})`,
+      `assert {2, s} = Grader.call!(Solution.pop(s), return: {:value, :handle})`,
       not a bare match, which would raise `MatchError` when a submission
       returns something else.
 
-  A body that ends with a bare `Sandbox.call` or `Sandbox.fetch` is a compile
+  A body that ends with a bare `Grader.call` or `Grader.fetch` is a compile
   error: it would award the score whatever the student VM returned. Its last
   expression is resolved as the compiler would: an alias, an import, a pipe
   or a helper macro that expands to such a call is caught too, and one that
@@ -152,15 +152,15 @@ defmodule Sandbox do
   """
   defmacro test(name, opts \\ [], do: body) do
     if match?([{:->, _, _} | _], body) do
-      raise ArgumentError, "Sandbox.test expects a plain do block"
+      raise ArgumentError, "Grader.test expects a plain do block"
     end
 
     # The variables of the surrounding code the body uses: their values when
     # the test is registered become arguments of the body's function. A list,
     # not a map: a macro's hygienic variable may share a name with another.
-    captured = Sandbox.Plan.captured(body, __CALLER__)
+    captured = Grader.Plan.captured(body, __CALLER__)
     values = Enum.map(captured, fn {name, _, _} = var -> {name, var} end)
-    callback = quote do: fn -> Sandbox.__result__(unquote(body)) end
+    callback = quote do: fn -> Grader.__result__(unquote(body)) end
 
     if __CALLER__.function == nil do
       top_level_test(name, opts, values, callback)
@@ -170,11 +170,11 @@ defmodule Sandbox do
       # if the function were a macro. So the function's module may be
       # compile-only, like a macro's.
       caller = __CALLER__
-      site = {caller.module, Sandbox.Plan.next_body(caller.module), caller.file, caller.line}
-      definition = Sandbox.Plan.definition(caller, values, callback)
+      site = {caller.module, Grader.Plan.next_body(caller.module), caller.file, caller.line}
+      definition = Grader.Plan.definition(caller, values, callback)
 
       quote do
-        Sandbox.Plan.register(
+        Grader.Plan.register(
           unquote(Macro.escape(site)),
           unquote(Macro.escape(definition)),
           unquote(name),
@@ -199,13 +199,13 @@ defmodule Sandbox do
             pattern: pattern,
             callback: callback
           ] do
-      body = Sandbox.Plan.register(__MODULE__, name, opts, values)
+      body = Grader.Plan.register(__MODULE__, name, opts, values)
       def unquote(body)(unquote(pattern)), do: unquote(callback)
     end
   end
 
   @doc false
-  # Runs a registered test (see Sandbox.Plan). A failed assertion, or a
+  # Runs a registered test (see Grader.Plan). A failed assertion, or a
   # student stream that failed, fails the test like `{:fail, message}`. Any
   # other exception (or throw, or exit) is the grader's: it should check what
   # the student VM returns with assertions, so the host reports it as a
@@ -261,7 +261,7 @@ defmodule Sandbox do
   # grader's own modules (its script and included files).
   defp grader_error(kind, reason, stacktrace) do
     {reason, stacktrace} = Exception.blame(kind, reason, stacktrace)
-    modules = Sandbox.Plan.modules()
+    modules = Grader.Plan.modules()
 
     frames =
       for {mod, _, _, _} = entry <- stacktrace, mod in modules do
@@ -290,7 +290,7 @@ defmodule Sandbox do
 
   # The body's last expression is checked where the compiler expands it, so
   # in its environment: with the imports, aliases and requires of the body
-  # before it too, not only those around `Sandbox.test` (see `ending/2`).
+  # before it too, not only those around `Grader.test` (see `ending/2`).
   @doc false
   defmacro __result__(expr) do
     case ending(expr, __CALLER__) do
@@ -298,7 +298,7 @@ defmodule Sandbox do
         raise ArgumentError,
               "a test ending with #{Macro.to_string(expr)} would award its score " <>
                 "whatever the student VM returns: assert on the result instead, e.g. " <>
-                "assert 55 = Sandbox.call!(Solution.fib(10))"
+                "assert 55 = Grader.call!(Solution.fib(10))"
 
       {:assertion, expanded} ->
         quote do
@@ -325,12 +325,12 @@ defmodule Sandbox do
   # it, wrapped in `__result__/1` again.
   defp ending({:__block__, meta, [_ | _] = exprs}, _env) do
     {exprs, [last]} = Enum.split(exprs, -1)
-    {:block, {:__block__, meta, exprs ++ [quote(do: Sandbox.__result__(unquote(last)))]}}
+    {:block, {:__block__, meta, exprs ++ [quote(do: Grader.__result__(unquote(last)))]}}
   end
 
   defp ending(expr, env) do
     cond do
-      calls?(expr, env, Sandbox, @student_calls) ->
+      calls?(expr, env, Grader, @student_calls) ->
         {:student_call, expr}
 
       calls?(expr, env, ExUnit.Assertions, @assertions) ->
@@ -374,12 +374,12 @@ defmodule Sandbox do
   @doc """
   Calls `Module.function(args...)` in the test's student VM:
 
-      assert {:ok, 55} = Sandbox.call(Solution.fib(10))
-      assert {:ok, s} = Sandbox.call(Solution.push(s, 1), return: :handle)
+      assert {:ok, 55} = Grader.call(Solution.fib(10))
+      assert {:ok, s} = Grader.call(Solution.push(s, 1), return: :handle)
 
   The call is written as a remote call, but it isn't made in the grader: the
   module, the function and the arguments are evaluated here, and the call is
-  made in the student VM. It expands to `call/4` (`Sandbox.call(Solution,
+  made in the student VM. It expands to `call/4` (`Grader.call(Solution,
   :fib, [10])`), which also takes a computed function name; see it for the
   arguments, options and result.
   """
@@ -387,13 +387,13 @@ defmodule Sandbox do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Sandbox.call(unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Grader.call(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Sandbox.call expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Sandbox.call/3 for a computed function)"
+              "Grader.call expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Grader.call/3 for a computed function)"
     end
   end
 
@@ -401,16 +401,16 @@ defmodule Sandbox do
   Calls `mod.fun(args...)` in the test's student VM.
 
   Arguments are sent as Erlang terms. Besides data, they may contain
-  `Sandbox.Handle`s of the same test. Funs are rejected (`ArgumentError`):
+  `Grader.Handle`s of the same test. Funs are rejected (`ArgumentError`):
   one would run grader code in the student VM, and its code and captured
   variables would be the submission's to read.
 
   ## Options
 
-    * `:return` - the shape of the result (`Sandbox.Shape`); defaults to `:value`.
+    * `:return` - the shape of the result (`Grader.Shape`); defaults to `:value`.
       Use `{:stream, element_shape}` for a lazy stream. Enumerating it starts a
       traversal of the student enumerable and transfers each element on demand.
-      Errors during enumeration raise `Sandbox.StreamError`.
+      Errors during enumeration raise `Grader.StreamError`.
 
   After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` (a reply
   over the size or transfer limits, or one that isn't a reply to the call,
@@ -440,7 +440,7 @@ defmodule Sandbox do
   @doc """
   Lets transferred values contain the structs of `modules`: call it at the
   top level of a grader script, with modules from its included files (or the
-  script itself), e.g. `Sandbox.transfer_structs([Point])`.
+  script itself), e.g. `Grader.transfer_structs([Point])`.
 
   A struct is restored only with exactly its keys, but its fields are the
   submission's: the grader VM runs the struct's protocol implementations,
@@ -448,15 +448,15 @@ defmodule Sandbox do
   structs whose implementations handle any data in their fields.
   """
   @spec transfer_structs([module()]) :: :ok
-  def transfer_structs(modules), do: Sandbox.Plan.transfer_structs(modules)
+  def transfer_structs(modules), do: Grader.Plan.transfer_structs(modules)
 
   @doc """
   Like `call/2`, but returns the result's value, and fails the test (as a
   failed assertion) unless the call succeeded:
 
-      count = Sandbox.call!(Solution.increment(pid))
+      count = Grader.call!(Solution.increment(pid))
 
-  is `assert {:ok, count} = Sandbox.call(Solution.increment(pid))`, with
+  is `assert {:ok, count} = Grader.call(Solution.increment(pid))`, with
   feedback that says what the call did instead, e.g. "Solution.fib(-1)
   raised ArgumentError: negative". Like a bare `call`, a test can't end with
   it: assert on its value.
@@ -465,13 +465,13 @@ defmodule Sandbox do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Sandbox.call!(unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Grader.call!(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Sandbox.call! expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Sandbox.call!/3 for a computed function)"
+              "Grader.call! expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Grader.call!/3 for a computed function)"
     end
   end
 
@@ -548,7 +548,7 @@ defmodule Sandbox do
   end
 
   # Sends a request to the student VM, and decodes its reply as `expected`
-  # (see `Sandbox.Term.decode/3`).
+  # (see `Grader.Term.decode/3`).
   defp request(run, owner, request, expected) do
     payload = request |> :erlang.term_to_binary() |> Base.encode64()
 

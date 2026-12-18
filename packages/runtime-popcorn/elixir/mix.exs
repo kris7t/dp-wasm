@@ -2,7 +2,7 @@ defmodule DpPopcorn.MixProject do
   use Mix.Project
 
   # Runs inside Popcorn's Wasm VM: both as the student-side stub (compile,
-  # load, call) and as the grader library (`Sandbox`).
+  # load, call) and as the grader library (`Grader`).
   def project do
     [
       app: :dp_popcorn,

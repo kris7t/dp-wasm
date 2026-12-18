@@ -1,4 +1,4 @@
-defmodule Sandbox.Handle do
+defmodule Grader.Handle do
   @moduledoc """
   A value kept in the student VM: the result (or part of a result) of a call
   made with the `:handle` shape, or a pid, reference, port or
@@ -13,6 +13,6 @@ defmodule Sandbox.Handle do
   @opaque t :: %__MODULE__{owner: pos_integer(), id: pos_integer()}
 
   defimpl Inspect do
-    def inspect(%Sandbox.Handle{id: id}, _opts), do: "#Sandbox.Handle<#{id}>"
+    def inspect(%Grader.Handle{id: id}, _opts), do: "#Grader.Handle<#{id}>"
   end
 end

@@ -149,17 +149,17 @@ defmodule DpPopcorn.Server do
     loaded = for {mod, _} <- modules, do: mod
 
     for mod <- apply(DpGrader.Script, :__structs__, []), mod not in loaded do
-      "Sandbox.transfer_structs/1: #{inspect(mod)} isn't defined in the grader script " <>
+      "Grader.transfer_structs/1: #{inspect(mod)} isn't defined in the grader script " <>
         "or its included files (compile-only modules aren't loaded when tests run)"
     end
   end
 
   # The script becomes the body of a module: its top level runs now, once,
-  # registering its tests, which run for each submission (see Sandbox.Plan).
+  # registering its tests, which run for each submission (see Grader.Plan).
   defp compile_script(source, file) do
     source
     |> Code.string_to_quoted!(file: file, columns: true)
-    |> Sandbox.Plan.compile(DpGrader.Script, file)
+    |> Grader.Plan.compile(DpGrader.Script, file)
   end
 
   @loaded_grader {__MODULE__, :loaded_grader}
@@ -199,8 +199,8 @@ defmodule DpPopcorn.Server do
 
       loaded = for {mod, _} <- modules, do: mod
       # Defined by the artifact, so not known when this module is compiled.
-      Sandbox.Term.allow_structs(apply(DpGrader.Script, :__structs__, []))
-      Sandbox.Plan.loaded(loaded)
+      Grader.Term.allow_structs(apply(DpGrader.Script, :__structs__, []))
+      Grader.Plan.loaded(loaded)
       :persistent_term.put(@loaded_grader, hash)
     end
 

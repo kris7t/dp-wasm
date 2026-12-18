@@ -1,4 +1,4 @@
-defmodule Sandbox.Shape do
+defmodule Grader.Shape do
   @moduledoc """
   Result shapes: which parts of a call's result are transferred to the
   grader (`:value`), kept in the student VM (`:handle`) or dropped (`:ignore`).
@@ -42,7 +42,7 @@ defmodule Sandbox.Shape do
   defp key?(key) when is_tuple(key), do: key |> Tuple.to_list() |> Enum.all?(&key?/1)
 
   defp key?(key) when is_map(key) do
-    (not is_struct(key) or Sandbox.Term.restored_struct?(key)) and
+    (not is_struct(key) or Grader.Term.restored_struct?(key)) and
       Enum.all?(:maps.to_list(key), fn {k, v} -> key?(k) and key?(v) end)
   end
 

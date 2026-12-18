@@ -3,7 +3,7 @@ defmodule DpPopcorn.TransferTest do
   use ExUnitProperties
 
   alias DpPopcorn.Transfer
-  alias Sandbox.{Handle, Shape, Term, UnknownAtom}
+  alias Grader.{Handle, Shape, Term, UnknownAtom}
 
   @owner 1
 

@@ -5,7 +5,7 @@ defmodule DpPopcorn.Transfer do
   grader can always decode them with `[:safe]`:
 
     * every atom becomes `{:"$a", name}`; the grader restores atoms it
-      knows and represents the others as `Sandbox.UnknownAtom`,
+      knows and represents the others as `Grader.UnknownAtom`,
     * pids, references, ports and funs are kept and become handles,
     * a handle is `{:"$h", id}`,
     * a stream source is `{:"$s", id}`.
@@ -47,12 +47,12 @@ defmodule DpPopcorn.Transfer do
   end
 
   @doc """
-  Replaces `Sandbox.Handle`s in call arguments with the kept values, and
-  `Sandbox.UnknownAtom`s with the atoms they stand for.
+  Replaces `Grader.Handle`s in call arguments with the kept values, and
+  `Grader.UnknownAtom`s with the atoms they stand for.
   """
   @spec resolve(term(), table()) :: term()
-  def resolve(%{__struct__: Sandbox.Handle, id: id}, table), do: lookup(table, id)
-  def resolve(%{__struct__: Sandbox.UnknownAtom, name: name}, _table), do: String.to_atom(name)
+  def resolve(%{__struct__: Grader.Handle, id: id}, table), do: lookup(table, id)
+  def resolve(%{__struct__: Grader.UnknownAtom, name: name}, _table), do: String.to_atom(name)
   def resolve([h | t], table), do: [resolve(h, table) | resolve(t, table)]
 
   def resolve(t, table) when is_tuple(t),

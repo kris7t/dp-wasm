@@ -2,11 +2,11 @@
 # assignment.json). It is compiled into the graders, never into the student VM.
 defmodule FibChecks do
   import ExUnit.Assertions
-  require Sandbox
+  require Grader
 
   @doc "Checks `Solution.fib(n)` against the expected answer; the test's result."
   def check_fib(n, expected) do
-    assert ^expected = Sandbox.call!(Solution.fib(n))
+    assert ^expected = Grader.call!(Solution.fib(n))
     :pass
   end
 end
