@@ -165,21 +165,38 @@ defmodule DpPopcorn.Server do
   @loaded_grader {__MODULE__, :loaded_grader}
 
   defp grade(leader, index, run) do
+    runner = self()
+    token = make_ref()
+
     {pid, ref} =
       spawn_monitor(fn ->
-        GraderContext.enter(leader, run)
+        GraderContext.enter(leader, run, runner, token)
         # Defined by the artifact, so not known when this module is compiled.
         apply(DpGrader.Script, :run_test, [index])
       end)
 
     try do
       receive do
-        {:DOWN, ^ref, :process, ^pid, :normal} ->
+        {:grader_verdict, ^token, source, result} ->
+          GraderContext.leave(leader, pid, run)
+
+          if source != pid, do: Process.exit(pid, :kill)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _} -> :ok
+          end
+
+          Grader.end_test(run, result)
           %{ok: true}
+
+        {:DOWN, ^ref, :process, ^pid, :normal} ->
+          %{ok: false, error: "the test returned without a verdict"}
 
         {:DOWN, ^ref, :process, ^pid, reason} ->
           %{ok: false, error: Exception.format_exit(reason)}
       end
+    catch
+      kind, reason -> %{ok: false, error: Exception.format(kind, reason, __STACKTRACE__)}
     after
       GraderContext.leave(leader, pid, run)
     end

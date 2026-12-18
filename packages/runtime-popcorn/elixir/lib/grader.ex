@@ -5,6 +5,7 @@ defmodule Grader do
   transfer values and enumerate any streams they return within the test, or
   `call!/2` and `fetch!/2` to fail the test unless they succeed.
 
+      import Grader.Assertions
       require Grader
 
       Grader.test "fib(10)" do
@@ -108,8 +109,8 @@ defmodule Grader do
       and the like) passes, with the full score, if it completes.
     * Otherwise, the body returns `:pass` to pass with the full score,
       `{:score, score}` or `{:score, score, feedback}` for partial credit,
-      and `:fail` or `{:fail, feedback}` to fail with none, with a string as
-      the feedback. Scores are exact to a millionth of a point: a score is
+      and `:fail` or `{:fail, feedback}` to fail with none, with a string or
+      `nil` as the feedback. Scores are exact to a millionth of a point: a score is
       clamped to `0..max_score` and rounded to one, so `1 - 0.9` scores
       0.1, and passes the test if it is then `:max_score`. The verdict isn't
       inferred from the score: a test with a `:max_score` of 0 passes or
@@ -118,7 +119,9 @@ defmodule Grader do
       that returns, say, a student call's result or a comparison by mistake
       never awards credit.
     * A failed assertion scores zero, with its message as the feedback; so
-      does a student stream that fails (`Grader.StreamError`).
+      does a student stream that fails (`Grader.StreamError`). Import
+      `Grader.Assertions` for assertions that can also take a verdict as
+      their failure action. Use `finish_test/1` to award a verdict early.
     * Any other exception, throw or exit in the body is a mistake of the
       grader's: the test scores zero and is reported as a grader error, with
       where in the grader it happened. So check what the student VM returns
@@ -214,31 +217,50 @@ defmodule Grader do
   def run_test(index, fun) when is_function(fun, 0) do
     {run, _owner} = GraderContext.current!()
     begin_test(run, index)
-    {outcome, feedback} = outcome(fun)
-    end_test(run, outcome, feedback)
+    GraderContext.report(outcome(fun, GraderContext.token!()))
   end
 
-  # How running a test ended (see `end_test/3`), and the feedback, if any.
-  defp outcome(fun) do
-    case fun.() do
-      :pass ->
-        {:pass, nil}
+  @doc """
+  Finishes the current test immediately with a verdict, using the same
+  verdict terms as a test body. A process belonging to the test can finish
+  it as well. Use `{:fail, nil}` or `{:score, score, nil}` to omit
+  feedback.
+  """
+  def finish_test(verdict), do: finish(verdict, nil)
 
-      :fail ->
-        {:fail, nil}
+  @doc false
+  def __finish_assertion__(verdict, diagnostic), do: finish(verdict, diagnostic)
 
-      # Checked here, so that a malformed result is a grader error too.
-      {:fail, feedback} when is_binary(feedback) ->
-        {:fail, feedback}
+  defp finish(verdict, diagnostic) do
+    case verdict_result(verdict, diagnostic) do
+      {:ok, result} -> GraderContext.finish(result)
+      :error -> raise ArgumentError, not_a_result(verdict)
+    end
+  end
 
-      {:score, score} when is_number(score) ->
-        {{:score, score}, nil}
+  defp verdict_result(:pass, _diagnostic), do: {:ok, {:pass, nil}}
+  defp verdict_result(:fail, diagnostic), do: {:ok, {:fail, diagnostic && diagnostic.()}}
 
-      {:score, score, feedback} when is_number(score) and is_binary(feedback) ->
-        {{:score, score}, feedback}
+  defp verdict_result({:fail, feedback}, _diagnostic)
+       when is_binary(feedback) or is_nil(feedback),
+       do: {:ok, {:fail, feedback}}
 
-      other ->
-        {{:grader_error, not_a_result(other)}, nil}
+  defp verdict_result({:score, score}, diagnostic) when is_number(score),
+    do: {:ok, {{:score, score}, diagnostic && diagnostic.()}}
+
+  defp verdict_result({:score, score, feedback}, _diagnostic)
+       when is_number(score) and (is_binary(feedback) or is_nil(feedback)),
+       do: {:ok, {{:score, score}, feedback}}
+
+  defp verdict_result(_, _), do: :error
+
+  # How running a test ended (see `end_test/2`), and the feedback, if any.
+  defp outcome(fun, token) do
+    value = fun.()
+
+    case verdict_result(value, nil) do
+      {:ok, result} -> result
+      :error -> {{:grader_error, not_a_result(value)}, nil}
     end
   rescue
     error in [ExUnit.AssertionError, StreamError] ->
@@ -247,6 +269,7 @@ defmodule Grader do
     error ->
       {{:grader_error, grader_error(:error, error, __STACKTRACE__)}, nil}
   catch
+    :throw, {GraderContext, ^token, result} -> result
     kind, reason -> {{:grader_error, grader_error(kind, reason, __STACKTRACE__)}, nil}
   end
 
@@ -254,7 +277,7 @@ defmodule Grader do
     "the test returned #{inspect(value, limit: 10, printable_limit: 200)}, which is not a " <>
       "result: end it with an assertion, or return :pass, :fail, {:fail, feedback}, " <>
       "{:score, score} or {:score, score, feedback}, with a number as the score and a " <>
-      "string as the feedback"
+      "string or nil as the feedback"
   end
 
   # The exception, and where in the grader it happened: the frames of the
@@ -333,7 +356,8 @@ defmodule Grader do
       calls?(expr, env, Grader, @student_calls) ->
         {:student_call, expr}
 
-      calls?(expr, env, ExUnit.Assertions, @assertions) ->
+      calls?(expr, env, ExUnit.Assertions, @assertions) or
+          calls?(expr, env, Grader.Assertions, @assertions) ->
         {:assertion, expr}
 
       true ->
@@ -593,8 +617,9 @@ defmodule Grader do
   # Ends a test case: passed, failed, with a score (clamped by the host to
   # `[0, max_score]`, a pass if it reaches the maximum), or with an error of
   # the grader's.
-  defp end_test(run, outcome, feedback)
-       when is_binary(feedback) or feedback == nil do
+  @doc false
+  def end_test(run, {outcome, feedback})
+      when is_binary(feedback) or feedback == nil do
     request =
       %{type: "endTest", outcome: encode_outcome(outcome)}
       |> put_present(:feedback, feedback)

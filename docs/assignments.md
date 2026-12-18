@@ -106,7 +106,7 @@ helper and Landlock (see the [README](../README.md#sandboxing-outside-docker)).
 ## Elixir graders
 
 ```elixir
-import ExUnit.Assertions
+import Grader.Assertions
 require Grader
 
 # The top level runs once, when the grader is compiled; test bodies run for
@@ -247,13 +247,46 @@ A test only scores what its body awards:
   gets the full score if it completes.
 - Otherwise the body returns `:pass` (full score), `{:score, n}` or
   `{:score, n, feedback}` (partial credit), or `:fail` or `{:fail, feedback}`.
-- A failed assertion, or a failing student stream, scores zero with its message
-  as feedback.
+- By default, a failed assertion or a failing student stream scores zero
+  with its message as feedback.
 
-**Anything else is a grader error**: another exception, throw or exit, any
-other return value (`true` and `false` included), or feedback that isn't a
-string. The test scores zero with status `grader_error`, and its detail says
-where in the grader it happened. `dp-grade` flags grader errors for review.
+Import `Grader.Assertions` for the ExUnit-style assertion API with grading
+actions. The usual one-argument assertions and refutations work as in
+ExUnit. Match assertions with a message or verdict also preserve bindings.
+For example:
+
+```elixir
+Grader.test "solve and validate", max_score: 2 do
+  assert {:ok, solution} = Grader.call(Solution.solve(input)), "Could not solve."
+  assert valid_structure?(solution), {:score, 1, "Invalid structure."}
+  assert solution == expected
+end
+```
+
+An assertion's failure action may be a feedback string (zero credit) or
+a verdict term. A bare `:fail` or `{:score, score}` uses the assertion's
+diagnostic as feedback, while `{:fail, nil}` and
+`{:score, score, nil}` suppress feedback. The action finishes the test
+immediately, and macro forms evaluate it only when their check fails.
+The receive assertions and delta checks accept the action in their usual
+message argument. Use `assert_raise(exception, fun, action)` or
+`assert_raise(exception, expected_message, fun, action)` for a
+graded exception assertion. The ordinary `ExUnit.Assertions` API also
+remains available.
+
+`Grader.finish_test(verdict)` finishes the test immediately from ordinary
+grader code. A grading assertion or early verdict in a child process
+belonging to the test also finishes the test. The first verdict received
+by the runner decides the test, and the runner stops the test's execution
+process when a child finishes it.
+Terminal student VM failures keep their recorded status and zero score.
+An early verdict in the test's execution process unwinds it via a throw,
+so a catch-all handler can intercept it.
+
+Other uncaught exceptions, throws and exits, unsupported test return
+values (including `true` and `false`), and invalid feedback produce
+status `grader_error` and a score of zero. The test's detail says where
+in the grader it happened. `dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
 `assert 55 = Grader.call!(Solution.fib(10))`. A bare match would raise

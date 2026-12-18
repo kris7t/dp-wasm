@@ -4,28 +4,71 @@ defmodule DpPopcorn.GraderContext do
   # The runner owns this table. One test is open in a grader VM at a time.
   def init, do: :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true])
 
-  def enter(leader, run) do
+  def enter(leader, run, runner, token) do
     Process.group_leader(self(), leader)
     owner = System.unique_integer([:positive])
-    :ets.insert(__MODULE__, {:test, leader, self(), run, owner})
+    :ets.insert(__MODULE__, {:test, leader, self(), run, owner, runner, token})
   end
 
-  def leave(leader, pid, run), do: :ets.match_delete(__MODULE__, {:test, leader, pid, run, :_})
+  def leave(leader, pid, run),
+    do: :ets.match_delete(__MODULE__, {:test, leader, pid, run, :_, :_, :_})
 
   def current! do
-    case :ets.lookup(__MODULE__, :test) do
-      [{:test, leader, pid, run, owner}] ->
+    {:test, _, _, run, owner, _, _} = context!()
+    {run, owner}
+  end
+
+  def active?, do: context() != nil
+
+  def token! do
+    {:test, _, _, _, _, _, token} = context!()
+    token
+  end
+
+  def report(result) do
+    {:test, _, _, _, _, runner, token} = context!()
+    send(runner, {:grader_verdict, token, self(), result})
+    :ok
+  end
+
+  def finish(result) do
+    {:test, _, pid, _, _, runner, token} =
+      context() ||
+        raise ArgumentError, "a verdict requires a process belonging to an open Grader.test"
+
+    if pid == self() do
+      # Unwind the test's own process, including its after blocks.
+      throw({__MODULE__, token, result})
+    else
+      # A child cannot throw into its parent. Report the verdict to the
+      # runner and wait for it to stop the test. In particular a linked
+      # task must not exit before the runner has received its verdict.
+      ref = Process.monitor(runner)
+      send(runner, {:grader_verdict, token, self(), result})
+
+      receive do
+        {:DOWN, ^ref, :process, ^runner, _} -> exit(:normal)
+      end
+    end
+  end
+
+  defp context!, do: context() || no_test!()
+
+  defp context do
+    lookup =
+      if :ets.whereis(__MODULE__) == :undefined, do: [], else: :ets.lookup(__MODULE__, :test)
+
+    case lookup do
+      [{:test, leader, pid, _, _, _, _} = test] ->
         # An existing Task.Supervisor starts tasks under its own group leader.
         # Elixir records the initiating process in those tasks' caller chain.
         if self() == pid or Process.group_leader() == leader or
              pid in Process.get(:"$callers", []) do
-          {run, owner}
-        else
-          no_test!()
+          test
         end
 
       [] ->
-        no_test!()
+        nil
     end
   end
 

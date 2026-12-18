@@ -924,6 +924,149 @@ void describe(
       assert.match(bug?.detail ?? "", /\n {4}results\.exs:\d+: /);
     });
 
+    void it("accepts grading assertions with bindings, verdicts and feedback", async () => {
+      const spec = jobSpec(
+        assignment,
+        "grading-assertions",
+        "defmodule Solution do\n  def id(x), do: x\n  def hang, do: hang()\nend\n",
+      );
+      const result = await runJob(pool, {
+        ...spec,
+        isolation: { ...spec.isolation, grader: "none" },
+        graders: [
+          {
+            kind: "source" as const,
+            name: "grading-assertions",
+            fileName: "assertions.exs",
+            include: [],
+            source: `
+            import Grader.Assertions
+            require Grader
+            require ExUnit.Assertions
+
+            Grader.test "binds with feedback" do
+              assert {:ok, value} = Grader.call(Solution.id(42)), "Wrong shape"
+              assert value == 42
+            end
+
+            Grader.test "message mismatch" do
+              assert {:ok, 2} = Grader.call(Solution.id(1)), "Wrong answer."
+              raise "unreachable"
+            end
+
+            Grader.test "partial credit", max_score: 2 do
+              assert {:ok, 2} = Grader.call(Solution.id(1)), {:score, 1, "First part correct."}
+              raise "unreachable"
+            end
+
+            Grader.test "partial credit diagnostic", max_score: 2 do
+              assert {:ok, 2} = Grader.call(Solution.id(1)), {:score, 1}
+            end
+
+            Grader.test "silent" do
+              refute match?({:ok, _}, Grader.call(Solution.id(42))), {:fail, nil}
+            end
+
+            Grader.test "receive binds" do
+              send(self(), {:answer, 42})
+              assert_received {:answer, value}, "No answer"
+              assert value == 42
+            end
+
+            Grader.test "receive failure", max_score: 2 do
+              assert_receive :answer, 0, {:score, 1, "No message."}
+            end
+
+            Grader.test "assert_raise action", max_score: 2 do
+              assert_raise ArgumentError, fn -> :ok end, {:score, 1, "No exception."}
+            end
+
+            Grader.test "linked child verdict", max_score: 2 do
+              Task.async(fn -> assert false, {:score, 1, "Task failed."} end)
+              |> Task.await(:infinity)
+              raise "unreachable"
+            end
+
+            Grader.test "unlinked child verdict" do
+              spawn(fn -> assert false, "Child failed." end)
+              receive do
+                :unreachable -> :pass
+              end
+            end
+
+            Grader.test "nested assertion" do
+              assert ExUnit.Assertions.assert(false), {:score, 1, "Wrong feedback"}
+            end
+
+            Grader.test "grader error" do
+              assert raise("grader bug"), {:score, 1}
+            end
+
+            Grader.test "early verdict", max_score: 2 do
+              Grader.finish_test({:score, 1, "Done."})
+              raise "unreachable"
+            end
+
+            Grader.test "full score feedback", max_score: 2 do
+              assert false, {:score, 2, "Full credit."}
+            end
+
+            Grader.test "student timeout", timeout: "200ms", max_score: 2 do
+              assert {:ok, _} = Grader.call(Solution.hang()), {:score, 1, "Too slow."}
+            end
+
+            Grader.test "next test" do
+              assert {:ok, 42} = Grader.call(Solution.id(42))
+            end
+
+            Grader.test "silent partial credit", max_score: 2 do
+              assert false, {:score, 1, nil}
+            end
+            `,
+          },
+        ],
+      });
+
+      assert.deepEqual(
+        result.tests.map(({ name, status, score }) => [name, status, score]),
+        [
+          ["binds with feedback", "passed", 1],
+          ["message mismatch", "failed", 0],
+          ["partial credit", "failed", 1],
+          ["partial credit diagnostic", "failed", 1],
+          ["silent", "failed", 0],
+          ["receive binds", "passed", 1],
+          ["receive failure", "failed", 1],
+          ["assert_raise action", "failed", 1],
+          ["linked child verdict", "failed", 1],
+          ["unlinked child verdict", "failed", 0],
+          ["nested assertion", "failed", 0],
+          ["grader error", "grader_error", 0],
+          ["early verdict", "failed", 1],
+          ["full score feedback", "passed", 2],
+          ["student timeout", "timeout", 0],
+          ["next test", "passed", 1],
+          ["silent partial credit", "failed", 1],
+        ],
+        JSON.stringify(result.tests),
+      );
+      const feedback = result.tests.map((test) => test.feedback);
+      assert.equal(feedback[1], "Wrong answer.");
+      assert.equal(feedback[2], "First part correct.");
+      assert.match(feedback[3] ?? "", /match \(=\) failed/);
+      assert.equal(feedback[4], undefined);
+      assert.equal(feedback[6], "No message.");
+      assert.equal(feedback[7], "No exception.");
+      assert.equal(feedback[8], "Task failed.");
+      assert.equal(feedback[9], "Child failed.");
+      assert.match(feedback[10] ?? "", /Expected truthy, got false/);
+      assert.match(result.tests[11]?.detail ?? "", /grader bug/);
+      assert.equal(feedback[12], "Done.");
+      assert.equal(feedback[13], "Full credit.");
+      assert.equal(feedback[14], "Too slow.");
+      assert.equal(feedback[16], undefined);
+    });
+
     void it("shares the current test with child processes and expires it between runs", async () => {
       const source = `
       defmodule Solution do
