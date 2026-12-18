@@ -4,8 +4,10 @@ import * as z from "zod";
 
 import type { SwiplBridgeModule } from "./foreign-bridge.ts";
 
-const NODE_LIMIT = 4096;
-const DEPTH_LIMIT = 64;
+// Match the Elixir transfer limits. A list has elements and a tail at the
+// same depth, and a dict has a tag and key/value children.
+const NODE_LIMIT = 1_000_000;
+const DEPTH_LIMIT = 10_000;
 // A verdict can have explicit feedback, fallback text and a diagnostic.
 // Allow two UTF-16 units per Prolog character and six JSON bytes per unit.
 const RESULT_BYTES = 3 * MAX_TEXT * 2 * 6 + 256;
@@ -22,7 +24,28 @@ const ValueToken = z.union([
   z.tuple([z.literal("string"), Text]),
   z.tuple([z.literal("number"), Text]),
   z.tuple([z.literal("atom"), Text]),
-  z.tuple([z.literal("compound"), Text, z.int().min(1).max(64)]),
+  z.tuple([
+    z.literal("compound"),
+    Text,
+    z
+      .int()
+      .nonnegative()
+      .max(NODE_LIMIT - 1),
+  ]),
+  z.tuple([
+    z.literal("list"),
+    z
+      .int()
+      .positive()
+      .max(NODE_LIMIT - 2),
+  ]),
+  z.tuple([
+    z.literal("dict"),
+    z
+      .int()
+      .nonnegative()
+      .max((NODE_LIMIT - 2) / 2),
+  ]),
 ]);
 type ValueToken = z.infer<typeof ValueToken>;
 const GoalToken = z.union([ValueToken, z.tuple([z.literal("ref"), Slot, Id])]);
@@ -37,18 +60,33 @@ function termShape(tokens: GoalToken[]): boolean {
     while (remaining.at(-1) === 0) remaining.pop();
     const depth = remaining.length;
     const count = remaining[depth - 1];
-    if (count === undefined || depth > DEPTH_LIMIT) return false;
+    if (count === undefined || depth - 1 > DEPTH_LIMIT) return false;
     remaining[depth - 1] = count - 1;
-    if (token[0] === "compound") remaining.push(token[2]);
+    const children = childCount(token);
+    if (children > 0) remaining.push(children);
   }
   return remaining.every((count) => count === 0);
+}
+
+function childCount(token: GoalToken): number {
+  switch (token[0]) {
+    case "compound":
+      return token[2];
+    case "list":
+      return token[1] + 1;
+    case "dict":
+      return 2 * token[1] + 1;
+    default:
+      return 0;
+  }
 }
 
 const Slots = z.array(z.tuple([Slot, z.enum(["value", "live", "detached"])])).max(NODE_LIMIT);
 type Slots = z.infer<typeof Slots>;
 
 function checkSlots(tokens: GoalToken[], slots: Slots): boolean {
-  const vars = new Set(tokens.flatMap((token) => (token[0] === "var" ? [token[1]] : [])));
+  const vars = new Set<number>();
+  for (const token of tokens) if (token[0] === "var") vars.add(token[1]);
   return slots.every(([id]) => vars.delete(id));
 }
 
@@ -56,7 +94,8 @@ const Request = z.union([
   z
     .tuple([z.literal("open"), Goal, Slots, z.array(Id).max(NODE_LIMIT)])
     .refine(([, goal, slots, groups]) => {
-      const inputs = new Set(goal.flatMap((token) => (token[0] === "ref" ? [token[1]] : [])));
+      const inputs = new Set<number>();
+      for (const token of goal) if (token[0] === "ref") inputs.add(token[1]);
       return (
         groups.every((_, index) => inputs.delete(index)) &&
         inputs.size === 0 &&
@@ -202,22 +241,19 @@ function answerShape(slots: Slots): AnswerShape {
 
 /** Counts the elements of the prefix-encoded Prolog list of bindings. */
 function bindingCount(tokens: ValueToken[]): number | undefined {
-  let index = 0;
-  let count = 0;
-  for (;;) {
-    const list = tokens[index++];
-    if (list?.[0] === "nil") return count;
-    if (list?.[0] !== "compound" || list[1] !== "[|]" || list[2] !== 2) return undefined;
-    // Skip one complete element. The term schema has already checked its structure.
-    let remaining = 1;
-    while (remaining > 0) {
-      const token = tokens[index++];
-      if (token === undefined) return undefined;
-      remaining -= 1;
-      if (token[0] === "compound") remaining += token[2];
-    }
-    count += 1;
+  const list = tokens[0];
+  if (list?.[0] === "nil") return 0;
+  if (list?.[0] !== "list") return undefined;
+  // Skip all elements and verify that the remaining tail is nil. A tail
+  // could itself have children, so checking just the last token is insufficient.
+  let index = 1;
+  let remaining = list[1];
+  while (remaining > 0) {
+    const token = tokens[index++];
+    if (token === undefined) return undefined;
+    remaining += childCount(token) - 1;
   }
+  return index === tokens.length - 1 && tokens[index]?.[0] === "nil" ? list[1] : undefined;
 }
 
 function checkReply(request: Request, reply: Reply, state: Session): void {

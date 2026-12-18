@@ -375,6 +375,19 @@ The bridge reports a student term that cannot be copied by value as
 constrained variable, request it as a handle or compute an ordinary value in
 the student VM and transfer that value.
 
+A transferred term can contain at most 1,000,000 terms, nested at most
+10,000 levels deep, including the elements and tail of a list and the tag,
+keys and values of a dict. A larger term yields a term transfer error.
+Flat lists occupy one nesting level. The assignment's payload and VM
+memory limits still apply.
+
+Dicts with known atom names in their keys and tag are restored as ordinary
+Prolog dicts. Unknown atom names are represented by `'$dp_unknown_atom'(Text)`.
+A dict with an unknown key or tag instead arrives as
+`'$dp_unknown_dict'(Tag, Pairs)`, where `Pairs` is a list of key-value pairs.
+The unknown names can be passed back to the student, including inside the
+dict, without creating atoms in the grader.
+
 ### Keeping terms in the student VM
 
 Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.

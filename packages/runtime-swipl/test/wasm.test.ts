@@ -190,8 +190,43 @@ void describe("SWI-Prolog Wasm", () => {
     assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, payloadBytes), ["passed"]);
   });
 
+  void it("transfers dicts with shared variables and matches kept dicts without unification", async () => {
+    const { grader, callStudent } = await bridgeInstances(runtime);
+    for (const name of ["dicts", "unknown_dicts", "handle_dict", "handle_list"]) {
+      assert.equal(grader.module.prolog.call(`dp_swipl_grader:start(cases:${name}).`), true);
+      assert.deepEqual(
+        await runSwiplGrader(grader.bridge, callStudent, payloadBytes),
+        ["passed"],
+        name,
+      );
+    }
+  });
+
+  void it("transfers long flat lists, wide compounds and deeply nested terms within the shared limits", async () => {
+    const limit = MiB;
+    const { grader, callStudent } = await bridgeInstances(runtime, limit, 256 * MiB);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:large_terms)."), true);
+    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, limit), ["passed"]);
+    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:transfer_limits)."), true);
+    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, limit), ["passed"]);
+  });
+
   void it("rejects malformed, oversized and misrouted replies before decoding them in Prolog", async () => {
     const { grader } = await bridgeInstances(runtime);
+    const limit = MiB;
+    const tooDeep = JSON.stringify([
+      "answer",
+      0,
+      "last",
+      [
+        ["list", 1],
+        ...Array.from({ length: 10_000 }, () => ["compound", "node", 1]),
+        ["nil"],
+        ["nil"],
+      ],
+      null,
+      null,
+    ]);
     for (const [reply, expected] of [
       [
         '["answer",0,"last",[["atom",{"dp_untrusted_json_key":"x"}]],null,null]',
@@ -201,29 +236,46 @@ void describe("SWI-Prolog Wasm", () => {
       ['["answer",0,"last",[["nil"]],null,null]', /wrong number of bindings/],
       ['["answer",0,"last",[["compound","x",1]],null,null]', /invalid SWI-Prolog student reply/],
       [
-        '["answer",0,"last",[["compound","[|]",2],["number","invalid"],["nil"]],null,null]',
+        '["answer",0,"last",[["list",1],["number","invalid"],["nil"]],null,null]',
         /Invalid term in SWI-Prolog student reply/,
       ],
       [
-        '["answer",0,"last",[["compound","[|]",2],["ref",0,0],["nil"]],null,null]',
+        '["answer",0,"last",[["list",1],["dict",2],["atom","tag"],["atom","dp_untrusted_dict_key"],["number","1"],["atom","dp_untrusted_dict_key"],["number","2"],["nil"]],null,null]',
+        /Invalid term in SWI-Prolog student reply/,
+      ],
+      [
+        '["answer",0,"last",[["list",1],["dict",1],["atom","tag"],["var",0],["number","1"],["nil"]],null,null]',
+        /Invalid term in SWI-Prolog student reply/,
+      ],
+      [
+        '["answer",0,"last",[["list",1],["dict",1],["atom","tag"],["atom","key"],["nil"]],null,null]',
         /invalid SWI-Prolog student reply/,
       ],
       [
-        '["answer",0,"last",[["compound","[|]",2],["number","42"],["nil"]],12,null]',
+        '["answer",0,"last",[["list",1000000],["nil"]],null,null]',
+        /invalid SWI-Prolog student reply/,
+      ],
+      [tooDeep, /invalid SWI-Prolog student reply/],
+      [
+        '["answer",0,"last",[["list",1],["ref",0,0],["nil"]],null,null]',
+        /invalid SWI-Prolog student reply/,
+      ],
+      [
+        '["answer",0,"last",[["list",1],["number","42"],["nil"]],12,null]',
         /returned invalid snapshots/,
       ],
-      [" ".repeat(payloadBytes + 1), /student reply exceeds its limit/],
+      [" ".repeat(limit + 1), /student reply exceeds its limit/],
     ] as const) {
       assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:det)."), true);
       let requests = 0;
       const callStudent = () =>
         Promise.resolve(encoder.encode(requests++ === 0 ? '["opened",0]' : reply));
-      await assert.rejects(runSwiplGrader(grader.bridge, callStudent, payloadBytes), expected);
+      await assert.rejects(runSwiplGrader(grader.bridge, callStudent, limit), expected);
       assert.equal(grader.module.prolog.call("\\+ dp_swipl_grader:running_engine(_)."), true);
     }
     assert.equal(
       grader.module.prolog.call(
-        '\\+ (current_atom(A), atom_string(A, Text), Text == "dp_untrusted_json_key").',
+        '\\+ (current_atom(A), atom_string(A, Text), memberchk(Text, ["dp_untrusted_json_key", "dp_untrusted_dict_key"])).',
       ),
       true,
     );
@@ -598,10 +650,10 @@ function loadCases(
   bridge.loadGraderCases(encoder.encode("/dp/compiled_grader.qlf"));
 }
 
-async function bridgeInstances(runtime: SwiplWasm) {
+async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryBytes = 64 * MiB) {
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const options = bootOptions(64 * MiB, stdout, stderr);
+  const options = bootOptions(memoryBytes, stdout, stderr);
   const [grader, student] = await Promise.all([
     runtime.boot(initialize, options),
     runtime.boot(initialize, options),
@@ -634,6 +686,17 @@ async function bridgeInstances(runtime: SwiplWasm) {
       "terms(dp_test_atom, dp_test_functor(1, a), dp_test_new_atom, dp_test_functor(7),",
       "      '$dp_unknown_atom'(\"collision\")).",
       "term_roundtrip(dp_test_new_atom, dp_test_functor(7), '$dp_unknown_atom'(\"collision\")).",
+      "dict_known(report{key:X, 7:X, nested:Nested, tag:Tag, tail:Y}) :- dict_create(Nested, Tag, [key-Y]).",
+      "dict_unknown(dp_test_dict_tag{dp_test_dict_key:X, key:X, 7:[ok]}).",
+      "dict_unknown_key(report{dp_test_dict_key:5}).",
+      "dict_unknown_tag(dp_test_dict_tag{key:6}).",
+      "dict_collision('$dp_unknown_dict'(tag, [key-7])).",
+      "dict_model(model{first:X, second:X}, model{first:X, second:_}) :- put_attr(X, solution, marker).",
+      "list_value([1,2,3]).",
+      "large_list(N, List) :- length(List, N), maplist(=(0), List).",
+      "wide(N, Term) :- length(Args, N), maplist(=(a), Args), compound_name_arguments(Term, wide, Args).",
+      "deep(0, leaf) :- !.",
+      "deep(N, node(Inner)) :- Next is N-1, deep(Next, Inner).",
     ].join("\n"),
   );
   assert.equal(
@@ -708,6 +771,33 @@ async function bridgeInstances(runtime: SwiplWasm) {
       '         E == \'$dp_escaped_term\'("$dp_unknown_atom", ["collision"]),',
       '         \\+ (current_atom(Atom), atom_string(Atom, Text), Text == "dp_test_new_atom"),',
       "         student_call(term_roundtrip(C, D, E)).",
+      "dicts :- student_call(dict_known(D)),",
+      "         D = report{key:A, 7:B, nested:N, tag:T, tail:C},",
+      "         dict_pairs(N, NTag, [key-E]), var(A), A == B, var(C), C == E, var(T), T == NTag,",
+      "         student_call(dict_known(D)).",
+      "unknown_dicts :- student_call(dict_unknown(D)),",
+      "         D = '$dp_unknown_dict'('$dp_unknown_atom'(\"dp_test_dict_tag\"), [7-[ok], '$dp_unknown_atom'(\"dp_test_dict_key\")-A, key-B]),",
+      "         var(A), A == B, student_call(dict_unknown(D)),",
+      "         student_call(dict_unknown_key(K)),",
+      "         K == '$dp_unknown_dict'(report, ['$dp_unknown_atom'(\"dp_test_dict_key\")-5]), student_call(dict_unknown_key(K)),",
+      "         student_call(dict_unknown_tag(T)),",
+      "         T == '$dp_unknown_dict'('$dp_unknown_atom'(\"dp_test_dict_tag\"), [key-6]), student_call(dict_unknown_tag(T)),",
+      "         student_call(dict_collision(C)),",
+      "         C == '$dp_escaped_term'(\"$dp_unknown_dict\", [tag, [key-7]]), student_call(dict_collision(C)),",
+      '         \\+ (current_atom(Atom), atom_string(Atom, Text), memberchk(Text, ["dp_test_dict_tag", "dp_test_dict_key"])).',
+      "handle_dict :- student_call(dict_model(H,J), [handle(H), handle(J)]),",
+      "         fetch(H, model{first:X, second:X}, [handle(X)]),",
+      "         \\+ fetch(J, model{first:Y, second:Y}, [handle(Y)]),",
+      "         \\+ fetch(H, model{first:1, second:_}), \\+ fetch(H, model{first:_}),",
+      "         \\+ fetch(H, other{first:_, second:_}),",
+      "         student_call((var(X), \\+ hook_ran)).",
+      "handle_list :- student_call(list_value(H), [handle(H)]),",
+      "         fetch(H, [1|Tail], [handle(Tail)]), fetch(Tail, [2,3]).",
+      "large_terms :- student_call(large_list(12000,List)), length(List,12000),",
+      "         functor(_,wide,100), student_call(wide(100,Wide)), compound_name_arity(Wide,wide,100),",
+      "         student_call(deep(9999,Deep)), student_call(deep(9999,Deep)).",
+      "transfer_limits :- catch((student_call(deep(10000,_Deep)), fail), error(student_term_transfer,_), true),",
+      "         catch((student_call(large_list(1000000,_List)), fail), error(student_term_transfer,_), true).",
     ].join("\n"),
   );
   assert.equal(grader.module.prolog.call("use_module('/cases.pl')."), true, stderr.join("\n"));
@@ -715,7 +805,7 @@ async function bridgeInstances(runtime: SwiplWasm) {
     student,
     grader,
     callStudent: (request: Uint8Array) =>
-      Promise.resolve(callSwiplStudent(student.bridge, request, payloadBytes)),
+      Promise.resolve(callSwiplStudent(student.bridge, request, limit)),
   };
 }
 
