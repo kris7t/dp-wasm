@@ -3,9 +3,9 @@ defmodule DpPopcorn.TransferTest do
   use ExUnitProperties
 
   alias DpPopcorn.Transfer
-  alias Sandbox.{Handle, Shape, Term, Test, UnknownAtom}
+  alias Sandbox.{Handle, Shape, Term, UnknownAtom}
 
-  @test %Test{id: "grader:1", name: "transfer", max_score: 1}
+  @owner 1
 
   # Include the protocol tags as ordinary data. Use a fixed set of atoms so
   # generating a large number of examples never grows the VM's atom table.
@@ -42,7 +42,7 @@ defmodule DpPopcorn.TransferTest do
   end
 
   defp decode(value, shape) do
-    Term.decode(:erlang.term_to_binary({:ok, value}), @test, shape)
+    Term.decode(:erlang.term_to_binary({:ok, value}), @owner, shape)
   end
 
   # Construct the input and its expected projection along with the shape.
@@ -87,7 +87,7 @@ defmodule DpPopcorn.TransferTest do
       {encoded, table} = Transfer.shape(source, shape, Transfer.new_table())
       assert {:ok, {:ok, %{^key => result} = restored}} = decode(encoded, shape)
       assert map_size(restored) == 1
-      assert :ok = Term.check_args!(result, @test.id)
+      assert :ok = Term.check_args!(result, @owner)
       expected = for {a, b, _} <- rows, do: {a, b, nil}
       assert Transfer.resolve(result, table) === expected
       ids = for {_, %Handle{id: id}, nil} <- result, do: id
@@ -103,13 +103,13 @@ defmodule DpPopcorn.TransferTest do
       assert Transfer.resolve(handles, table) === original
 
       for handle <- handles do
-        assert %Handle{test: "grader:1"} = handle
+        assert %Handle{owner: @owner} = handle
 
         for args <- [%{handle => key}, {key, [key | handle]}, [key, %{key => handle}]] do
-          assert :ok = Term.check_args!(args, @test.id)
+          assert :ok = Term.check_args!(args, @owner)
 
           assert_raise ArgumentError, ~r/belongs to another test/, fn ->
-            Term.check_args!(args, "other:#{other}")
+            Term.check_args!(args, @owner + other)
           end
         end
 
@@ -117,7 +117,7 @@ defmodule DpPopcorn.TransferTest do
       end
 
       assert_raise ArgumentError, ~r/funs can't be passed/, fn ->
-        Term.check_args!(%{key => [key | &Function.identity/1]}, @test.id)
+        Term.check_args!(%{key => [key | &Function.identity/1]}, @owner)
       end
     end
   end
@@ -138,8 +138,8 @@ defmodule DpPopcorn.TransferTest do
             suffix <- binary(min_length: 1)
           ) do
       prefix = binary_part(bytes, 0, offset)
-      assert {:rejected, _} = Term.decode(prefix, @test, :value)
-      assert {:rejected, _} = Term.decode(bytes <> suffix, @test, :value)
+      assert {:rejected, _} = Term.decode(prefix, @owner, :value)
+      assert {:rejected, _} = Term.decode(bytes <> suffix, @owner, :value)
     end
   end
 
@@ -170,7 +170,7 @@ defmodule DpPopcorn.TransferTest do
 
       for reason <- [:timeout, :crashed, :protocol_error, :output_limit] do
         bytes = :erlang.term_to_binary({:error, Transfer.encode(reason)})
-        assert {:rejected, _} = Term.decode(bytes, @test, :value)
+        assert {:rejected, _} = Term.decode(bytes, @owner, :value)
       end
     end
   end

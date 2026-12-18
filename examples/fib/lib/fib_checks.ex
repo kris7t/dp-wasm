@@ -5,8 +5,8 @@ defmodule FibChecks do
   require Sandbox
 
   @doc "Checks `Solution.fib(n)` against the expected answer; the test's result."
-  def check_fib(test, n, expected) do
-    assert ^expected = Sandbox.call!(test, Solution.fib(n))
+  def check_fib(n, expected) do
+    assert ^expected = Sandbox.call!(Solution.fib(n))
     :pass
   end
 end

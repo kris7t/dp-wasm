@@ -6,7 +6,7 @@ defmodule Sandbox.Term do
   # here dispatches on a decoded value (no protocols, no `Map.new` or `Enum`
   # on maps, no calls into struct modules) until it has been checked.
 
-  alias Sandbox.{Handle, Shape, Test, UnknownAtom}
+  alias Sandbox.{Handle, Shape, UnknownAtom}
 
   # Data structures from the standard library that replies can contain, with
   # their keys. Their fields are checked (see `valid_fields?/2`), so that a
@@ -73,16 +73,16 @@ defmodule Sandbox.Term do
   A reply over the limits is `{:rejected, detail}`, saying so; anything else
   comes from a forged student-side stub: `{:rejected, detail}` too.
   """
-  @spec decode(binary(), Test.t(), expected()) ::
+  @spec decode(binary(), pos_integer(), expected()) ::
           {:ok, {:ok | :error, term()}}
           | {:error, {:unsupported_struct, String.t()}}
           | {:rejected, String.t()}
-  def decode(etf, %Test{} = test, expected) do
+  def decode(etf, owner, expected) do
     scan!(etf)
 
     case :erlang.binary_to_term(etf, [:safe, :used]) do
       {{:ok, value}, used} when used == byte_size(etf) ->
-        value = reply(value, expected, test)
+        value = reply(value, expected, owner)
 
         case Process.get(@unsupported) do
           nil -> {:ok, {:ok, value}}
@@ -281,7 +281,7 @@ defmodule Sandbox.Term do
   # Raw atoms, e.g. a stream marker's or a malformed marker's tag.
   defp value(_x, _test), do: forged()
 
-  defp handle(id, test), do: %Handle{test: test.id, id: id}
+  defp handle(id, owner), do: %Handle{owner: owner, id: id}
 
   # A struct the grader doesn't accept fails the call, but it may well be the
   # submission's value: it is noted, and the rest of the reply is restored,
@@ -376,13 +376,13 @@ defmodule Sandbox.Term do
   defp text(binary), do: String.replace_invalid(binary)
 
   @doc """
-  Checks call arguments: handles must belong to `test`, and there must be no
+  Checks call arguments: handles must have the given `owner`, and there must be no
   funs. A fun would run grader code in the student VM, and its code and
   captured variables (e.g. an expected answer) would be the submission's to
   read.
   """
-  @spec check_args!(term(), String.t()) :: :ok
-  def check_args!(%Handle{test: test}, test), do: :ok
+  @spec check_args!(term(), pos_integer()) :: :ok
+  def check_args!(%Handle{owner: owner}, owner), do: :ok
 
   def check_args!(%Handle{} = handle, _test),
     do: raise(ArgumentError, "#{inspect(handle)} belongs to another test")

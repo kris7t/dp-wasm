@@ -180,18 +180,17 @@ void describe(
             require Sandbox
 
             Sandbox.test "printing" do
-              t ->
-                {:ok, :ok} = Sandbox.call(t, Solution.print())
-                {:ok, :ok} = Sandbox.call(t, Solution.print())
-                :pass
+              {:ok, :ok} = Sandbox.call(Solution.print())
+              {:ok, :ok} = Sandbox.call(Solution.print())
+              :pass
             end
 
             Sandbox.test "overflow" do
-              t -> {:error, :output_limit} = Sandbox.call(t, Solution.overflow())
+              {:error, :output_limit} = Sandbox.call(Solution.overflow())
             end
 
             Sandbox.test "quiet" do
-              _ -> :pass
+              :pass
             end
             `,
           },
@@ -226,11 +225,10 @@ void describe(
             require Sandbox
 
             Sandbox.test "fib" do
-              t ->
-                {:error, {:raise, "UndefinedFunctionError", message}} =
-                  Sandbox.call(t, Solution.fib(1))
+              {:error, {:raise, "UndefinedFunctionError", message}} =
+                Sandbox.call(Solution.fib(1))
 
-                {:fail, message}
+              {:fail, message}
             end
             `,
           },
@@ -264,7 +262,7 @@ void describe(
         require Sandbox
 
         Sandbox.test "big" do
-          t -> assert {:error, :protocol_error} = Sandbox.call(t, Solution.big())
+          assert {:error, :protocol_error} = Sandbox.call(Solution.big())
         end
         `,
       };
@@ -305,7 +303,7 @@ void describe(
         expected = IO.iodata_to_binary(expected)
 
         Sandbox.test "embedded" do
-          _t -> if byte_size(expected) == 100_000, do: :pass, else: :fail
+          if byte_size(expected) == 100_000, do: :pass, else: :fail
         end
         `,
       };
@@ -416,7 +414,7 @@ void describe(
           expected = Ref.double(n)
 
           Sandbox.test "double(#{n})" do
-            t -> assert {:ok, ^expected} = Sandbox.call(t, Solution.double(n))
+            assert {:ok, ^expected} = Sandbox.call(Solution.double(n))
           end
         end
         `,
@@ -459,9 +457,8 @@ void describe(
                 expected = 2 * n
 
                 Sandbox.test "#{unquote(name)}(#{n})" do
-                  t ->
-                    ExUnit.Assertions.assert {:ok, actual} = Sandbox.call(t, Solution.double(n))
-                    ExUnit.Assertions.assert actual == expected
+                  ExUnit.Assertions.assert {:ok, actual} = Sandbox.call(Solution.double(n))
+                  ExUnit.Assertions.assert actual == expected
                 end
               end
             end
@@ -484,7 +481,7 @@ void describe(
         DoubleTests.test_all("double", [1, 2])
 
         Sandbox.test "outer n" do
-          t -> assert {:ok, 10} = Sandbox.call(t, Solution.double(n))
+          assert {:ok, 10} = Sandbox.call(Solution.double(n))
         end
         `,
       };
@@ -524,18 +521,17 @@ void describe(
         require Sandbox
 
         Sandbox.test "returns the value" do
-          t ->
-            h = Sandbox.call!(t, Solution.pair(), return: {:value, :handle})
-            assert {1, handle} = h
-            assert Sandbox.fetch!(t, handle) == 2
+          h = Sandbox.call!(Solution.pair(), return: {:value, :handle})
+          assert {1, handle} = h
+          assert Sandbox.fetch!(handle) == 2
         end
 
         Sandbox.test "raises" do
-          t -> assert :ok = Sandbox.call!(t, Solution.fail("bad input"))
+          assert :ok = Sandbox.call!(Solution.fail("bad input"))
         end
 
         Sandbox.test "throws" do
-          t -> assert :ok = Sandbox.call!(t, Solution.toss())
+          assert :ok = Sandbox.call!(Solution.toss())
         end
         `,
       };
@@ -586,9 +582,8 @@ void describe(
               expected = R.double(n)
 
               Sandbox.test "#{name}(#{n})" do
-                t ->
-                  assert {:ok, actual} = Sandbox.call(t, Solution.double(n))
-                  assert actual == @factor * n and actual == expected
+                assert {:ok, actual} = Sandbox.call(Solution.double(n))
+                assert actual == @factor * n and actual == expected
               end
             end
           end
@@ -645,17 +640,17 @@ void describe(
 
           def test_all do
             Sandbox.test "local" do
-              t -> expected(t, &expected/1)
+              expected(:value, &expected/1)
             end
           end
 
-          def expected(_t, _f \\\\ nil), do: :pass
+          def expected(_value, _f \\\\ nil), do: :pass
         end
         `,
       };
       for (const script of [
         "LocalTests.test_all()",
-        "def expected(_t, _f), do: :pass\n        LocalTests.test_all()",
+        "def expected(_value, _f), do: :pass\n        LocalTests.test_all()",
       ]) {
         const grader = {
           kind: "source" as const,
@@ -685,7 +680,7 @@ void describe(
 
           def register do
             Sandbox.test "late" do
-              _t -> :pass
+              :pass
             end
           end
         end
@@ -701,7 +696,7 @@ void describe(
         require Sandbox
 
         Sandbox.test "registers another test" do
-          _t -> Late.register()
+          Late.register()
         end
         `,
       };
@@ -733,7 +728,7 @@ void describe(
         require Sandbox
 
         Sandbox.test "answer" do
-          t -> Sandbox.call(t, Solution.answer()) == {:ok, Ref.answer()}
+          Sandbox.call(Solution.answer()) == {:ok, Ref.answer()}
         end
         `,
       };
@@ -809,7 +804,7 @@ void describe(
         Sandbox.transfer_structs([Point])
 
         Sandbox.test "point" do
-          _t -> :pass
+          :pass
         end
         `,
       };
@@ -819,7 +814,7 @@ void describe(
       );
     });
 
-    void it("only accepts remote calls in Sandbox.call/2", async () => {
+    void it("only accepts remote calls in Sandbox.call", async () => {
       const grader = {
         kind: "source" as const,
         name: "local",
@@ -829,15 +824,14 @@ void describe(
         require Sandbox
 
         Sandbox.test "a local call" do
-          t -> {:ok, _} = Sandbox.call(t, fib(10))
+          {:ok, _} = Sandbox.call(fib(10))
         end
         `,
       };
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
         {
-          message:
-            /Sandbox.call\/2 expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
+          message: /Sandbox.call expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
         },
       );
     });
@@ -861,39 +855,37 @@ void describe(
             require Sandbox
 
             Sandbox.test "ends with an assertion" do
-              t -> assert {:ok, 1} = Sandbox.call(t, Solution.id(1))
+              assert {:ok, 1} = Sandbox.call(Solution.id(1))
             end
 
             Sandbox.test "returns a student call's result by mistake" do
-              t -> {:ok, _} = Sandbox.call(t, Solution.id({:error, :crashed}))
+              {:ok, _} = Sandbox.call(Solution.id({:error, :crashed}))
             end
 
             Sandbox.test "returns partial credit", max_score: 2 do
-              _ -> {:score, 1}
+              {:score, 1}
             end
 
             Sandbox.test "returns a comparison" do
-              t -> Sandbox.call(t, Solution.id(1)) == {:ok, 1}
+              Sandbox.call(Solution.id(1)) == {:ok, 1}
             end
 
             Sandbox.test "fails an assertion" do
-              t -> assert {:ok, 2} = Sandbox.call(t, Solution.id(1))
+              assert {:ok, 2} = Sandbox.call(Solution.id(1))
             end
 
             Sandbox.test "matches a student's result without asserting" do
-              t ->
-                {:ok, 2} = Sandbox.call(t, Solution.id(1))
-                :pass
+              {:ok, 2} = Sandbox.call(Solution.id(1))
+              :pass
             end
 
             Sandbox.test "fails with feedback that isn't a string" do
-              _ -> {:fail, %{reason: "missing counter"}}
+              {:fail, %{reason: "missing counter"}}
             end
 
             Sandbox.test "has a bug of its own" do
-              _ ->
-                rubric = %{points: 1}
-                {:score, rubric.pionts}
+              rubric = %{points: 1}
+              {:score, rubric.pionts}
             end
             `,
           },
@@ -932,6 +924,83 @@ void describe(
       assert.match(bug?.detail ?? "", /\n {4}results\.exs:\d+: /);
     });
 
+    void it("shares the current test with child processes and expires it between runs", async () => {
+      const source = `
+      defmodule Solution do
+        def id(value), do: value
+      end
+      `;
+      const spec = jobSpec(assignment, "children", source);
+      const result = await runJob(pool, {
+        ...spec,
+        isolation: { ...spec.isolation, grader: "none" },
+        graders: [
+          {
+            kind: "source" as const,
+            name: "children",
+            fileName: "children.exs",
+            include: [],
+            source: `
+            defmodule Helpers do
+              require Sandbox
+
+              def keep(value), do: Sandbox.call!(Solution.id(value), return: :handle)
+              def read(handle), do: Sandbox.fetch!(handle)
+            end
+
+            import ExUnit.Assertions
+            require Sandbox
+
+            Sandbox.test "retain a child, handle and stream" do
+              parent = self()
+              child = spawn(fn ->
+                {:ok, supervisor} = Task.Supervisor.start_link()
+                send(parent, {:ready, supervisor})
+                receive do
+                  {:check, sender} ->
+                    result = try do
+                      Helpers.keep(:old)
+                    rescue
+                      error in ArgumentError -> Exception.message(error)
+                    end
+                    send(sender, {:old_child, result})
+                end
+                Process.sleep(:infinity)
+              end)
+              assert_receive {:ready, supervisor}, 1000
+              stream = Sandbox.call!(Solution.id([1, 2]), return: {:stream, :value})
+              :persistent_term.put(:previous_test, {supervisor, child, Helpers.keep(:old), stream})
+              :pass
+            end
+
+            Sandbox.test "new scope for spawned and supervised processes" do
+              {supervisor, child, old_handle, old_stream} = :persistent_term.get(:previous_test)
+              assert_raise ArgumentError, ~r/belongs to another test/, fn -> Helpers.read(old_handle) end
+              assert_raise ArgumentError, ~r/belongs to another test/, fn -> Enum.to_list(old_stream) end
+
+              parent = self()
+              send(child, {:check, parent})
+              assert_receive {:old_child, "student calls require a process belonging to an open Sandbox.test"}
+
+              spawn(fn -> send(parent, {:spawned, Helpers.keep(:spawned)}) end)
+              assert_receive {:spawned, handle}, 1000
+              assert :spawned = Task.async(fn -> Helpers.read(handle) end) |> Task.await()
+              task = Task.Supervisor.async_nolink(supervisor, fn -> Helpers.keep(:supervised) end)
+              assert :supervised = task |> Task.await() |> Helpers.read()
+            end
+            `,
+          },
+        ],
+      });
+      assert.deepEqual(
+        result.tests.map((t) => [t.name, t.status, t.feedback ?? t.detail]),
+        [
+          ["retain a child, handle and stream", "passed", undefined],
+          ["new scope for spawned and supervised processes", "passed", undefined],
+        ],
+      );
+    });
+
     void it("resets the grader VM between a grader's tests", async () => {
       const spec = jobSpec(assignment, "reset", "defmodule Solution do\n  def id(x), do: x\nend\n");
       const result = await runJob(pool, {
@@ -947,37 +1016,35 @@ void describe(
             require Sandbox
 
             Sandbox.test "leaves state behind" do
-              _ ->
-                parent = self()
-                spawn(fn ->
-                  Process.register(self(), :leftover)
-                  IO.puts("output of a process the test started")
-                  send(parent, :registered)
-                  Process.sleep(:infinity)
-                end)
-                receive do
-                  :registered -> :ok
-                end
-                :ets.new(:leftover_table, [:named_table, :public])
-                Code.compile_string("defmodule Leftover do\n  def x, do: 1\nend\n")
-                Application.put_env(:elixir, :leftover, true)
-                {:ok, _} = Application.ensure_all_started(:ex_unit)
-                # Not reset, so it shows that the next test runs in this VM.
-                :persistent_term.put(:leftover_vm, true)
-                IO.puts("output of the test")
-                :pass
+              parent = self()
+              spawn(fn ->
+                Process.register(self(), :leftover)
+                IO.puts("output of a process the test started")
+                send(parent, :registered)
+                Process.sleep(:infinity)
+              end)
+              receive do
+                :registered -> :ok
+              end
+              :ets.new(:leftover_table, [:named_table, :public])
+              Code.compile_string("defmodule Leftover do\n  def x, do: 1\nend\n")
+              Application.put_env(:elixir, :leftover, true)
+              {:ok, _} = Application.ensure_all_started(:ex_unit)
+              # Not reset, so it shows that the next test runs in this VM.
+              :persistent_term.put(:leftover_vm, true)
+              IO.puts("output of the test")
+              :pass
             end
 
             Sandbox.test "finds none of it" do
-              _ ->
-                assert :persistent_term.get(:leftover_vm, false)
-                assert Process.whereis(:leftover) == nil
-                assert :ets.whereis(:leftover_table) == :undefined
-                refute Code.ensure_loaded?(Leftover)
-                assert Application.get_env(:elixir, :leftover) == nil
-                refute List.keymember?(Application.started_applications(), :ex_unit, 0)
-                assert Process.whereis(ExUnit.Server) == nil
-                :pass
+              assert :persistent_term.get(:leftover_vm, false)
+              assert Process.whereis(:leftover) == nil
+              assert :ets.whereis(:leftover_table) == :undefined
+              refute Code.ensure_loaded?(Leftover)
+              assert Application.get_env(:elixir, :leftover) == nil
+              refute List.keymember?(Application.started_applications(), :ex_unit, 0)
+              assert Process.whereis(ExUnit.Server) == nil
+              :pass
             end
             `,
           },
@@ -1051,15 +1118,13 @@ void describe(
         require Sandbox
 
         Sandbox.test "leaves state behind" do
-          t ->
-            assert :ok = Sandbox.call!(t, Solution.leave())
-            :pass
+          assert :ok = Sandbox.call!(Solution.leave())
+          :pass
         end
 
         Sandbox.test "looks for it" do
-          t ->
-            assert ${expected} = Sandbox.call!(t, Solution.found())
-            :pass
+          assert ${expected} = Sandbox.call!(Solution.found())
+          :pass
         end
         `,
       });
@@ -1120,15 +1185,13 @@ void describe(
             require Sandbox
 
             Sandbox.test "starts an application" do
-              t ->
-                assert :ok = Sandbox.call!(t, Solution.start())
-                :pass
+              assert :ok = Sandbox.call!(Solution.start())
+              :pass
             end
 
             Sandbox.test "runs in a fresh VM" do
-              t ->
-                refute Sandbox.call!(t, Solution.running())
-                :pass
+              refute Sandbox.call!(Solution.running())
+              :pass
             end
             `,
           },
@@ -1158,9 +1221,8 @@ void describe(
         { length: 6 },
         (_, i) => `
         Sandbox.test "round ${String(i + 1)}" do
-          t ->
-            assert 3_000_000 = Sandbox.call!(t, Solution.build(3_000_000))
-            :pass
+          assert 3_000_000 = Sandbox.call!(Solution.build(3_000_000))
+          :pass
         end
         `,
       );
@@ -1193,15 +1255,15 @@ void describe(
         require Sandbox
 
         Sandbox.test "zero-point gate", max_score: 0, required: true do
-          t -> assert {:ok, 2} = Sandbox.call(t, Solution.id(1))
+          assert {:ok, 2} = Sandbox.call(Solution.id(1))
         end
 
         Sandbox.test "zero-point pass", max_score: 0 do
-          t -> assert {:ok, 1} = Sandbox.call(t, Solution.id(1))
+          assert {:ok, 1} = Sandbox.call(Solution.id(1))
         end
 
         Sandbox.test "partial is enough", max_score: 4, required: 2 do
-          _ -> {:score, 3, "most of it"}
+          {:score, 3, "most of it"}
         end
         `;
       const grader = {
@@ -1249,7 +1311,7 @@ void describe(
           require Sandbox
 
           Sandbox.test "too much", max_score: 1, required: ${required} do
-            _ -> :pass
+            :pass
           end
           `,
         };
@@ -1276,7 +1338,7 @@ void describe(
           require Sandbox
 
           Sandbox.test "typo", max_score: ${maxScore} do
-            _ -> :pass
+            :pass
           end
           `,
         };
@@ -1297,12 +1359,12 @@ void describe(
         fileName: "helpers.ex",
         source: `
         defmodule Helpers do
-          defmacro fib(t), do: quote(do: Sandbox.call(unquote(t), Solution.fib(10)))
+          defmacro fib, do: quote(do: Sandbox.call(Solution.fib(10)))
 
-          defmacro aliased(t) do
+          defmacro aliased do
             quote do
               require Sandbox, as: S2
-              S2.call!(unquote(t), Solution.fib(10))
+              S2.call!(Solution.fib(10))
             end
           end
         end
@@ -1311,17 +1373,17 @@ void describe(
       // What the script sets up, what the body sets up, the call it ends
       // with, and the call shown, if another.
       for (const [setup, before, call, shown = call] of [
-        ["", "", "Sandbox.call(t, Solution.fib(10))"],
-        ["", "", "Sandbox.call!(t, Solution.fib(10))"],
-        ["require Sandbox, as: S", "", "S.call!(t, Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 2]", "", "call!(t, Solution.fib(10))"],
-        ["import Sandbox, only: [call!: 4]", "", "call!(t, Solution, :fib, [0])"],
-        ["", "", "t |> Sandbox.call!(Solution.fib(10))"],
-        ["require Helpers", "", "Helpers.fib(t)"],
-        ["", "require Sandbox, as: S", "S.call!(t, Solution.fib(10))"],
-        ["", "import Sandbox, only: [call!: 2]", "call!(t, Solution.fib(10))"],
-        ["", "require Helpers", "Helpers.fib(t)"],
-        ["require Helpers", "", "Helpers.aliased(t)", "S2.call!(t, Solution.fib(10))"],
+        ["", "", "Sandbox.call(Solution.fib(10))"],
+        ["", "", "Sandbox.call!(Solution.fib(10))"],
+        ["require Sandbox, as: S", "", "S.call!(Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 1]", "", "call!(Solution.fib(10))"],
+        ["import Sandbox, only: [call!: 3]", "", "call!(Solution, :fib, [0])"],
+        ["", "", "Solution.fib(10) |> Sandbox.call!()"],
+        ["require Helpers", "", "Helpers.fib()"],
+        ["", "require Sandbox, as: S", "S.call!(Solution.fib(10))"],
+        ["", "import Sandbox, only: [call!: 1]", "call!(Solution.fib(10))"],
+        ["", "require Helpers", "Helpers.fib()"],
+        ["require Helpers", "", "Helpers.aliased()", "S2.call!(Solution.fib(10))"],
       ] as const) {
         const grader = {
           kind: "source" as const,
@@ -1333,9 +1395,8 @@ void describe(
           ${setup}
 
           Sandbox.test "bare" do
-            t ->
-              ${before}
-              ${call}
+            ${before}
+            ${call}
           end
           `,
         };
@@ -1380,7 +1441,7 @@ void describe(
             require Counted
 
             Sandbox.test "counted", max_score: 5 do
-              _ -> Counted.expansions()
+              Counted.expansions()
             end
             `,
           },
@@ -1422,9 +1483,9 @@ void describe(
                 defmodule Helpers do
                   import ExUnit.Assertions
 
-                  defmacro assert_id(t, x) do
+                  defmacro assert_id(x) do
                     quote do
-                      assert unquote(x) == Sandbox.call!(unquote(t), Solution.id(unquote(x)))
+                      assert unquote(x) == Sandbox.call!(Solution.id(unquote(x)))
                     end
                   end
                 end
@@ -1438,31 +1499,29 @@ void describe(
             require Imports
 
             Sandbox.test "aliased" do
-              t -> A.assert 1 == Sandbox.call!(t, Solution.id(1))
+              A.assert 1 == Sandbox.call!(Solution.id(1))
             end
 
             Sandbox.test "piped" do
-              t -> Sandbox.call!(t, Solution.id(1)) |> A.assert()
+              Sandbox.call!(Solution.id(1)) |> A.assert()
             end
 
             Sandbox.test "in a helper" do
-              t -> Helpers.assert_id(t, 1)
+              Helpers.assert_id(1)
             end
 
             Sandbox.test "in a helper that imports" do
-              t -> Imports.assert_true(1 == Sandbox.call!(t, Solution.id(1)))
+              Imports.assert_true(1 == Sandbox.call!(Solution.id(1)))
             end
 
             Sandbox.test "imported in the body" do
-              t ->
-                import ExUnit.Assertions
-                assert 1 == Sandbox.call!(t, Solution.id(1))
+              import ExUnit.Assertions
+              assert 1 == Sandbox.call!(Solution.id(1))
             end
 
             Sandbox.test "aliased in the body" do
-              t ->
-                require ExUnit.Assertions, as: B
-                B.assert 1 == Sandbox.call!(t, Solution.id(1))
+              require ExUnit.Assertions, as: B
+              B.assert 1 == Sandbox.call!(Solution.id(1))
             end
             `,
           },
@@ -1496,9 +1555,8 @@ void describe(
             require Sandbox
 
             Sandbox.test "a fun in the arguments" do
-              t ->
-                secret = 42
-                {:ok, _} = Sandbox.call(t, Solution.id(%{check: fn x -> x == secret end}))
+              secret = 42
+              {:ok, _} = Sandbox.call(Solution.id(%{check: fn x -> x == secret end}))
             end
             `,
           },
@@ -1565,34 +1623,33 @@ void describe(
             Sandbox.transfer_structs([Point])
 
             Sandbox.test "structs" do
-              t ->
-                assert {:ok, set} = Sandbox.call(t, Solution.set())
-                assert set == MapSet.new([1, 2])
-                assert {:ok, 2} == Sandbox.call(t, Solution.size(set))
-                assert {:ok, ~D[2026-12-05]} == Sandbox.call(t, Solution.date())
-                assert {:ok, 1..3//1} == Sandbox.call(t, Solution.range())
+              assert {:ok, set} = Sandbox.call(Solution.set())
+              assert set == MapSet.new([1, 2])
+              assert {:ok, 2} == Sandbox.call(Solution.size(set))
+              assert {:ok, ~D[2026-12-05]} == Sandbox.call(Solution.date())
+              assert {:ok, 1..3//1} == Sandbox.call(Solution.range())
 
-                assert {:ok, %{~D[2026-12-05] => 1}} ==
-                         Sandbox.call(t, Solution.by_date(), return: %{~D[2026-12-05] => :value})
+              assert {:ok, %{~D[2026-12-05] => 1}} ==
+                       Sandbox.call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
 
-                assert {:error, {:unsupported_struct, "Range"}} =
-                         Sandbox.call(t, Solution.bad_range())
+              assert {:error, {:unsupported_struct, "Range"}} =
+                       Sandbox.call(Solution.bad_range())
 
-                assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(t, Solution.point())
-                # Defined in an included file, but not listed.
-                assert {:error, {:unsupported_struct, "Line"}} = Sandbox.call(t, Solution.line())
+              assert {:ok, %Point{x: 1, y: 2}} == Sandbox.call(Solution.point())
+              # Defined in an included file, but not listed.
+              assert {:error, {:unsupported_struct, "Line"}} = Sandbox.call(Solution.line())
 
-                assert {:error, {:unsupported_struct, "Point"}} =
-                         Sandbox.call(t, Solution.bad_point())
+              assert {:error, {:unsupported_struct, "Point"}} =
+                       Sandbox.call(Solution.bad_point())
 
-                assert {:error, {:unsupported_struct, "ArgumentError"}} =
-                         Sandbox.call(t, Solution.exception())
+              assert {:error, {:unsupported_struct, "ArgumentError"}} =
+                       Sandbox.call(Solution.exception())
 
-                assert {:ok, %{__struct__: %Sandbox.UnknownAtom{}} = state} =
-                         Sandbox.call(t, Solution.state())
+              assert {:ok, %{__struct__: %Sandbox.UnknownAtom{}} = state} =
+                       Sandbox.call(Solution.state())
 
-                refute is_struct(state)
-                assert inspect(state.__struct__) == "#Sandbox.UnknownAtom<Solution.State>"
+              refute is_struct(state)
+              assert inspect(state.__struct__) == "#Sandbox.UnknownAtom<Solution.State>"
             end
             `,
           },
@@ -1712,45 +1769,41 @@ void describe(
 
             # A struct the grader doesn't accept, which a submission can return as well.
             Sandbox.test "handle struct" do
-              t ->
-                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
+              assert {:ok, :ok} = Sandbox.call(Solution.install())
 
-                assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
-                         Sandbox.call(t, Solution.handle_struct())
+              assert {:error, {:unsupported_struct, "Sandbox.Handle"}} =
+                       Sandbox.call(Solution.handle_struct())
 
-                assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(t, Solution.fine())
+              assert {:ok, [:ok, %Sandbox.Handle{id: 1}]} = Sandbox.call(Solution.fine())
 
-                # A key that wouldn't arrive back as it was sent.
-                assert_raise ArgumentError, ~r/invalid shape/, fn ->
-                  Sandbox.call(t, Solution.fine(), return: %{make_ref() => :value})
-                end
+              # A key that wouldn't arrive back as it was sent.
+              assert_raise ArgumentError, ~r/invalid shape/, fn ->
+                Sandbox.call(Solution.fine(), return: %{make_ref() => :value})
+              end
             end
 
             for fun <- ~w(${forged.join(" ")})a do
               Sandbox.test "#{fun}" do
-                t ->
-                  assert {:ok, :ok} = Sandbox.call(t, Solution.install())
-                  assert {:error, :protocol_error} = Sandbox.call(t, Solution, fun, [])
-                  # The student VM is gone.
-                  assert {:error, :protocol_error} = Sandbox.call(t, Solution.fine())
-                  {:fail, "rejected"}
+                assert {:ok, :ok} = Sandbox.call(Solution.install())
+                assert {:error, :protocol_error} = Sandbox.call(Solution, fun, [])
+                # The student VM is gone.
+                assert {:error, :protocol_error} = Sandbox.call(Solution.fine())
+                {:fail, "rejected"}
               end
             end
 
             Sandbox.test "too_deep" do
-              t ->
-                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
-                assert {:error, :protocol_error} = Sandbox.call(t, Solution.too_deep())
-                {:fail, "rejected"}
+              assert {:ok, :ok} = Sandbox.call(Solution.install())
+              assert {:error, :protocol_error} = Sandbox.call(Solution.too_deep())
+              {:fail, "rejected"}
             end
 
             Sandbox.test "stream item" do
-              t ->
-                assert {:ok, :ok} = Sandbox.call(t, Solution.install())
-                assert {:ok, items} = Sandbox.call(t, Solution.stream(), return: {:stream, :value})
-                error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(items) end
-                assert error.reason == :protocol_error
-                {:fail, "rejected"}
+              assert {:ok, :ok} = Sandbox.call(Solution.install())
+              assert {:ok, items} = Sandbox.call(Solution.stream(), return: {:stream, :value})
+              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(items) end
+              assert error.reason == :protocol_error
+              {:fail, "rejected"}
             end
             `,
           },
@@ -1817,42 +1870,39 @@ void describe(
             require Sandbox
 
             Sandbox.test "lazy enumeration" do
-              t ->
-                {:ok, handle} = Sandbox.call(t, Solution.items(), return: :handle)
-                {:ok, %{items: items}} = Sandbox.fetch(t, handle, %{items: {:stream, {:value, :handle}}})
-                assert {:ok, {0, 0}} = Sandbox.call(t, Solution.counts())
+              {:ok, handle} = Sandbox.call(Solution.items(), return: :handle)
+              {:ok, %{items: items}} = Sandbox.fetch(handle, %{items: {:stream, {:value, :handle}}})
+              assert {:ok, {0, 0}} = Sandbox.call(Solution.counts())
 
-                assert [{0, kept}] = Enum.take(items, 1)
-                assert {:ok, {:kept, 0}} = Sandbox.fetch(t, kept)
-                assert {:ok, {1, 1}} = Sandbox.call(t, Solution.counts())
+              assert [{0, kept}] = Enum.take(items, 1)
+              assert {:ok, {:kept, 0}} = Sandbox.fetch(kept)
+              assert {:ok, {1, 1}} = Sandbox.call(Solution.counts())
 
-                assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
-                assert {:ok, {4, 2}} = Sandbox.call(t, Solution.counts())
+              assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
+              assert {:ok, {4, 2}} = Sandbox.call(Solution.counts())
 
-                {:ok, %{items: invalid}} = Sandbox.fetch(t, handle, %{items: {:stream, [:value]}})
-                error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
-                assert {:shape_mismatch, _} = error.reason
-                assert {:ok, {5, 3}} = Sandbox.call(t, Solution.counts())
+              {:ok, %{items: invalid}} = Sandbox.fetch(handle, %{items: {:stream, [:value]}})
+              error = assert_raise Sandbox.StreamError, fn -> Enum.to_list(invalid) end
+              assert {:shape_mismatch, _} = error.reason
+              assert {:ok, {5, 3}} = Sandbox.call(Solution.counts())
             end
 
             Sandbox.test "student budget", timeout: "850ms" do
-              t ->
-                {:ok, items} = Sandbox.call(t, Solution.slow_items(), return: {:stream, :value})
-                Process.sleep(950)
-                assert Enum.take(items, 1) == [1]
-                error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
-                assert error.reason == :timeout
-                {:fail, "observed cumulative stream timeout"}
+              {:ok, items} = Sandbox.call(Solution.slow_items(), return: {:stream, :value})
+              Process.sleep(950)
+              assert Enum.take(items, 1) == [1]
+              error = assert_raise Sandbox.StreamError, fn -> Enum.take(items, 1) end
+              assert error.reason == :timeout
+              {:fail, "observed cumulative stream timeout"}
             end
 
             Sandbox.test "stalled grader", grader_timeout: "1.5s" do
-              _ ->
-                IO.puts("grader started")
-                Process.sleep(:infinity)
+              IO.puts("grader started")
+              Process.sleep(:infinity)
             end
 
             Sandbox.test "after a stalled grader" do
-              _ -> :pass
+              :pass
             end
             `,
           },

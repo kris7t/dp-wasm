@@ -23,14 +23,15 @@ defmodule DpPopcorn.Reset do
   from redefining this module.
   """
 
-  defstruct [:leader, :modules, :env, :started, :loaded]
+  defstruct [:leader, :modules, :env, :started, :loaded, test_leaders: []]
 
   @opaque t :: %__MODULE__{
             leader: pid(),
             modules: MapSet.t(module()),
             env: map(),
             started: MapSet.t(atom()),
-            loaded: MapSet.t(atom())
+            loaded: MapSet.t(atom()),
+            test_leaders: [pid()]
           }
 
   @kill_timeout 5_000
@@ -55,13 +56,20 @@ defmodule DpPopcorn.Reset do
   @spec enter(t()) :: true
   def enter(%__MODULE__{leader: leader}), do: Process.group_leader(self(), leader)
 
+  @doc "Gives a grader test its own group leader while keeping it in the reset scope."
+  @spec test_leader(t()) :: {pid(), t()}
+  def test_leader(%__MODULE__{leader: parent} = scope) do
+    leader = spawn(fn -> forward(parent) end)
+    {leader, %{scope | test_leaders: [leader | scope.test_leaders]}}
+  end
+
   @doc "Returns to the state of `scope/0`. `:error` if that failed: discard the VM."
   @spec restore(t()) :: :ok | :error
   def restore(%__MODULE__{} = scope) do
     # First, while their modules and the processes they may rely on are there.
     with :ok <- stop_applications(scope),
          :ok <- kill(test_processes(scope)),
-         :ok <- kill([scope.leader]) do
+         :ok <- kill([scope.leader | scope.test_leaders]) do
       purge(scope.modules)
       restore_env(scope.env)
       :ok
@@ -71,9 +79,11 @@ defmodule DpPopcorn.Reset do
   end
 
   defp test_processes(scope) do
+    leaders = MapSet.new([scope.leader | scope.test_leaders], &{:group_leader, &1})
+
     for pid <- Process.list(),
         pid != self(),
-        Process.info(pid, :group_leader) == {:group_leader, scope.leader},
+        MapSet.member?(leaders, Process.info(pid, :group_leader)),
         do: pid
   end
 

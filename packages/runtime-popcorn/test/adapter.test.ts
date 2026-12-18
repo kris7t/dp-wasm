@@ -10,6 +10,7 @@ import type { Clock, GraderHost } from "@dp-wasm/core";
 
 import { explore } from "../../core/test/simulation.ts";
 import { PopcornRuntime } from "../src/adapter.ts";
+import type { PopcornInstance } from "../src/popcorn-api.ts";
 import { options, owner, recordingBundle } from "./recording-bundle.ts";
 
 const MiB = 1024 * 1024;
@@ -122,7 +123,7 @@ void describe("PopcornRuntime", () => {
 
   const unused = () => assert.fail("unexpected grader request");
   const echo: GraderHost = {
-    beginTest: unused,
+    beginTest: ({ index }) => Promise.resolve({ ok: true, testId: `test:${String(index)}` }),
     endTest: unused,
     rejectReply: unused,
     call: ({ payload }) => Promise.resolve({ outcome: "ok", payload }),
@@ -132,6 +133,22 @@ void describe("PopcornRuntime", () => {
     new Promise<void>((resolve) => {
       clock.after(1, resolve);
     });
+  const begin = async (
+    popcorn: Pick<PopcornInstance, "trySend"> & { handler?: (event: unknown) => void },
+    run: number,
+    index: number,
+  ) => {
+    const sent = Promise.withResolvers<unknown>();
+    const trySend = popcorn.trySend;
+    popcorn.trySend = (_target, reply) => {
+      popcorn.trySend = trySend;
+      sent.resolve(reply);
+      return Promise.resolve({ ok: true, data: null });
+    };
+    assert.ok(popcorn.handler);
+    popcorn.handler({ type: "beginTest", id: 0, reply_to: {}, run, index });
+    assert.deepEqual(await sent.promise, { id: 0, ok: true });
+  };
 
   void it("sends a grader reply only during the run that requested it", async (t) => {
     const { boot } = await recordingBundle(t);
@@ -151,9 +168,9 @@ void describe("PopcornRuntime", () => {
           return { outcome: "ok", payload };
         },
       };
-      const request = (testId: string, id: number, payload: string) => {
+      const request = (run: number, id: number, payload: string) => {
         assert.ok(popcorn.handler);
-        popcorn.handler({ type: "call", id, reply_to: { pid: id }, test_id: testId, payload });
+        popcorn.handler({ type: "call", id, reply_to: { pid: id }, run, payload });
       };
       const original = popcorn.tryCall.bind(popcorn);
       popcorn.tryCall = async () => {
@@ -162,8 +179,9 @@ void describe("PopcornRuntime", () => {
         return success;
       };
       const first = vm.runGrader(new Uint8Array(), 0, host, 1000);
-      request("first", 1, "AQ==");
-      request("first", 2, "Ag==");
+      await begin(popcorn, 1, 0);
+      request(1, 1, "AQ==");
+      request(1, 2, "Ag==");
       assert.ok((await first).ok);
       assert.equal(popcorn.handler, undefined);
       popcorn.tryCall = original;
@@ -172,7 +190,9 @@ void describe("PopcornRuntime", () => {
       // Reuse both the reply address and the request id.
       popcorn.tryCall = () => tick(clock).then(() => success);
       const second = vm.runGrader(new Uint8Array(), 1, echo, 1000);
-      request("next", 1, "Aw==");
+      await begin(popcorn, 2, 1);
+      request(1, 1, "BA==");
+      request(2, 1, "Aw==");
       assert.ok((await second).ok);
       vm.dispose();
       await vm.exited;
@@ -208,8 +228,9 @@ void describe("PopcornRuntime", () => {
         });
         popcorn.tryCall = () => finished;
         const first = vm.runGrader(new Uint8Array(), 0, echo, 1000);
+        await begin(popcorn, 1, 0);
         assert.ok(popcorn.handler);
-        popcorn.handler({ type: "call", id: 1, reply_to: {}, test_id: "first", payload: "AQ==" });
+        popcorn.handler({ type: "call", id: 1, reply_to: {}, run: 1, payload: "AQ==" });
         const result = await first;
         if (order[0] === "failed") {
           assert.ok(!result.ok);

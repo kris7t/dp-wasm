@@ -3,51 +3,37 @@
  * protocol. Events arrive through Popcorn's `onEvent` as plain objects with
  * snake_case keys; replies go back to the requesting process with `trySend`.
  */
-import {
-  type BeginTestReply,
-  type CallReply,
-  type EndTestReply,
-  type GraderHost,
-  GraderRequest,
-  MAX_TEXT,
-  truncate,
-} from "@dp-wasm/core";
+import { type CallReply, type GraderHost, GraderRequest, MAX_TEXT, truncate } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { decodeBase64, toBase64 } from "./base64.ts";
 
 const Envelope = z.object({
   id: z.number(),
+  run: z.int().positive(),
   /** A Popcorn `Pid` object; only used as a reply target. */
   reply_to: z.custom<object>((value) => typeof value === "object" && value !== null),
 });
 
 const Event = z.discriminatedUnion("type", [
   z.strictObject({
+    ...Envelope.shape,
     type: z.literal("beginTest"),
-    id: z.number(),
-    reply_to: z.unknown(),
     index: z.int().nonnegative(),
   }),
   z.strictObject({
+    ...Envelope.shape,
     type: z.literal("call"),
-    id: z.number(),
-    reply_to: z.unknown(),
-    test_id: z.string(),
     payload: z.string(),
   }),
   z.strictObject({
+    ...Envelope.shape,
     type: z.literal("rejectReply"),
-    id: z.number(),
-    reply_to: z.unknown(),
-    test_id: z.string(),
     detail: z.string(),
   }),
   z.strictObject({
+    ...Envelope.shape,
     type: z.literal("endTest"),
-    id: z.number(),
-    reply_to: z.unknown(),
-    test_id: z.string(),
     outcome: z.discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("pass") }),
       z.strictObject({ kind: z.literal("fail") }),
@@ -61,67 +47,70 @@ const Event = z.discriminatedUnion("type", [
 type Reply = Record<string, unknown>;
 
 /**
- * Handles one event from a grader VM. Returns the reply target and the reply,
- * or `null` for events that are not grader requests.
+ * Binds grader events to one invocation. A VM can be reused while processes
+ * from a preceding invocation are still alive.
  */
-export async function handleGraderEvent(
-  host: GraderHost,
-  event: unknown,
-  payloadBytes: number,
-): Promise<{ target: object; reply: Reply } | null> {
-  const envelope = Envelope.safeParse(event);
-  if (!envelope.success) return null;
-  const { id, reply_to: target } = envelope.data;
+export function graderEventHandler(host: GraderHost, run: number, payloadBytes: number) {
+  let began = false;
+  let testId: string | undefined;
+  return async (event: unknown): Promise<{ target: object; reply: Reply } | null> => {
+    const envelope = Envelope.safeParse(event);
+    if (!envelope.success || envelope.data.run !== run) return null;
+    const { id, reply_to: target } = envelope.data;
+    const respond = (reply: Reply) => ({ target, reply: { id, ...reply } });
 
-  const parsed = Event.safeParse(event);
-  if (!parsed.success) {
-    return {
-      target,
-      reply: { id, ok: false, error: `invalid request: ${z.prettifyError(parsed.error)}` },
-    };
-  }
+    const parsed = Event.safeParse(event);
+    if (!parsed.success) {
+      return respond({ ok: false, error: `invalid request: ${z.prettifyError(parsed.error)}` });
+    }
 
-  const request = toRequest(parsed.data, payloadBytes);
-  if (request === "too_large") {
-    return { target, reply: { id, outcome: "invalid", error: "payload too large" } };
-  }
-  if (request === "invalid") {
-    return { target, reply: { id, outcome: "invalid", error: "invalid payload" } };
-  }
-  // Check the converted request before forwarding it to the coordinator.
-  const checked = GraderRequest.safeParse(request);
-  if (!checked.success) {
-    return {
-      target,
-      reply: { id, ok: false, error: `invalid request: ${z.prettifyError(checked.error)}` },
-    };
-  }
+    const message = parsed.data;
+    try {
+      if (message.type === "beginTest") {
+        if (began) return respond({ ok: false, error: "test already started" });
+        began = true;
+        const reply = await host.beginTest({ type: "beginTest", index: message.index });
+        if (!reply.ok) return respond(reply);
+        testId = reply.testId;
+        return respond({ ok: true });
+      }
 
-  try {
-    return { target, reply: { id, ...(await dispatch(host, checked.data)) } };
-  } catch (error) {
-    return { target, reply: { id, ok: false, error: `internal error: ${String(error)}` } };
-  }
+      if (testId === undefined) return respond({ ok: false, error: "test is not open" });
+      const request = toRequest(message, testId, payloadBytes);
+      if (request === "too_large") {
+        return respond({ outcome: "invalid", error: "payload too large" });
+      }
+      if (request === "invalid") {
+        return respond({ outcome: "invalid", error: "invalid payload" });
+      }
+      const checked = GraderRequest.safeParse(request);
+      if (!checked.success) {
+        return respond({ ok: false, error: `invalid request: ${z.prettifyError(checked.error)}` });
+      }
+      return respond(await dispatch(host, checked.data));
+    } catch (error) {
+      return respond({ ok: false, error: `internal error: ${String(error)}` });
+    }
+  };
 }
 
 function toRequest(
-  event: z.infer<typeof Event>,
+  event: Exclude<z.infer<typeof Event>, { type: "beginTest" }>,
+  testId: string,
   payloadBytes: number,
 ): z.input<typeof GraderRequest> | "too_large" | "invalid" {
   switch (event.type) {
-    case "beginTest":
-      return { type: "beginTest", index: event.index };
     case "call": {
       const payload = decodeBase64(event.payload, payloadBytes);
       if (payload.kind !== "decoded") return payload.kind;
-      return { type: "call", testId: event.test_id, payload: payload.bytes };
+      return { type: "call", testId, payload: payload.bytes };
     }
     case "rejectReply":
-      return { type: "rejectReply", testId: event.test_id, detail: event.detail.slice(0, 1000) };
+      return { type: "rejectReply", testId, detail: event.detail.slice(0, 1000) };
     case "endTest":
       return {
         type: "endTest",
-        testId: event.test_id,
+        testId,
         // Bounded here, so that the message to the coordinator is.
         outcome:
           event.outcome.kind === "grader_error"
@@ -135,24 +124,16 @@ function toRequest(
 async function dispatch(host: GraderHost, request: GraderRequest): Promise<Reply> {
   switch (request.type) {
     case "beginTest":
-      return beginTestReply(await host.beginTest(request));
+      throw new Error("unexpected beginTest request");
     case "call":
       return callReply(await host.call(request));
     case "rejectReply":
       return await host.rejectReply(request);
     case "endTest":
-      return endTestReply(await host.endTest(request));
+      return await host.endTest(request);
   }
-}
-
-function beginTestReply(reply: BeginTestReply): Reply {
-  return reply.ok ? { ok: true, test_id: reply.testId } : reply;
 }
 
 function callReply(reply: CallReply): Reply {
   return reply.outcome === "ok" ? { outcome: "ok", payload: toBase64(reply.payload) } : reply;
-}
-
-function endTestReply(reply: EndTestReply): Reply {
-  return reply;
 }

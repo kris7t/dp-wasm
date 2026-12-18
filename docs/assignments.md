@@ -115,24 +115,22 @@ for n <- [0, 1, 20] do
   expected = FibReference.fib(n) # a compile-only reference solution
 
   Sandbox.test "fib(#{n})" do
-    t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
+    assert ^expected = Sandbox.call!(Solution.fib(n))
   end
 end
 
 Sandbox.test "stack keeps its state", max_score: 2, timeout: "500ms" do
-  t ->
-    # call! fails the test unless the call succeeds.
-    s = Sandbox.call!(t, Solution.new_stack(), return: :handle)
-    s = Sandbox.call!(t, Solution.push(s, 1), return: :handle)
-    s = Sandbox.call!(t, Solution.push(s, 2), return: :handle)
-    # Keep the second element of the result in the student VM.
-    assert {2, _s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})
+  # call! fails the test unless the call succeeds.
+  s = Sandbox.call!(Solution.new_stack(), return: :handle)
+  s = Sandbox.call!(Solution.push(s, 1), return: :handle)
+  s = Sandbox.call!(Solution.push(s, 2), return: :handle)
+  # Keep the second element of the result in the student VM.
+  assert {2, _s} = Sandbox.call!(Solution.pop(s), return: {:value, :handle})
 end
 
 Sandbox.test "naturals is a lazy stream" do
-  t ->
-    naturals = Sandbox.call!(t, Solution.naturals(), return: {:stream, :value})
-    assert Enum.take(naturals, 3) == [0, 1, 2]
+  naturals = Sandbox.call!(Solution.naturals(), return: {:stream, :value})
+  assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
 
@@ -145,7 +143,7 @@ student VM. Compile-only modules aren't part of the compiled grader, so a
 public grader contains the expected answers its tests need but not the
 reference solution; a run-time call into them is a compile error.
 
-`Sandbox.test name, opts do t -> body end` registers a test. It works in loops
+`Sandbox.test name, opts do body end` registers a test. It works in loops
 and other top-level expressions, and in macros and functions the top level
 calls, e.g. from a compile-only file. The body runs for each submission, with
 the variables it uses captured at registration; these and the options must be
@@ -162,13 +160,13 @@ Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
 
 ### Calling the submission
 
-- **`Sandbox.call(t, Solution.fun(args), opts)`** calls the submission in the
+- **`Sandbox.call(Solution.fun(args), opts)`** calls the submission in the
   test's student VM and returns `{:ok, value}` or `{:error, reason}`.
-  `Sandbox.call(t, mod, fun, args, opts)` takes a computed function. Arguments
+  `Sandbox.call(mod, fun, args, opts)` takes a computed function. Arguments
   are data and handles of the same test; funs are rejected, because the
   submission could read their code and captured variables.
 - **`return:`** is the result's shape (below), `:value` by default.
-- **`Sandbox.fetch(t, handle, shape)`** transfers a kept value later, without
+- **`Sandbox.fetch(handle, shape)`** transfers a kept value later, without
   running student code.
 - **`Sandbox.call!` and `Sandbox.fetch!`** return the value, or fail the test
   like a failed assertion, with feedback that describes the call and what it
@@ -188,7 +186,10 @@ isn't a reply to the call, which only a submission that tampers with its VM
 sends.
 
 All calls of a test run in the same student process, so state kept between
-calls stays in the VM.
+calls stays in the VM. Grader helpers can call the submission from the test
+body, a process it spawns, or an Elixir task it starts, including through a
+`Task.Supervisor`. A pre-existing process that merely receives a message from
+the test has no test context.
 
 ### Shapes
 
@@ -255,7 +256,7 @@ string. The test scores zero with status `grader_error`, and its detail says
 where in the grader it happened. `dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
-`assert 55 = Sandbox.call!(t, Solution.fib(10))`. A bare match would raise
+`assert 55 = Sandbox.call!(Solution.fib(10))`. A bare match would raise
 `MatchError` when a submission returns something else, which reads as a
 mistake in the grader. A body that ends with a bare `Sandbox.call`,
 `Sandbox.fetch`, `Sandbox.call!` or `Sandbox.fetch!` doesn't compile, since it

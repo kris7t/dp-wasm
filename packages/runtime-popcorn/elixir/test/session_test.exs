@@ -3,9 +3,9 @@ defmodule DpPopcorn.SessionTest do
   use ExUnitProperties
 
   alias DpPopcorn.{Reset, Session, Student}
-  alias Sandbox.{Handle, Term, Test}
+  alias Sandbox.{Handle, Term}
 
-  @test %Test{id: "grader:1", name: "session", max_score: 1}
+  @owner 1
 
   # Use the test's group leader. A full VM reset would change the modules
   # and application environment of the BEAM running ExUnit.
@@ -22,7 +22,7 @@ defmodule DpPopcorn.SessionTest do
   defp request(session, operation, expected) do
     payload = operation |> :erlang.term_to_binary() |> Base.encode64()
     %{payload: reply} = Student.call(session, payload)
-    assert {:ok, result} = Term.decode(Base.decode64!(reply), @test, expected)
+    assert {:ok, result} = Term.decode(Base.decode64!(reply), @owner, expected)
     result
   end
 

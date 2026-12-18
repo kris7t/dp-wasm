@@ -104,8 +104,8 @@ defmodule Sandbox.Plan do
 
       @doc false
       def run_test(index) do
-        {body, name, opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
-        Sandbox.run_test(index, name, opts, apply(__MODULE__, body, [values]))
+        {body, _name, _opts, values} = Enum.at(unquote(Macro.escape(tests)), index)
+        Sandbox.run_test(index, apply(__MODULE__, body, [values]))
       end
     end
   end
@@ -125,7 +125,7 @@ defmodule Sandbox.Plan do
 
   @doc """
   The definition of a test body in a function (see `register/5`): the pattern
-  of its captured values, and its arrow clauses, preceded by the aliases,
+  of its captured values, and its callback, preceded by the aliases,
   requires and imports of `env`, since it will be compiled in the grader. Its
   module attributes are read now, as in the function.
   """
@@ -266,15 +266,15 @@ defmodule Sandbox.Plan do
 
   @doc """
   The variables of the surrounding code (where the macro is expanded) that
-  `clauses` use, as variable ASTs. Hygienic variables, such as those of a
+  `body` uses, as variable ASTs. Hygienic variables, such as those of a
   macro that calls `Sandbox.test`, count too.
   """
   @spec captured(Macro.t(), Macro.Env.t()) :: [Macro.t()]
-  def captured(clauses, env) do
+  def captured(body, env) do
     available = MapSet.new(Macro.Env.vars(env))
 
     {_, used} =
-      Macro.prewalk(clauses, %{}, fn
+      Macro.prewalk(body, %{}, fn
         {name, meta, context} = var, used when is_atom(name) and is_atom(context) ->
           # How the compiler tells variables apart: a variable that a macro's
           # quote introduces gets that expansion's counter.

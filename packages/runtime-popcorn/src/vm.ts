@@ -22,7 +22,7 @@ import {
 
 import { decodeBase64 } from "./base64.ts";
 import { describe } from "./describe.ts";
-import { handleGraderEvent } from "./grader-bridge.ts";
+import { graderEventHandler } from "./grader-bridge.ts";
 import type { PopcornClass, PopcornInstance, PopcornResult } from "./popcorn-api.ts";
 import * as runner from "./runner.ts";
 import { StopSignal } from "./stop-signal.ts";
@@ -69,6 +69,7 @@ export class PopcornVm implements Vm {
   readonly #payloadBytes: number;
   readonly #artifactBytes: number;
   #executionBudget: ExecutionBudget | undefined;
+  #graderRun = 0;
   readonly #stopSignal = new StopSignal();
   /** Resolves once the VM's worker has stopped, after it was terminated. */
   readonly #workerStopped: () => Promise<void>;
@@ -229,11 +230,13 @@ export class PopcornVm implements Vm {
     host: GraderHost,
     timeoutMs: number,
   ): Promise<Outcome<GraderRun>> {
+    const run = ++this.#graderRun;
+    const handleEvent = graderEventHandler(host, run, this.#payloadBytes);
     // Unsubscribing stops new requests, but an earlier one can still be
     // waiting for the host when this VM starts the next test.
     let active = true;
     const respond = async (event: unknown) => {
-      const response = await handleGraderEvent(host, event, this.#payloadBytes);
+      const response = await handleEvent(event);
       if (response === null || !active || this.#stopSignal.exit !== undefined) return;
       const result = await this.#popcorn.trySend(response.target, response.reply);
       if (!result.ok) throw new Error(result.error.message ?? "Popcorn refused the reply");
@@ -246,7 +249,7 @@ export class PopcornVm implements Vm {
       });
     });
     try {
-      return await this.#run(runner.grade(artifact, test), timeoutMs);
+      return await this.#run(runner.grade(artifact, test, run), timeoutMs);
     } finally {
       active = false;
       unsubscribe();

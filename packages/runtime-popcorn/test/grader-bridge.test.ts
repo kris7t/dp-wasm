@@ -4,11 +4,11 @@ import * as fc from "fast-check";
 
 import { type GraderHost, type GraderRequest, MAX_TEXT } from "@dp-wasm/core";
 import { simulate } from "../../core/test/simulation.ts";
-import { handleGraderEvent } from "../src/grader-bridge.ts";
+import { graderEventHandler } from "../src/grader-bridge.ts";
 import { compileGrader } from "../src/runner.ts";
 
 const target = { pid: 1 };
-const envelope = { id: 7, reply_to: target };
+const envelope = { id: 7, reply_to: target, run: 1 };
 
 function recordingHost() {
   const requests: GraderRequest[] = [];
@@ -33,7 +33,7 @@ function recordingHost() {
   return { host, requests };
 }
 
-void describe("handleGraderEvent", () => {
+void describe("graderEventHandler", () => {
   void it("parses settings at compilation and starts the test by index alone", async () => {
     const request = compileGrader({ source: "g", fileName: "g", include: [] });
     const fields = {
@@ -49,16 +49,17 @@ void describe("handleGraderEvent", () => {
       { name: "adds", maxScore: 2, required: 1, timeoutMs: 500, graderTimeoutMs: 2000 },
     ]);
     const { host, requests } = recordingHost();
+    const handleEvent = graderEventHandler(host, 1, 1024);
     const begin = { ...envelope, type: "beginTest", index: 0 };
-    const response = await handleGraderEvent(host, begin, 1024);
-    assert.deepEqual(response, { target, reply: { id: 7, ok: true, test_id: "t1" } });
+    const response = await handleEvent(begin);
+    assert.deepEqual(response, { target, reply: { id: 7, ok: true } });
     for (const extra of [
       { index: -1 },
       { index: 0.5 },
       { index: undefined },
       ...Object.keys(fields).map((key) => ({ [key]: 1 })),
     ]) {
-      const bad = await handleGraderEvent(host, { ...begin, ...extra }, 1024);
+      const bad = await handleEvent({ ...begin, ...extra });
       assert.equal(bad?.reply["ok"], false);
     }
     assert.deepEqual(requests, [{ type: "beginTest", index: 0 }]);
@@ -73,8 +74,11 @@ void describe("handleGraderEvent", () => {
         async (calls, seed) => {
           await simulate(seed, async (clock) => {
             const { host } = recordingHost();
+            const handleEvent = graderEventHandler(host, 1, 64);
+            let next = 0;
             host.call = async ({ testId, payload }) => {
-              const item = calls[Number(testId)];
+              assert.equal(testId, "t1");
+              const item = calls[next++];
               assert.ok(item);
               assert.deepEqual(payload, item.bytes);
               await new Promise<void>((resolve) => {
@@ -82,20 +86,17 @@ void describe("handleGraderEvent", () => {
               });
               return { outcome: "ok", payload: payload.slice().reverse() };
             };
+            await handleEvent({ ...envelope, type: "beginTest", index: 0 });
             await Promise.all(
               calls.map(async ({ bytes }, id) => {
                 const pid = { pid: id };
-                const result = await handleGraderEvent(
-                  host,
-                  {
-                    type: "call",
-                    id,
-                    reply_to: pid,
-                    test_id: String(id),
-                    payload: Buffer.from(bytes).toString("base64"),
-                  },
-                  bytes.length,
-                );
+                const result = await handleEvent({
+                  type: "call",
+                  id,
+                  reply_to: pid,
+                  run: 1,
+                  payload: Buffer.from(bytes).toString("base64"),
+                });
                 assert.equal(result?.target, pid);
                 assert.deepEqual(result.reply, {
                   id,
@@ -112,28 +113,30 @@ void describe("handleGraderEvent", () => {
 
   void it("rejects malformed or oversized calls before dispatch and bounds reported text", async () => {
     const { host, requests } = recordingHost();
-    const event = { ...envelope, test_id: "t" };
+    const handleEvent = graderEventHandler(host, 1, 1);
+    await handleEvent({ ...envelope, type: "beginTest", index: 0 });
     for (const payload of ["!", "AQI="]) {
-      const result = await handleGraderEvent(host, { ...event, type: "call", payload }, 1);
+      const result = await handleEvent({ ...envelope, type: "call", payload });
       assert.equal(result?.reply["outcome"], "invalid");
     }
     const long = "x".repeat(MAX_TEXT + 1);
-    await handleGraderEvent(host, { ...event, type: "rejectReply", detail: long }, 1);
-    await handleGraderEvent(
-      host,
-      { ...event, type: "endTest", feedback: long, outcome: { kind: "grader_error", error: long } },
-      1,
-    );
-    assert.equal(requests.length, 2);
-    const [reject, end] = requests;
+    await handleEvent({ ...envelope, type: "rejectReply", detail: long });
+    await handleEvent({
+      ...envelope,
+      type: "endTest",
+      feedback: long,
+      outcome: { kind: "grader_error", error: long },
+    });
+    assert.equal(requests.length, 3);
+    const [, reject, end] = requests;
     assert.ok(
       reject?.type === "rejectReply" &&
         end?.type === "endTest" &&
         end.outcome.kind === "grader_error",
     );
-    assert.equal(reject.testId, "t");
+    assert.equal(reject.testId, "t1");
     assert.equal(reject.detail.length, 1000);
-    assert.equal(end.testId, "t");
+    assert.equal(end.testId, "t1");
     assert.equal(end.feedback?.length, MAX_TEXT);
     assert.equal(end.outcome.error.length, MAX_TEXT);
   });

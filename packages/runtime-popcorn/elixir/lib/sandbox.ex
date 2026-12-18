@@ -1,14 +1,14 @@
 defmodule Sandbox do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
-  separate student VMs, one per test case. Use `call/5` and `fetch/3` to
+  separate student VMs, one per test case. Use `call/2` and `fetch/2` to
   transfer values and enumerate any streams they return within the test, or
-  `call!/5` and `fetch!/3` to fail the test unless they succeed.
+  `call!/2` and `fetch!/2` to fail the test unless they succeed.
 
       require Sandbox
 
       Sandbox.test "fib(10)" do
-        t -> assert 55 = Sandbox.call!(t, Solution.fib(10))
+        assert 55 = Sandbox.call!(Solution.fib(10))
       end
 
   All calls of a test run in one session in the test's student VM. A call's
@@ -25,7 +25,8 @@ defmodule Sandbox do
   other structs fail the call with `{:unsupported_struct, name}`.
   """
 
-  alias Sandbox.{Handle, Shape, Term, Test}
+  alias DpPopcorn.GraderContext
+  alias Sandbox.{Handle, Shape, Term}
 
   @type reason ::
           {:raise, exception :: String.t(), message :: String.t()}
@@ -62,7 +63,7 @@ defmodule Sandbox do
         expected = FibReference.fib(n)
 
         Sandbox.test "fib(\#{n})" do
-          t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
+          assert ^expected = Sandbox.call!(Solution.fib(n))
         end
       end
 
@@ -84,7 +85,7 @@ defmodule Sandbox do
             expected = FibReference.fib(n)
 
             Sandbox.test "fib(\#{n})" do
-              t -> assert ^expected = Sandbox.call!(t, Solution.fib(n))
+              assert ^expected = Sandbox.call!(Solution.fib(n))
             end
           end
         end
@@ -101,8 +102,7 @@ defmodule Sandbox do
   module has of that name. Such a function registers tests only when called
   at the top level of a grader script.
 
-  Each arrow clause receives the `Sandbox.Test`. A test scores only what its
-  body explicitly awards:
+  A test scores only what its body explicitly awards:
 
     * A body that ends with an assertion (`assert`, `refute`, `assert_raise`
       and the like) passes, with the full score, if it completes.
@@ -122,9 +122,9 @@ defmodule Sandbox do
     * Any other exception, throw or exit in the body is a mistake of the
       grader's: the test scores zero and is reported as a grader error, with
       where in the grader it happened. So check what the student VM returns
-      with assertions: `call!/3` fails the test unless the call succeeds,
+      with assertions: `call!/2` fails the test unless the call succeeds,
       and `assert` checks the value, binding as well:
-      `assert {2, s} = Sandbox.call!(t, Solution.pop(s), return: {:value, :handle})`,
+      `assert {2, s} = Sandbox.call!(Solution.pop(s), return: {:value, :handle})`,
       not a bare match, which would raise `MatchError` when a submission
       returns something else.
 
@@ -150,20 +150,17 @@ defmodule Sandbox do
 
   Integer timeouts are still accepted as milliseconds.
   """
-  defmacro test(name, opts \\ [], do: clauses) do
-    unless is_list(clauses) and clauses != [] and
-             Enum.all?(clauses, &match?({:->, _, [[_], _]}, &1)) do
-      raise ArgumentError, "Sandbox.test expects arrow clauses with one test argument"
+  defmacro test(name, opts \\ [], do: body) do
+    if match?([{:->, _, _} | _], body) do
+      raise ArgumentError, "Sandbox.test expects a plain do block"
     end
-
-    clauses = Enum.map(clauses, &explicit_result/1)
 
     # The variables of the surrounding code the body uses: their values when
     # the test is registered become arguments of the body's function. A list,
     # not a map: a macro's hygienic variable may share a name with another.
-    captured = Sandbox.Plan.captured(clauses, __CALLER__)
+    captured = Sandbox.Plan.captured(body, __CALLER__)
     values = Enum.map(captured, fn {name, _, _} = var -> {name, var} end)
-    callback = {:fn, [line: __CALLER__.line], clauses}
+    callback = quote do: fn -> Sandbox.__result__(unquote(body)) end
 
     if __CALLER__.function == nil do
       top_level_test(name, opts, values, callback)
@@ -213,16 +210,17 @@ defmodule Sandbox do
   # other exception (or throw, or exit) is the grader's: it should check what
   # the student VM returns with assertions, so the host reports it as a
   # grader error, with where it happened in the grader.
-  @spec run_test(non_neg_integer(), String.t(), keyword(), (Test.t() -> term())) :: :ok
-  def run_test(index, name, opts, fun) when is_binary(name) and is_function(fun, 1) do
-    test = %Test{id: begin_test(index), name: name, max_score: Keyword.get(opts, :max_score, 1)}
-    {outcome, feedback} = outcome(fun, test)
-    end_test(test, outcome, feedback)
+  @spec run_test(non_neg_integer(), (-> term())) :: :ok
+  def run_test(index, fun) when is_function(fun, 0) do
+    {run, _owner} = GraderContext.current!()
+    begin_test(run, index)
+    {outcome, feedback} = outcome(fun)
+    end_test(run, outcome, feedback)
   end
 
   # How running a test ended (see `end_test/3`), and the feedback, if any.
-  defp outcome(fun, test) do
-    case fun.(test) do
+  defp outcome(fun) do
+    case fun.() do
       :pass ->
         {:pass, nil}
 
@@ -273,7 +271,7 @@ defmodule Sandbox do
     Enum.join([Exception.format_banner(kind, reason, stacktrace) | Enum.take(frames, 5)], "\n")
   end
 
-  # Assertions return their argument's value, not a result: a test clause
+  # Assertions return their argument's value, not a result: a test body
   # ending with one passes if it completes. One ending with a bare student
   # call would pass whatever the student VM returned, so it's an error.
   @assertions [
@@ -293,10 +291,6 @@ defmodule Sandbox do
   # The body's last expression is checked where the compiler expands it, so
   # in its environment: with the imports, aliases and requires of the body
   # before it too, not only those around `Sandbox.test` (see `ending/2`).
-  defp explicit_result({:->, meta, [[arg], body]}) do
-    {:->, meta, [[arg], quote(do: Sandbox.__result__(unquote(body)))]}
-  end
-
   @doc false
   defmacro __result__(expr) do
     case ending(expr, __CALLER__) do
@@ -304,7 +298,7 @@ defmodule Sandbox do
         raise ArgumentError,
               "a test ending with #{Macro.to_string(expr)} would award its score " <>
                 "whatever the student VM returns: assert on the result instead, e.g. " <>
-                "assert 55 = Sandbox.call!(t, Solution.fib(10))"
+                "assert 55 = Sandbox.call!(Solution.fib(10))"
 
       {:assertion, expanded} ->
         quote do
@@ -370,9 +364,9 @@ defmodule Sandbox do
     end
   end
 
-  defp begin_test(index) do
-    case host_request(%{type: "beginTest", index: index}) do
-      %{"ok" => true, "test_id" => id} -> id
+  defp begin_test(run, index) do
+    case host_request(run, %{type: "beginTest", index: index}) do
+      %{"ok" => true} -> :ok
       %{"error" => error} -> raise ArgumentError, "begin_test failed: #{error}"
     end
   end
@@ -380,26 +374,26 @@ defmodule Sandbox do
   @doc """
   Calls `Module.function(args...)` in the test's student VM:
 
-      assert {:ok, 55} = Sandbox.call(t, Solution.fib(10))
-      assert {:ok, s} = Sandbox.call(t, Solution.push(s, 1), return: :handle)
+      assert {:ok, 55} = Sandbox.call(Solution.fib(10))
+      assert {:ok, s} = Sandbox.call(Solution.push(s, 1), return: :handle)
 
   The call is written as a remote call, but it isn't made in the grader: the
   module, the function and the arguments are evaluated here, and the call is
-  made in the student VM. It expands to `call/5` (`Sandbox.call(t, Solution,
+  made in the student VM. It expands to `call/4` (`Sandbox.call(Solution,
   :fib, [10])`), which also takes a computed function name; see it for the
   arguments, options and result.
   """
-  defmacro call(test, call, opts \\ []) do
+  defmacro call(call, opts \\ []) do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Sandbox.call(unquote(test), unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Sandbox.call(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Sandbox.call/2 expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Sandbox.call/4 for a computed function)"
+              "Sandbox.call expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Sandbox.call/3 for a computed function)"
     end
   end
 
@@ -424,21 +418,23 @@ defmodule Sandbox do
   student VM is gone, and every later call in the same
   test fails the same way. The test then fails, whatever its body returns.
   """
-  @spec call(Test.t(), module(), atom(), list(), keyword()) :: result()
-  def call(%Test{} = test, mod, fun, args, opts \\ [])
+  @spec call(module(), atom(), list(), keyword()) :: result()
+  def call(mod, fun, args, opts \\ [])
       when is_atom(mod) and is_atom(fun) and is_list(args) do
+    {run, owner} = GraderContext.current!()
     opts = Keyword.validate!(opts, return: :value)
     shape = Shape.validate!(opts[:return])
-    Term.check_args!(args, test.id)
-    request(test, {:call, mod, fun, args, shape}, shape)
+    Term.check_args!(args, owner)
+    request(run, owner, {:call, mod, fun, args, shape}, shape)
   end
 
   @doc "Transfers (part of) a kept value, without running student code."
-  @spec fetch(Test.t(), Handle.t(), Shape.t()) :: result()
-  def fetch(%Test{} = test, %Handle{} = handle, shape \\ :value) do
-    Term.check_args!(handle, test.id)
+  @spec fetch(Handle.t(), Shape.t()) :: result()
+  def fetch(%Handle{} = handle, shape \\ :value) do
+    {run, owner} = GraderContext.current!()
+    Term.check_args!(handle, owner)
     shape = Shape.validate!(shape)
-    request(test, {:fetch, handle.id, shape}, shape)
+    request(run, owner, {:fetch, handle.id, shape}, shape)
   end
 
   @doc """
@@ -458,40 +454,40 @@ defmodule Sandbox do
   Like `call/2`, but returns the result's value, and fails the test (as a
   failed assertion) unless the call succeeded:
 
-      count = Sandbox.call!(t, Solution.increment(pid))
+      count = Sandbox.call!(Solution.increment(pid))
 
-  is `assert {:ok, count} = Sandbox.call(t, Solution.increment(pid))`, with
+  is `assert {:ok, count} = Sandbox.call(Solution.increment(pid))`, with
   feedback that says what the call did instead, e.g. "Solution.fib(-1)
   raised ArgumentError: negative". Like a bare `call`, a test can't end with
   it: assert on its value.
   """
-  defmacro call!(test, call, opts \\ []) do
+  defmacro call!(call, opts \\ []) do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Sandbox.call!(unquote(test), unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Sandbox.call!(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Sandbox.call!/2 expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Sandbox.call!/4 for a computed function)"
+              "Sandbox.call! expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Sandbox.call!/3 for a computed function)"
     end
   end
 
-  @doc "Like `call/5`, but returns the result's value, or fails the test (see `call!/3`)."
-  @spec call!(Test.t(), module(), atom(), list(), keyword()) :: term()
-  def call!(%Test{} = test, mod, fun, args, opts \\ []) do
-    case call(test, mod, fun, args, opts) do
+  @doc "Like `call/4`, but returns the result's value, or fails the test (see `call!/2`)."
+  @spec call!(module(), atom(), list(), keyword()) :: term()
+  def call!(mod, fun, args, opts \\ []) do
+    case call(mod, fun, args, opts) do
       {:ok, value} -> value
       {:error, reason} -> fail!(describe_call(mod, fun, args), reason)
     end
   end
 
-  @doc "Like `fetch/3`, but returns the value, or fails the test (see `call!/3`)."
-  @spec fetch!(Test.t(), Handle.t(), Shape.t()) :: term()
-  def fetch!(%Test{} = test, %Handle{} = handle, shape \\ :value) do
-    case fetch(test, handle, shape) do
+  @doc "Like `fetch/2`, but returns the value, or fails the test (see `call!/2`)."
+  @spec fetch!(Handle.t(), Shape.t()) :: term()
+  def fetch!(%Handle{} = handle, shape \\ :value) do
+    case fetch(handle, shape) do
       {:ok, value} -> value
       {:error, reason} -> fail!("fetching #{inspect(handle)}", reason)
     end
@@ -525,24 +521,27 @@ defmodule Sandbox do
   @doc false
   # A stream the student VM returned where the shape is `{:stream, element}`:
   # its items are transferred with the `element` shape.
-  def remote_stream(%Test{} = test, source, element) do
+  def remote_stream(owner, source, element) do
     Stream.resource(
-      fn -> stream_result!(test, {:stream_open, source}, :stream_cursor) end,
+      fn -> stream_result!(owner, {:stream_open, source}, :stream_cursor) end,
       fn cursor ->
-        case stream_result!(test, {:stream_next, cursor}, {:stream_item, element}) do
+        case stream_result!(owner, {:stream_next, cursor}, {:stream_item, element}) do
           [item] -> {[item], cursor}
           [] -> {:halt, nil}
         end
       end,
       fn
         nil -> :ok
-        cursor -> stream_result!(test, {:stream_close, cursor}, :stream_closed)
+        cursor -> stream_result!(owner, {:stream_close, cursor}, :stream_closed)
       end
     )
   end
 
-  defp stream_result!(test, operation, expected) do
-    case request(test, operation, expected) do
+  defp stream_result!(owner, operation, expected) do
+    {run, current_owner} = GraderContext.current!()
+    if owner != current_owner, do: raise(ArgumentError, "student stream belongs to another test")
+
+    case request(run, owner, operation, expected) do
       {:ok, result} -> result
       {:error, reason} -> raise StreamError, reason: reason
     end
@@ -550,12 +549,12 @@ defmodule Sandbox do
 
   # Sends a request to the student VM, and decodes its reply as `expected`
   # (see `Sandbox.Term.decode/3`).
-  defp request(%Test{id: id} = test, request, expected) do
+  defp request(run, owner, request, expected) do
     payload = request |> :erlang.term_to_binary() |> Base.encode64()
 
-    case host_request(%{type: "call", test_id: id, payload: payload}) do
+    case host_request(run, %{type: "call", payload: payload}) do
       %{"outcome" => "ok", "payload" => payload} ->
-        decode_result(payload, test, expected)
+        decode_result(payload, run, owner, expected)
 
       %{"outcome" => "timeout"} ->
         {:error, :timeout}
@@ -574,8 +573,8 @@ defmodule Sandbox do
     end
   end
 
-  defp decode_result(payload, test, expected) do
-    case Term.decode(Base.decode64!(payload), test, expected) do
+  defp decode_result(payload, run, owner, expected) do
+    case Term.decode(Base.decode64!(payload), owner, expected) do
       {:ok, result} ->
         result
 
@@ -586,27 +585,21 @@ defmodule Sandbox do
         # A reply over the limits, or from a forged student-side stub: like an
         # invalid reply the host detects, it ends the student VM, and fails
         # the test.
-        host_request(%{type: "rejectReply", test_id: test.id, detail: detail})
+        host_request(run, %{type: "rejectReply", detail: detail})
         {:error, :protocol_error}
     end
   end
 
-  @doc false
   # Ends a test case: passed, failed, with a score (clamped by the host to
   # `[0, max_score]`, a pass if it reaches the maximum), or with an error of
   # the grader's.
-  @spec end_test(
-          Test.t(),
-          :pass | :fail | {:score, number()} | {:grader_error, String.t()},
-          String.t() | nil
-        ) :: :ok
-  def end_test(%Test{id: id}, outcome, feedback \\ nil)
-      when is_binary(feedback) or feedback == nil do
+  defp end_test(run, outcome, feedback)
+       when is_binary(feedback) or feedback == nil do
     request =
-      %{type: "endTest", test_id: id, outcome: encode_outcome(outcome)}
+      %{type: "endTest", outcome: encode_outcome(outcome)}
       |> put_present(:feedback, feedback)
 
-    case host_request(request) do
+    case host_request(run, request) do
       %{"ok" => true} -> :ok
       %{"error" => error} -> raise ArgumentError, "end_test failed: #{error}"
     end
@@ -622,16 +615,9 @@ defmodule Sandbox do
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
-  defp host_request(message) do
-    if Sandbox.Plan.compiling?() do
-      raise ArgumentError,
-            "a grader script's top level runs when the grader is compiled, without a " <>
-              "submission; use Sandbox.test to define tests, and call the student VM " <>
-              "in their bodies"
-    end
-
+  defp host_request(run, message) do
     id = System.unique_integer([:positive])
-    Popcorn.JS.send(Map.merge(message, %{id: id, reply_to: self()}))
+    Popcorn.JS.send(Map.merge(message, %{id: id, run: run, reply_to: self()}))
 
     # The host always replies; if it doesn't, the job deadline kills this VM.
     receive do

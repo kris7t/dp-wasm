@@ -80,8 +80,8 @@ export function compileGrader(code: GraderCode) {
 }
 
 /** Runs test number `test` of a compiled grader (grader VM). */
-export function grade(artifact: Uint8Array, test: number) {
-  return request(StatusReply, "grade", toBase64(artifact), test);
+export function grade(artifact: Uint8Array, test: number, run: number) {
+  return request(StatusReply, "grade", toBase64(artifact), test, run);
 }
 
 /** Undoes what the tests since the last reset left behind (see `DpPopcorn.Reset`). */

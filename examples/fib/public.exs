@@ -7,9 +7,9 @@ require Sandbox
 expected = FibReference.fib(10)
 
 Sandbox.test "fib(10)" do
-  t -> FibChecks.check_fib(t, 10, expected)
+  FibChecks.check_fib(10, expected)
 end
 
 Sandbox.test "greet returns :ok" do
-  t -> assert :ok = Sandbox.call!(t, Solution.greet("Ada"))
+  assert :ok = Sandbox.call!(Solution.greet("Ada"))
 end

@@ -7,10 +7,10 @@ defmodule Sandbox.Handle do
   Pass it anywhere in the arguments of later calls in the same test, where
   it stands for the kept value. Handles are valid only within their test.
   """
-  @enforce_keys [:test, :id]
-  defstruct [:test, :id]
+  @enforce_keys [:owner, :id]
+  defstruct [:owner, :id]
 
-  @type t :: %__MODULE__{test: String.t(), id: pos_integer()}
+  @opaque t :: %__MODULE__{owner: pos_integer(), id: pos_integer()}
 
   defimpl Inspect do
     def inspect(%Sandbox.Handle{id: id}, _opts), do: "#Sandbox.Handle<#{id}>"

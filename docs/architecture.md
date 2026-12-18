@@ -90,7 +90,7 @@ Tests within a job run one after another, because the grader is sequential. Diff
 
 ### Grader protocol (grader VM → host)
 
-The protocol is language-agnostic. Elixir implements it in the `Sandbox` module. Prolog implements it in `library(grader)`.
+The protocol is language-agnostic. The Popcorn and SWI-Prolog adapters bind the coordinator's test ID for each grader run.
 
 | Request                                | Reply                                                                                               |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -100,6 +100,7 @@ The protocol is language-agnostic. Elixir implements it in the `Sandbox` module.
 | `endTest {testId, outcome, feedback?}` | `ok` \| error                                                                                       |
 
 - The coordinator accepts `beginTest` once for the index it passed to `runGrader`. This distinguishes successive tests even when their names and settings are identical. The compiled plan alone supplies the name, maximum score, requirement and any overrides to the student and grader timeouts.
+- Popcorn tags BEAM events with the adapter's run number so that an event from a previous test cannot enter the current test's session. Each test has a fresh BEAM group leader. Its group and tasks whose caller chain includes the test process can resolve the live run. The runner removes this association when the test process exits, including when the VM is reused without a reset.
 - **`outcome`** is the grader's verdict: `{kind: "pass"}`, `{kind: "fail"}`, `{kind: "score", score}`, or `{kind: "grader_error", error}`.
 - A planned test with `required: true` must pass for its grader to pass. A numeric `required` sets the minimum score for that test, greater than zero and at most `maxScore`.
 
