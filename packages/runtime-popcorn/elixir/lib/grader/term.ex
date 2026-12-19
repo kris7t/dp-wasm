@@ -368,23 +368,54 @@ defmodule Grader.Term do
   Checks call arguments: handles must have the given `owner`, and there must be no
   funs. A fun would run grader code in the student VM, and its code and
   captured variables (e.g. an expected answer) would be the submission's to
-  read.
+  read. Apply the structural term limits with the argument list as the root,
+  so that each argument is one level deeper (as in a Prolog goal).
   """
   @spec check_args!(term(), pos_integer()) :: :ok
-  def check_args!(%Handle{owner: owner}, owner), do: :ok
-
-  def check_args!(%Handle{} = handle, _test),
-    do: raise(ArgumentError, "#{inspect(handle)} belongs to another test")
-
-  def check_args!(f, _test) when is_function(f),
-    do: raise(ArgumentError, "funs can't be passed to the student VM; pass data instead")
-
-  def check_args!([h | t], test) do
-    check_args!(h, test)
-    check_args!(t, test)
+  def check_args!(term, owner) do
+    check_args(term, owner, 0, @max_terms)
+    :ok
   end
 
-  def check_args!(t, test) when is_tuple(t), do: check_args!(Tuple.to_list(t), test)
-  def check_args!(t, test) when is_map(t), do: check_args!(Map.to_list(t), test)
-  def check_args!(_t, _test), do: :ok
+  defp check_args(_term, _owner, depth, budget) when depth > @max_depth or budget <= 0 do
+    raise ArgumentError,
+          "the request exceeds the transfer limits (#{@max_terms} terms, " <>
+            "nested #{@max_depth} deep)"
+  end
+
+  defp check_args(%Handle{owner: owner}, owner, _depth, budget), do: budget - 1
+
+  defp check_args(%Handle{} = handle, _owner, _depth, _budget),
+    do: raise(ArgumentError, "#{inspect(handle)} belongs to another test")
+
+  defp check_args(f, _owner, _depth, _budget) when is_function(f),
+    do: raise(ArgumentError, "funs can't be passed to the student VM; pass data instead")
+
+  defp check_args([_ | _] = list, owner, depth, budget),
+    do: check_list(list, owner, depth + 1, budget - 1)
+
+  defp check_args(tuple, owner, depth, budget) when is_tuple(tuple) do
+    Enum.reduce(Tuple.to_list(tuple), budget - 1, fn item, left ->
+      check_args(item, owner, depth + 1, left)
+    end)
+  end
+
+  defp check_args(map, owner, depth, budget) when is_map(map) do
+    :maps.fold(
+      fn key, value, left ->
+        left = check_args(key, owner, depth + 1, left)
+        check_args(value, owner, depth + 1, left)
+      end,
+      budget - 1,
+      map
+    )
+  end
+
+  defp check_args(_term, _owner, _depth, budget), do: budget - 1
+
+  # A list occupies one structural level, including its elements and tail.
+  defp check_list([h | t], owner, depth, budget),
+    do: check_list(t, owner, depth, check_args(h, owner, depth, budget))
+
+  defp check_list(tail, owner, depth, budget), do: check_args(tail, owner, depth, budget)
 end

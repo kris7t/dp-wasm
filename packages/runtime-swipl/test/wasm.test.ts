@@ -227,6 +227,12 @@ void describe("SWI-Prolog Wasm", () => {
       },
       {
         helper: "check.",
+        script:
+          "test(check) :- student_call(H = 1, [handle(H)]), student_fetch(H, 2, [on_mismatch(missing_handler)]).",
+        error: /grader\.pl:3:.*missing_handler\/0/,
+      },
+      {
+        helper: "check.",
         script: "test(check) :- require(check, missing_handler).",
         error: /grader\.pl:3:.*missing_handler\/0/,
       },
@@ -562,20 +568,24 @@ void describe("SWI-Prolog Wasm", () => {
         failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       [
-        "test(exception_fail, [fail]) :- student_call(raises, [on_exception(fail)]).",
+        "test(exception_fail, [fail]) :- student_call(raises, [on_exception(fail_test)]).",
         failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(exception_logical_failure, [fail]) :- student_call(raises, [on_exception(fail)]).",
+        verdict({ kind: "pass" }),
       ],
       ...[
         'on_exception("Invalid input.")',
-        'on_exception(fail("Invalid input."))',
+        'on_exception(fail_test("Invalid input."))',
         'on_exception(_, "Invalid input.")',
-        'on_exception(_, fail("Invalid input."))',
+        'on_exception(_, fail_test("Invalid input."))',
       ].map<[string, EndTestRequest]>((option, index) => [
         `test(exception_feedback(${String(index)}), [feedback("Fallback")]) :- student_call(raises, [${option}]), throw(unreachable).`,
         verdict({ kind: "fail" }, "Invalid input."),
       ]),
       [
-        'test(exception_silent, [feedback("Fallback")]) :- student_call(raises, [on_exception(fail(none))]).',
+        'test(exception_silent, [feedback("Fallback")]) :- student_call(raises, [on_exception(fail_test(none))]).',
         verdict({ kind: "fail" }),
       ],
       [
@@ -619,7 +629,19 @@ void describe("SWI-Prolog Wasm", () => {
         cyclic,
       ],
       [
-        'test(fetch_mismatch, [fail]) :- student_call(H = pair(a,b), [handle(H)]), student_fetch(H, pair(a,c), [on_exception("Could not fetch the value.")]).',
+        "test(fetch_mismatch, [fail]) :- student_call(H = pair(a,b), [handle(H)]), student_fetch(H, pair(a,c)).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(fetch_mismatch_feedback) :- student_call(H = pair(a,b), [handle(H)]), student_fetch(H, pair(a,c), [on_mismatch("Expected a matching pair.")]).',
+        verdict({ kind: "fail" }, "Expected a matching pair."),
+      ],
+      [
+        "test(fetch_mismatch_partial, [max_score(2)]) :- student_call(H = pair(a,b), [handle(H)]), student_fetch(H, pair(a,c), [on_mismatch(score(1))]).",
+        failureVerdict({ kind: "score", score: 1 }, "The kept term did not match pair(a,c)."),
+      ],
+      [
+        "test(fetch_mismatch_recovery, [true(X == default)]) :- student_call(H = pair(a,b), [handle(H)]), student_fetch(H, other(X), [on_mismatch(X = default)]), student_fetch(H, pair(a,b), [on_mismatch(throw(unreachable))]).",
         verdict({ kind: "pass" }),
       ],
       [
@@ -729,6 +751,10 @@ void describe("SWI-Prolog Wasm", () => {
       [
         "test(exception_nested_diagnostic, [max_score(2)]) :- student_call(raises, [on_exception(require(a = b, award_partial_credit))]).",
         failureVerdict({ kind: "score", score: 1 }, "The check a=b failed."),
+      ],
+      [
+        "test(qualified_failure_action, [fail]) :- require(fail, system:fail).",
+        verdict({ kind: "pass" }),
       ],
       [
         "test(require_fail, [fail]) :- require(fail), throw(unreachable).",
@@ -877,7 +903,7 @@ void describe("SWI-Prolog Wasm", () => {
         failureVerdict({ kind: "fail" }, "Fallback"),
       ],
       [
-        'test(silent, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(fail(none))]).',
+        'test(silent, [feedback("Fallback")]) :- student_call(work, [on_vm_failure(fail_test(none))]).',
         () => ({ outcome: "timeout" }),
         verdict({ kind: "fail" }),
       ],

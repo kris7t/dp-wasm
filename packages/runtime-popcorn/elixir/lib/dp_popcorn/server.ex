@@ -92,13 +92,17 @@ defmodule DpPopcorn.Server do
     {result, diagnostics} =
       Code.with_diagnostics(fn ->
         try do
+          # Record the runtime's modules before loading any assignment code.
+          runtime =
+            Map.new(:code.all_available(), fn {name, file, _} -> {to_string(name), file} end)
+
           # Loaded for compile-time code only, e.g. a reference solution.
           compile_only = for {mod, _} <- compile_files(compile_only), do: mod
           modules = compile_files(include) ++ compile_script(source, file)
 
-          case calls_into(modules, compile_only) ++ missing_structs(modules) do
+          case invalid_calls(modules, compile_only, runtime) ++ missing_structs(modules) do
             [] -> {:ok, modules}
-            errors -> {:error, Enum.join(errors, "\n")}
+            errors -> {:invalid, errors}
           end
         catch
           # E.g. raised by the script's top level, or a reference solution it
@@ -116,6 +120,9 @@ defmodule DpPopcorn.Server do
         artifact = modules |> :erlang.term_to_binary() |> Base.encode64()
         %{ok: true, artifact: artifact, tests: tests}
 
+      {:invalid, errors} ->
+        %{ok: false, error: Enum.map_join(errors, "\n", &validation_message(&1, diagnostics))}
+
       {:error, message} ->
         errors = for %{severity: :error} = d <- diagnostics, do: DpPopcorn.Diagnostics.format(d)
         %{ok: false, error: Enum.join(if(errors == [], do: [message], else: errors), "\n")}
@@ -126,22 +133,96 @@ defmodule DpPopcorn.Server do
     for [file, source] <- files, module <- Code.compile_string(source, file), do: module
   end
 
-  # Calls from compiled grader code into compile-only modules, which jobs
-  # don't have. (Calls with a computed module, e.g. via apply/3, can't be
-  # seen here.)
-  defp calls_into(modules, compile_only) do
-    for {mod, binary} <- modules,
-        {:ok, {^mod, [imports: imports]}} = :beam_lib.chunks(binary, [:imports]),
-        {callee, fun, arity} <- imports,
-        callee in compile_only do
-      caller = if mod == DpGrader.Script, do: "The grader script", else: inspect(mod)
+  # Validate the retained BEAM imports against the compiled artifact and
+  # the bundled runtime. Computed targets of apply/3 resolve at run time.
+  defp invalid_calls(modules, compile_only, runtime) do
+    metadata =
+      for {mod, binary} <- modules do
+        {:ok, {^mod, [imports: imports, exports: exports]}} =
+          :beam_lib.chunks(binary, [:imports, :exports])
 
-      "#{caller} calls #{inspect(callee)}.#{fun}/#{arity} at run time, but " <>
-        "#{inspect(callee)} is compile-only: use it at the top level of the script, " <>
-        "e.g. to compute expected answers that tests capture"
+        {mod, imports, MapSet.new(exports)}
+      end
+
+    exports = Map.new(metadata, fn {mod, _, exports} -> {mod, exports} end)
+    compile_only = MapSet.new(compile_only)
+
+    runtime_modules =
+      for {_, imports, _} <- metadata,
+          {callee, _, _} <- imports,
+          not Map.has_key?(exports, callee),
+          not MapSet.member?(compile_only, callee),
+          uniq: true,
+          do: callee
+
+    runtime_exports =
+      Map.new(runtime_modules, fn mod -> {mod, runtime_exports(mod, runtime)} end)
+
+    available = Map.merge(runtime_exports, exports)
+
+    for {mod, imports, _} <- metadata,
+        {callee, fun, arity} = mfa <- imports,
+        problem = invalid_call(callee, fun, arity, available, compile_only),
+        uniq: true do
+      {mod, mfa, problem}
     end
-    |> Enum.uniq()
   end
+
+  defp runtime_exports(mod, runtime) do
+    case Map.fetch(runtime, Atom.to_string(mod)) do
+      {:ok, file} when is_list(file) ->
+        case :beam_lib.chunks(file, [:exports]) do
+          {:ok, {^mod, [exports: exports]}} -> MapSet.new(exports)
+          _ -> MapSet.new()
+        end
+
+      {:ok, :preloaded} ->
+        MapSet.new(mod.module_info(:exports))
+
+      _ ->
+        MapSet.new()
+    end
+  end
+
+  defp invalid_call(callee, fun, arity, exports, compile_only) do
+    cond do
+      MapSet.member?(compile_only, callee) ->
+        :compile_only
+
+      Map.has_key?(exports, callee) and MapSet.member?(exports[callee], {fun, arity}) ->
+        nil
+
+      true ->
+        :undefined
+    end
+  end
+
+  defp validation_message({mod, {callee, fun, arity}, :compile_only}, _diagnostics) do
+    "#{caller_name(mod)} calls #{inspect(callee)}.#{fun}/#{arity} at run time, but " <>
+      "#{inspect(callee)} is compile-only: use it at the top level of the script, " <>
+      "e.g. to compute expected answers that tests capture"
+  end
+
+  defp validation_message({mod, {callee, fun, arity}, :undefined}, diagnostics) do
+    target = Exception.format_mfa(callee, fun, arity)
+
+    diagnostic =
+      Enum.find(diagnostics, fn diagnostic ->
+        String.starts_with?(diagnostic.message, target <> " is undefined") and
+          match?([{^mod, _, _, _} | _], diagnostic[:stacktrace])
+      end)
+
+    if diagnostic do
+      DpPopcorn.Diagnostics.format(%{diagnostic | severity: :error})
+    else
+      "#{caller_name(mod)} calls #{target} at run time, but it is undefined"
+    end
+  end
+
+  defp validation_message(message, _diagnostics), do: message
+
+  defp caller_name(DpGrader.Script), do: "The grader script"
+  defp caller_name(mod), do: inspect(mod)
 
   # Structs the script lets transferred values contain must be in the
   # artifact, so that they are loaded when tests run.

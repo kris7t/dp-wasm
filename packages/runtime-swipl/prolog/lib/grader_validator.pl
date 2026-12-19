@@ -4,7 +4,6 @@
 :- use_module(library(json), [json_write_dict/3]).
 :- use_module(grader_cases, [load_cases/1]).
 :- use_module(grader_compiler, [checked_load/1]).
-:- use_module(grader_verdict, [action_verdict/2]).
 
 :- multifile prolog:called_by/4, prolog:error_message//1.
 
@@ -91,26 +90,27 @@ prolog:called_by(require(Check, Action), dp_swipl_verdict, Module, Goals) :-
     ;   Goals = [Check]
     ).
 prolog:called_by(Call, dp_swipl_grader, Module, Goals) :-
-    transfer_options(Call, Options),
+    transfer_options(Call, Options, Kind),
     strip_module(Module:Options, Caller, List),
     is_list(List),
     findall(Goal,
             ( member(Option, List),
               compound(Option),
               compound_name_arguments(Option, Name, Args),
-              memberchk(Name, [on_exception, on_vm_failure]),
-              ( Args = [Action] ; Args = [_, Action] ),
+              memberchk(Name, [Kind, on_vm_failure]),
+              ( Args = [Action] ; Name \== on_mismatch, Args = [_, Action] ),
               handler_goal(Caller, Action, Goal)
             ), Goals).
 
-transfer_options(student_call(_, Options), Options).
-transfer_options(student_call_ignoring(_, Options, _), Options).
-transfer_options(student_fetch(_, _, Options), Options).
-transfer_options(student_fetch_ignoring(_, _, Options, _), Options).
+transfer_options(student_call(_, Options), Options, on_exception).
+transfer_options(student_call_ignoring(_, Options, _), Options, on_exception).
+transfer_options(student_fetch(_, _, Options), Options, on_mismatch).
+transfer_options(student_fetch_ignoring(_, _, Options, _), Options, on_mismatch).
 
 handler_goal(Module, Action, Module:Action) :-
     nonvar(Action),
-    \+ action_verdict(Module:Action, _).
+    strip_module(Module:Action, _, Plain),
+    \+ string(Plain).
 
 prolog:error_message(grader_build(test(Name), Error)) -->
     { message_to_string(Error, Message) },

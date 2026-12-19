@@ -196,6 +196,18 @@ defmodule DpPopcorn.TransferTest do
     end
   end
 
+  test "outgoing arguments count the root list and each child at the same depth boundary" do
+    nest = fn leaf -> Enum.reduce(1..9_999, leaf, fn _, child -> {child} end) end
+    assert :ok = Term.check_args!([nest.(1)], @owner)
+    assert :ok = Term.check_args!([nest.(self())], @owner)
+
+    for leaf <- [{1}, [1], %{key: 1}] do
+      assert_raise ArgumentError, ~r/exceeds the transfer limits/, fn ->
+        Term.check_args!([nest.(leaf)], @owner)
+      end
+    end
+  end
+
   test "compact byte lists count against the million-term limit by element" do
     # Each STRING_EXT is one list and one term per byte. The reply tuple,
     # its tag and the inner tuple account for three more terms.

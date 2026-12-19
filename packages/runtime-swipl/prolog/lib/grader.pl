@@ -8,7 +8,6 @@
 
 :- use_module(library(apply), [maplist/3]).
 :- use_module(library(error), [must_be/2]).
-:- use_module(library(pairs), [pairs_keys_values/3]).
 :- use_module(grader_verdict, [feedback_value/2]).
 
 :- meta_predicate register_test(?, :, 0).
@@ -63,14 +62,11 @@ register_batch(Site, Name, QualifiedOptions, Body) :-
     maplist(test_option, Options, Pairs),
     dict_create(Settings, options, Pairs),
     setting(Settings, forall, true, Generator),
-    findall(Name-Case,
+    findall(Case,
             ( call(Build:Generator),
               prepare_case(Build, Site, Name, Settings, Body, Case)
             ),
-            NamedCases),
-    pairs_keys_values(NamedCases, Names, Cases),
-    msort(Names, Sorted),
-    check_unique_names(Sorted),
+            Cases),
     assertz(registered_batch(Cases)).
 
 test_option(Option, Key-Value) :-
@@ -172,14 +168,6 @@ check_captured_terms(Term) :-
     ->  true
     ;   throw(error(domain_error(serializable_test_case, Term), _))
     ).
-
-check_unique_names([First, Second | Rest]) :-
-    !,
-    (   First == Second
-    ->  throw(error(permission_error(register, duplicate_test_name, First), _))
-    ;   check_unique_names([Second | Rest])
-    ).
-check_unique_names(_).
 
 collect_registrations(Goal, Cases) :-
     setup_call_cleanup(

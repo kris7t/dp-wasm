@@ -140,10 +140,16 @@ test(failing_preparation,
                    _))]) :-
     compile_script("test(k, [prepare(fail)]) :- true.").
 
-test(duplicate_generated_name,
-     [throws(error(grader_build(_, error(permission_error(register, duplicate_test_name, k(1)),
-                                         _)), _))]) :-
-    compile_script("test(k(N), [forall(member(N, [1, 1]))]) :- true.").
+test(repeated_generated_names,
+     [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir))]) :-
+    write_file(Dir, script, "
+        test(k(N), [forall(member(N, [1, 1]))]) :- true.
+        test(\"Human-readable name\", [forall(member(N, [1, 2])), true(N > 0)]) :- true.
+    ", Script),
+    compile_tests(Script, [], [], Plan, Cases),
+    findall(Name, (member(Test, Plan), get_dict(name, Test, Name)), Names),
+    assertion(Names == ["k(1)", "k(1)", "Human-readable name", "Human-readable name"]),
+    assertion(length(Cases, 4)).
 
 test(source_error,
      [throws(error(grader_source(error(syntax_error(_), _)), _))]) :-

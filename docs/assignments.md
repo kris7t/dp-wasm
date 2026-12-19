@@ -139,6 +139,8 @@ end
 and grading assertions and verdict helpers. The same setup works in
 included modules and compile-only test generators.
 
+Test names are display labels and may repeat.
+
 A grader script is a module body. Its top level runs once, when the grader is
 compiled, without a submission: it can compute test inputs and expected
 answers, define helper functions, and register tests, but must not call the
@@ -168,7 +170,10 @@ Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
   test's student VM and returns `{:ok, value}` or `{:error, reason}`.
   `student_call(mod, fun, args, opts)` takes a computed function. Arguments
   are data and handles of the same test; funs are rejected, because the
-  submission could read their code and captured variables.
+  submission could read their code and captured variables. The argument
+  list and result shape are checked against the transfer size and depth
+  limits before the request is sent. Exceeding these limits raises a
+  grader error.
 - **`return:`** is the result's shape (below), `:value` by default.
 - **`student_fetch(handle, shape)`** transfers a kept value later, without
   running student code.
@@ -362,6 +367,27 @@ answers. Use `fail` to expect exhaustion without an answer.
 See the [Prolog grader design](architecture.md#prolog-librarygrader)
 for the expectation and feedback rules.
 
+Test names may be strings, atoms or ground terms such as `fib(7)`.
+Names are display labels and can repeat, so a group of generated cases
+can share one human-readable name without revealing the inputs.
+
+```prolog
+test("Large Fibonacci numbers", [
+    forall(member(N, [50, 100])),
+    prepare(reference:fib(N, Expected)),
+    true(Actual == Expected)
+]) :-
+    student_call(fib(N, Actual)).
+```
+
+For programmatic registration, the compiler calls an optional
+`build_tests/0` hook after collecting the declarations. Use
+`register_test(Name, Options, Body)` in this hook or a build-only helper.
+It accepts the same options and expands `forall(Generator)` each time
+it is called. To compute a different display name for each generated
+input, bind the name in the generator, for example
+`forall((member(N, [1, 2]), format(string(Name), "Case ~d", [N])))`.
+
 ### Checking student answers
 
 Use `require(Goal)` for a check that should stop the test on failure.
@@ -369,8 +395,9 @@ It preserves successful bindings and choice points. On failure it awards
 zero and supplies a diagnostic. Use a unification to unpack an answer or
 `==/2` to check two terms without binding them. Exceptions propagate normally.
 `require(Goal, Action)` uses the same actions as `on_exception`. On failure,
-a verdict finishes the test and a string acts as `fail(Message)`. A grader
-goal runs as written and gives the result of the requirement. For example,
+a feedback string acts as `fail_test(Message)`. A callable action runs as
+an ordinary grader goal and gives the result of the requirement. Use
+`fail_test` to finish with zero and `fail` for logical failure. For example,
 `require(find_key(Pair, Key), Key = fallback)` binds the default key if
 `find_key/2` fails.
 
@@ -414,21 +441,22 @@ solutions or a fetch pattern that does not match fails as an ordinary Prolog
 goal. Use `[fail]` to test for that outcome.
 
 `student_call/2` accepts these options for exceptions thrown by student
-goals. Fetch uses the same operation options and matches terms held in a
-snapshot.
+goals.
 
 | Option                               | Effect                                                                       |
 | ------------------------------------ | ---------------------------------------------------------------------------- |
 | `on_exception("Invalid slot.")`      | Finish with zero and the supplied feedback.                                  |
-| `on_exception(fail)`                 | Finish with zero and use fallback feedback or the exception diagnostic.      |
-| `on_exception(fail(none))`           | Finish with zero and omit feedback.                                          |
+| `on_exception(fail_test)`            | Finish with zero and use fallback feedback or the exception diagnostic.      |
+| `on_exception(fail_test(none))`      | Finish with zero and omit feedback.                                          |
 | `on_exception(score(1))`             | Finish with one point and use fallback feedback or the exception diagnostic. |
 | `on_exception(score(1, "Feedback"))` | Finish with one point and the supplied feedback.                             |
 | `on_exception(pass)`                 | Finish with full credit.                                                     |
 
 `on_exception(Action)` is shorthand for `on_exception(_, Action)`. Both
-forms accept a verdict, a feedback string, or a grader goal. A string acts
-as `fail(Message)`, and a goal runs as written. Use
+forms accept a grader goal or a feedback string. A string acts as
+`fail_test(Message)`. A goal runs as written, with its normal module
+qualification. `on_exception(fail)` converts an exception into logical
+failure. Use
 `on_exception(Pattern, Action)` to match a specific exception or bind
 variables from the exception for your goal. An unmatched exception keeps
 its student attribution.
@@ -493,7 +521,7 @@ test(large_schedule, [timeout("200ms"), feedback("Could not solve the large case
 ```
 
 The host retains its status and zero score even if the handler produces
-`pass` or `score/2`. Explicit feedback is preserved, and `fail(none)`
+`pass` or `score/2`. Explicit feedback is preserved, and `fail_test(none)`
 suppresses feedback. An ordinary grader goal can compute feedback using
 the bound reason. If it returns, subsequent student calls and fetches in
 the same test encounter the same VM failure. The student-side cursors and
@@ -515,8 +543,19 @@ Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.
 This lets you query and refine a term with CLP(FD) constraints across calls.
 `student_fetch(Handle, Pattern)` matches the held term and binds the pattern
 variables. Use `student_fetch/3` with `handle(Variable)` to keep a matching
-subterm. Bare `_`
-in a source-written call matches without transferring a value.
+subterm. Bare `_` in a source-written call matches without transferring a
+value.
+
+A pattern mismatch fails as an ordinary goal, allowing backtracking or a
+test with the `[fail]` expectation. `on_mismatch(Action)` can run a grader
+goal or finish with a verdict or feedback string, using the same action
+syntax as `require/2`. For example,
+`student_fetch(H, pair(a, X), [on_mismatch("Expected a pair with key a.")])`
+finishes with zero and the supplied message on mismatch. The ordinary
+logical failure remains available with `on_mismatch(fail)`. An action
+that recovers can bind pattern variables itself. Implicit feedback for a
+verdict from the handler describes the failed match. Use
+`on_vm_failure` for VM failures.
 
 ```prolog
 test(first_field, [true(Key == k)]) :-

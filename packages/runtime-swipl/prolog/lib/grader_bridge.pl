@@ -8,7 +8,7 @@
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles).
-:- use_module(grader_verdict, [action_verdict/2, finish_test/1, with_diagnostic/2]).
+:- use_module(grader_verdict, [action_goal/2, finish_test/1, with_diagnostic/2]).
 
 :- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
                   student_fetch(+, +, :), student_fetch_ignoring(+, +, :, +),
@@ -26,7 +26,7 @@ student_call_ignoring(Goal, QualifiedOptions, Ignored) :-
     must_be(callable, Goal),
     strip_module(QualifiedOptions, Caller, Options),
     encode_term(goal, Goal, Tokens, Vars, Groups),
-    call_options(Options, Handler, VmHandler, Transfer),
+    operation_options(Options, on_exception, Handler, VmHandler, Transfer),
     transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
     maplist(group_snapshot, Groups, Snapshots),
     with_vm_handler(
@@ -50,41 +50,43 @@ student_fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
     Group = group(_, Snapshot, _),
     strip_module(QualifiedOptions, Caller, Options),
     encode_term(grader, Pattern, Tokens, Vars, _),
-    call_options(Options, _, VmHandler, Transfer),
+    operation_options(Options, on_mismatch, Mismatch, VmHandler, Transfer),
     transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
     with_vm_handler(
-        fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group),
+        fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group,
+                     Pattern, Caller, Mismatch),
         Caller, VmHandler).
 
-fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group) :-
+fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group, Pattern, Caller, Mismatch) :-
     exchange(["fetch", Snapshot, Slot, Tokens, Slots], Reply),
     (   Reply = ["matched", Values, Live, Detached]
     ->  bind_answer(Selected, [Group], Values, Live, Detached)
     ;   Reply = ["mismatch"]
-    ->  fail
+    ->  handle_mismatch(Mismatch, Caller, Pattern)
     ;   throw(error(swipl_term_protocol, _))
     ).
 
 group_snapshot(group(_, Snapshot, _), Snapshot).
 
-call_options(Options, Handler, VmHandler, Transfer) :-
+% Each operation supports VM-failure actions and one operation-specific
+% handler. A fetch cannot run a student goal, so its ordinary failure is
+% instead a mismatch.
+operation_options(Options, Kind, Handler, VmHandler, Transfer) :-
     must_be(list, Options),
-    partition(handler_option(on_exception), Options, Exceptions, Remaining),
+    partition(handler_option(Kind), Options, Handlers, Remaining),
     partition(handler_option(on_vm_failure), Remaining, Failures, Transfer),
-    (   parse_handler(Exceptions, Handler),
-        parse_handler(Failures, VmHandler)
+    (   parse_handler(Kind, Handlers, Handler),
+        parse_handler(on_vm_failure, Failures, VmHandler)
     ->  true
-    ;   throw(error(domain_error(student_call_options, Options), _))
+    ;   throw(error(domain_error(student_operation_options, Options), _))
     ).
 
-parse_handler([], none).
-parse_handler([Option], handler(Pattern, Goal)) :-
+parse_handler(_, [], none).
+parse_handler(Kind, [Option], handler(Pattern, Goal)) :-
     compound_name_arguments(Option, _, Args),
-    ( Args = [Action] ; Args = [Pattern, Action] ),
-    (   action_verdict(Action, Verdict)
-    ->  Goal = dp_swipl_verdict:finish_test(Verdict)
-    ;   callable(Action), Goal = Action
-    ).
+    ( Args = [Action] ; Kind \== on_mismatch, Args = [Pattern, Action] ),
+    action_goal(Action, Goal),
+    callable(Goal).
 
 handler_option(Name, Option) :-
     compound(Option),
@@ -160,6 +162,12 @@ handle_exception(Handler, Module, Exception) :-
         with_diagnostic(Diagnostic, Module:Goal)
     ;   throw_student(Exception)
     ).
+
+handle_mismatch(none, _, _) :- fail.
+handle_mismatch(handler(_, Goal), Module, Pattern) :-
+    term_preview(Pattern, Text),
+    format(string(Diagnostic), 'The kept term did not match ~s.', [Text]),
+    with_diagnostic(Diagnostic, Module:Goal).
 
 student_exception_diagnostic(Exception, Diagnostic) :-
     term_preview(Exception, Text),

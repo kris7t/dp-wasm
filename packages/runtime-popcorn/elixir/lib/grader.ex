@@ -370,6 +370,7 @@ defmodule Grader do
     opts = Keyword.validate!(opts, return: :value)
     shape = Shape.validate!(opts[:return])
     Term.check_args!(args, owner)
+    Term.check_args!(shape, owner)
     request(run, owner, {:call, mod, fun, args, shape}, shape)
   end
 
@@ -379,6 +380,7 @@ defmodule Grader do
     {run, owner} = GraderContext.current!()
     Term.check_args!(handle, owner)
     shape = Shape.validate!(shape)
+    Term.check_args!(shape, owner)
     request(run, owner, {:fetch, handle.id, shape}, shape)
   end
 

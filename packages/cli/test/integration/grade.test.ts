@@ -782,6 +782,37 @@ void describe(
       );
     });
 
+    void it("rejects unresolved static runtime calls in the compiled grader", async () => {
+      const grader = {
+        kind: "source" as const,
+        name: "unresolved",
+        fileName: "unresolved.exs",
+        include: [
+          { fileName: "helpers.ex", source: "defmodule Helpers do\n  def present, do: :ok\nend" },
+        ],
+        compileOnly: [],
+      };
+      for (const [call, expected] of [
+        [
+          "MissingGraderModule.check()",
+          /unresolved\.exs:3:.*MissingGraderModule\.check\/0 is undefined/,
+        ],
+        ["Helpers.missing()", /unresolved\.exs:3:.*Helpers\.missing\/0 is undefined/],
+        ["Enum.missing([])", /unresolved\.exs:3:.*Enum\.missing\/1 is undefined/],
+      ] as const) {
+        const source = `use Grader\ntest "unresolved" do\n  ${call}\nend`;
+        await assert.rejects(
+          compileGraders(
+            pool,
+            assignment.manifest.runtime,
+            [{ ...grader, source }],
+            assignment.manifest.limits,
+          ),
+          { message: expected },
+        );
+      }
+    });
+
     void it("says what failed in a grader's compile-time code, and where", async () => {
       const failing = (name: string, source: string) => ({
         kind: "source" as const,

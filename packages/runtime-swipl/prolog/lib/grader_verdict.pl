@@ -2,7 +2,7 @@
           [ finish_test/1, pass/0, fail_test/0, fail_test/1,
             score/1, score/2, require/1, require/2,
             with_verdict_context/2, test_exit/4,
-            feedback_value/2, action_verdict/2, with_diagnostic/2 ]).
+            feedback_value/2, action_goal/2, with_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io, [term_preview/2]).
@@ -17,7 +17,7 @@ score(Points) :- finish_test(score(Points)).
 score(Points, Text) :- finish_test(score(Points, Text)).
 
 require(Goal) :-
-    require(Goal, fail).
+    require(Goal, fail_test).
 
 require(Goal, QualifiedAction) :-
     (   call(Goal)
@@ -25,21 +25,17 @@ require(Goal, QualifiedAction) :-
     ;   strip_module(Goal, _, Check),
         term_preview(Check, Text),
         format(string(Diagnostic), 'The check ~s failed.', [Text]),
-        with_diagnostic(Diagnostic,
-            (   action_verdict(QualifiedAction, Verdict)
-            ->  finish_test(Verdict)
-            ;   call(QualifiedAction)
-            ))
+        action_goal(QualifiedAction, Action),
+        with_diagnostic(Diagnostic, Action)
     ).
 
-action_verdict(QualifiedAction, Verdict) :-
+% A feedback string is shorthand for fail_test/1. All other actions
+% retain their ordinary goal and module semantics.
+action_goal(QualifiedAction, Goal) :-
     strip_module(QualifiedAction, _, Action),
     (   string(Action)
-    ->  Verdict = fail(Action)
-    ;   callable(Action),
-        functor(Action, Name, Arity),
-        memberchk(Name/Arity, [pass/0, fail/0, fail/1, score/1, score/2]),
-        Verdict = Action
+    ->  Goal = dp_swipl_verdict:fail_test(Action)
+    ;   Goal = QualifiedAction
     ).
 
 % Restore the enclosing diagnostic on each successful answer. Backtracking
