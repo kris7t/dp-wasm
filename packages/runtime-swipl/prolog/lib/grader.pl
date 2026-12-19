@@ -189,7 +189,7 @@ check_feedback(feedback(Value)) :-
 
 check_captured_terms(Term) :-
     (   acyclic_term(Term), term_attvars(Term, []),
-        \+ (sub_term(Part, Term), Part \== [], blob(Part, Type), Type \== text)
+        \+ (sub_term(Part, Term), Part \== [], blob(Part, _), \+ atom(Part))
     ->  true
     ;   throw(error(domain_error(serializable_test_case, Term), _))
     ).

@@ -110,8 +110,9 @@ test(hook_only_grader, [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir))])
     write_file(Dir, script, "
         :- use_module(library(grader)).
         build_tests :-
-            register_test(\"manual\", [true(X == 3), prepare(Feedback = \"Explanation\"),
-                                      feedback(Feedback)], X = 3).
+            register_test(\"manual\", [true(X == 'jelölő 🌻'),
+                                      prepare((Mark = 'jelölő 🌻', Feedback = \"Explanation\")),
+                                      feedback(Feedback)], X = Mark).
     ", Script),
     compile_tests(Script, [], [], [test{max_score:1, name:"manual"}], [Case]),
     Case = compiled_case(_, _, Module:Body, true(Check), feedback(Feedback)),

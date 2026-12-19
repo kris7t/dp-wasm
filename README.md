@@ -124,7 +124,7 @@ npm run grade -- examples/elixir/fib examples/elixir/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 (cd packages/runtime-popcorn/elixir && mix test)  # native transfer and session properties
 swipl -q -f none -p library=packages/runtime-swipl/prolog/lib \
-  -s packages/runtime-swipl/prolog/test/compiler.pl -g run_tests -t halt  # native Prolog grader compiler
+  -s packages/runtime-swipl/prolog/test/all.pl -g run_tests -t halt  # native compiler and properties (SWI-Prolog 11)
 npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn needs the bundle)
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)

@@ -56,7 +56,7 @@ encode(Term, Side, Refs, Depth, Rest, Left) -->
     ->  { number_string(Term, Text), Left = Rest }, [["number", Text]]
     ;   { grader_input(Side), Term = '$dp_unknown_atom'(Name) }
     ->  { string(Name), Left = Rest }, [["atom", Name]]
-    ;   { atom(Term), blob(Term, text) }
+    ;   { atom(Term) }
     ->  { atom_string(Term, Name), Left = Rest }, [["atom", Name]]
     ;   { blob(Term, _) }
     ->  { transfer_error(blob) }
@@ -263,7 +263,7 @@ keyed_pair(Key-Value, Identity-(Key-Value)) :-
     ->  Identity = Key
     ;   Key == []
     ->  Identity = nil
-    ;   atom(Key), blob(Key, text)
+    ;   atom(Key)
     ->  atom_string(Key, Identity)
     ;   unknown_atom(Key), Key = '$dp_unknown_atom'(Identity)
     ).
@@ -296,7 +296,7 @@ decode_compound(decoding(grader, _, Cache), Name, Arity, Args, Term) :-
 
 known_atom(Name, Atom) :-
     current_atom(Atom),
-    blob(Atom, text),
+    atom(Atom),
     atom_string(Atom, Existing),
     Existing == Name,
     !.

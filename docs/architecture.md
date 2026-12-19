@@ -266,6 +266,14 @@ The [transfer tests](../packages/runtime-popcorn/elixir/test/transfer_test.exs) 
 
 The [session tests](../packages/runtime-popcorn/elixir/test/session_test.exs) run the student session on the native BEAM. They interleave two cursors over one source, check which items the source produces and when it closes, and fetch values kept by handle. The Wasm integration tests cover the Popcorn bridge and grader-side stream wrapper. To reproduce a property failure, run `mix test --seed N` in `packages/runtime-popcorn/elixir` with the seed printed by ExUnit.
 
+### Prolog transfer properties
+
+The native [transfer tests](../packages/runtime-swipl/prolog/test/transfer.pl) use SWI-Prolog's `library(random_terms)` to generate terms with shared variables and subterms. They check round trips through the JSON bridge, escaping of reserved functors, handling of unknown names, malformed messages and read-only pattern matching on constrained variables.
+
+The [session tests](../packages/runtime-swipl/prolog/test/session.pl) run both ends of a grader call with random combinations of transfer modes. They also interleave two student engines, cut one early and check each read and cleanup. Saved answers must remain available until session teardown. Separate snapshots must preserve variable sharing and constraints within each copy.
+
+PlUnit runs 100 trials per property. To replay a failure reported as `trial(N)`, set `DP_PROLOG_SEED=N` when running the [native tests](../README.md#development).
+
 ### Container image
 
 The [Dockerfile](../Dockerfile) builds a distroless Node image (about 240 MB). It requires cgroups (`DP_WASM_CONFINE=cgroup`), distinct sandbox users (`DP_WASM_SANDBOX_USER=required`), and Landlock (`DP_WASM_LANDLOCK=required`).

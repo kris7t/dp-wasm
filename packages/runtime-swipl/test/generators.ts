@@ -4,7 +4,7 @@ import * as fc from "fast-check";
 // Parsed only by the student. Reusing the same variable names deliberately
 // creates sharing across subterms, dict tags, list tails and answer slots.
 const leaf = fc.oneof(
-  fc.constantFrom("X", "Y", "[]", "ok", "dp_fresh_name", "1r3", "-0.0", '"árvíz 🌻"'),
+  fc.constantFrom("X", "Y", "[]", "ok", "dp_fresh_name", "1r3", "-0.0", '"árvíz 🌻"', "'tűz 🌻'"),
   fc.bigInt({ min: -(2n ** 96n), max: 2n ** 96n }).map(String),
   fc
     .double({ noNaN: true, noDefaultInfinity: true })
