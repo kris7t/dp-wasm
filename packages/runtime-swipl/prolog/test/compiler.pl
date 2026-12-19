@@ -20,9 +20,9 @@ test(prepared_cases_run_in_a_fresh_process,
         register_extra(Runtime) :-
             register_test(extra(N),
                           [forall(extra_input(N)), prepare(expected(N, Expected)),
-                           verdict(Verdict)],
+                           max_score(2)],
                           Runtime:( runtime_helper:actual(N, Expected),
-                                    Verdict = score(1, \"Found the expected value.\")
+                                    grader:score(1, \"Found the expected value.\")
                                   )).
     ", Reference),
     write_file(Dir, helper, "
@@ -90,12 +90,17 @@ test(prepared_cases_run_in_a_fresh_process,
                      file_base_name(RuntimeSource, 'script.pl'),
                      findall(Case, dp_swipl_compiled_grader:runtime_case(_, Case), Cases),
                      length(Cases, 6),
-                     forall(member(compiled_case(_, _, Context:Body, Check, _), Cases),
-                            ( Context == fib_grader,
-                              call(Context:Body),
-                              ( Check = true(Goal) -> call(Context:Goal)
-                              ; Check = verdict(score(1, \"Found the expected value.\"))
-                              )
+                     forall(member(compiled_case(_, _, Context:_, _, _), Cases), Context == fib_grader),
+                     forall(between(0, 5, Index),
+                            ( dp_swipl_io:format_message([Index, 10000], Input),
+                              dp_swipl_cases:start_case(Input),
+                              dp_swipl_grader:first(Output),
+                              dp_swipl_io:parse_message(Output, [\"done\", [\"case\", _, Verdict, Override, _, _]]),
+                              ( Index < 4 -> Verdict == [\"pass\"], Override == @(null)
+                              ; Verdict = [\"score\", Points], Points =:= 1,
+                                Override == \"Found the expected value.\"
+                              ),
+                              dp_swipl_grader:stop
                             ))",
                     '-t', halt, '--', Artifact, Helper],
                    [process(Pid)]),
@@ -106,15 +111,24 @@ test(hook_only_grader, [setup(make_fixture(Dir)), cleanup(remove_fixture(Dir))])
     write_file(Dir, script, "
         :- use_module(library(grader)).
         build_tests :-
-            register_test(\"manual\", [true(X == 3), feedback(Feedback)],
-                          (X = 3, Feedback = \"Explanation\")).
+            register_test(\"manual\", [true(X == 3), prepare(Feedback = \"Explanation\"),
+                                      feedback(Feedback)], X = 3).
     ", Script),
     compile_tests(Script, [], [], [test{max_score:1, name:"manual"}], [Case]),
     Case = compiled_case(_, _, Module:Body, true(Check), feedback(Feedback)),
-    assertion(var(Feedback)),
+    assertion(Feedback == "Explanation"),
     call(Module:Body),
-    assertion(Module:Check),
-    assertion(Feedback == "Explanation").
+    assertion(Module:Check).
+
+test(feedback_must_be_prepared,
+     [throws(error(grader_build(source('script.pl', _),
+                               error(grader_case(k, error(instantiation_error, _)), _)), _))]) :-
+    compile_script("test(k, [feedback(F)]) :- F = \"Runtime feedback\".").
+
+test(feedback_must_be_text,
+     [throws(error(grader_build(source('script.pl', _),
+                               error(grader_case(k, error(type_error(string, 1), _)), _)), _))]) :-
+    compile_script("test(k, [feedback(1)]) :- true.").
 
 test(nondeterministic_preparation,
      [throws(error(grader_build(source('script.pl', _),

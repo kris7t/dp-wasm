@@ -1,7 +1,7 @@
 :- module(dp_swipl_verdict,
           [ finish_test/1, pass/0, fail_test/0, fail_test/1,
             score/1, score/2, require/1, require/2,
-            with_verdict_context/2, test_exit/4, explicit_verdict/4,
+            with_verdict_context/2, test_exit/4,
             feedback_value/2, action_verdict/2, with_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).

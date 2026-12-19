@@ -7,7 +7,7 @@
                               student_exception_diagnostic/2]).
 :- use_module(grader_compiler, [checked_load/1]).
 :- use_module(grader_verdict,
-              [with_verdict_context/2, test_exit/4, explicit_verdict/4, feedback_value/2]).
+              [with_verdict_context/2, test_exit/4, feedback_value/2]).
 
 :- multifile prolog:prolog_exception_hook/5.
 
@@ -43,38 +43,40 @@ start_case(Input) :-
 evaluate_case(compiled_case(Plan, Site, Body, Expectation, Feedback), TextLimit,
               ["case", Max, Verdict, Override, Fallback, Diagnostic]) :-
     Max is float(Plan.max_score),
+    fallback_feedback(Feedback, Default),
     with_verdict_context(Max,
-        case_result(Site, Body, Expectation, Feedback, Max,
-                    Verdict, Explicit, Default, Diagnostic)),
+        case_result(Site, Body, Expectation, Verdict, Explicit, Diagnostic)),
     limit_text(Explicit, TextLimit, Override),
-    limit_text(Default, TextLimit, Fallback).
+    (   Verdict = ["grader_error", _]
+    ->  Fallback = @(null)
+    ;   limit_text(Default, TextLimit, Fallback)
+    ).
 
-case_result(Site, Body, Expectation, Feedback, Max, Verdict, Explicit, Default, Diagnostic) :-
+case_result(Site, Body, Expectation, Verdict, Explicit, Diagnostic) :-
     prolog_current_frame(Frame),
     nb_setval(dp_swipl_case_catcher, Frame),
     nb_setval(dp_swipl_case_error, grader),
-    catch(( expect(Expectation, Body, Max, Verdict, Explicit, Diagnostic),
+    catch(( expect(Expectation, Body, Verdict, Diagnostic),
             flush_closes,
-            fallback_feedback(Feedback, Default)
+            Explicit = @(null)
           ),
           Error,
-          recover_case(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic)),
+          recover_case(Error, Site, Verdict, Explicit, Diagnostic)),
     nb_delete(dp_swipl_case_catcher),
     nb_delete(dp_swipl_case_error).
 
-recover_case(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic) :-
+recover_case(Error, Site, Verdict, Explicit, Diagnostic) :-
     drain_closes(Cleanup),
     (   Cleanup = grader_error(Fault)
     ->  Explicit = @(null),
-        grader_failure(Fault, Site, Verdict, Default, Diagnostic)
+        grader_failure(Fault, Site, Verdict, Diagnostic)
     ;   test_exit(Error, EarlyVerdict, EarlyFeedback, EarlyDiagnostic)
     ->  (   Cleanup = exception(Fault)
         ->  Verdict = ["fail"], Explicit = @(null),
-            student_failure(Fault, Feedback, Default, Diagnostic)
-        ;   Verdict = EarlyVerdict, Explicit = EarlyFeedback, Diagnostic = EarlyDiagnostic,
-            fallback_feedback(Feedback, Default)
+            student_exception_diagnostic(Fault, Diagnostic)
+        ;   Verdict = EarlyVerdict, Explicit = EarlyFeedback, Diagnostic = EarlyDiagnostic
         )
-    ;   case_exception(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic)
+    ;   case_exception(Error, Site, Verdict, Explicit, Diagnostic)
     ).
 
 % The hook runs before unwinding. Record only a student throw that reaches
@@ -89,53 +91,41 @@ note_student_exception(Catcher) :-
     nb_current(dp_swipl_case_catcher, Catcher),
     nb_setval(dp_swipl_case_error, student).
 
-case_exception(Error, Site, Feedback, Verdict, @(null), Fallback, Diagnostic) :-
+case_exception(Error, Site, Verdict, @(null), Diagnostic) :-
     (   nb_getval(dp_swipl_case_error, student)
     ->  Verdict = ["fail"],
-        student_failure(Error, Feedback, Fallback, Diagnostic)
-    ;   grader_failure(Error, Site, Verdict, Fallback, Diagnostic)
+        student_exception_diagnostic(Error, Diagnostic)
+    ;   grader_failure(Error, Site, Verdict, Diagnostic)
     ).
 
-grader_failure(Error, Site, ["grader_error", Detail], @(null), @(null)) :-
+grader_failure(Error, Site, ["grader_error", Detail], @(null)) :-
     term_preview(Error, Text),
     source_error(Site, Text, Detail).
-
-student_failure(Error, Feedback, Fallback, Diagnostic) :-
-    student_exception_diagnostic(Error, Diagnostic),
-    fallback_feedback(Feedback, Fallback).
 
 source_error(source(File, Line), Text, Detail) :-
     !,
     format(string(Detail), '~w:~d: ~s', [File, Line, Text]).
 source_error(_, Text, Text).
 
-expect(true(Check), Module:Body, _, Verdict, @(null), Diagnostic) :-
+expect(true(Check), Module:Body, Verdict, Diagnostic) :-
     body_status(Module:Body, Status),
     (   Status == passed
     ->  body_status(Module:Check, CheckStatus),
         check_result(CheckStatus, Check, Verdict, Diagnostic)
     ;   failed_body(Status, Verdict, Diagnostic)
     ).
-expect(all(Comparison), Body, _, Verdict, @(null), Diagnostic) :-
+expect(all(Comparison), Body, Verdict, Diagnostic) :-
     collect_answers(Comparison, Body, Op, Expected, Actual),
     compare_answers(Op, Expected, Actual, Verdict, Diagnostic).
-expect(set(Comparison), Body, _, Verdict, @(null), Diagnostic) :-
+expect(set(Comparison), Body, Verdict, Diagnostic) :-
     collect_answers(Comparison, Body, Op, Expected0, Actual0),
     sort(Expected0, Expected),
     sort(Actual0, Actual),
     compare_answers(Op, Expected, Actual, Verdict, Diagnostic).
-expect(fail, Body, _, Verdict, @(null), Diagnostic) :-
+expect(fail, Body, Verdict, Diagnostic) :-
     (   call(Body)
     ->  Verdict = ["fail"], Diagnostic = "Expected the body to fail."
     ;   Verdict = ["pass"], Diagnostic = @(null)
-    ).
-expect(verdict(Term), Body, Max, Verdict, Override, Diagnostic) :-
-    body_status(Body, Status),
-    (   Status == passed
-    ->  explicit_verdict(Term, Max, Verdict, Override),
-        Diagnostic = @(null)
-    ;   Override = @(null),
-        failed_body(Status, Verdict, Diagnostic)
     ).
 
 failed_body(failed, ["fail"], "The test body failed.").
@@ -165,8 +155,4 @@ compare_answers(Op, Expected, Actual, Verdict, Diagnostic) :-
     ).
 
 fallback_feedback(default, @(null)).
-fallback_feedback(feedback(Text), Feedback) :-
-    (   var(Text)
-    ->  Feedback = @(null)
-    ;   feedback_value(Text, Feedback)
-    ).
+fallback_feedback(feedback(Text), Feedback) :- feedback_value(Text, Feedback).

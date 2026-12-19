@@ -603,28 +603,36 @@ void describe("SWI-Prolog Wasm", () => {
         failureVerdict({ kind: "fail" }, "The student call threw cleanup_problem."),
       ],
       [
-        'test(partial, [max_score(2), verdict(V), feedback(F)]) :- V = score(1), F = "Found one answer.".',
+        'test(partial, [max_score(2), feedback("Found one answer.")]) :- score(1).',
         failureVerdict({ kind: "score", score: 1 }, "Found one answer."),
       ],
       [
-        'test(full_feedback, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999, "Full credit").',
+        'test(prepared_feedback, [max_score(2), prepare(format(string(Text), "Case ~d", [2])), feedback(Text)]) :- require(a = b, score(1)).',
+        failureVerdict({ kind: "score", score: 1 }, "Case 2"),
+      ],
+      [
+        'test(computed_verdict, [max_score(2), feedback("Fallback")]) :- student_call(one(X)), format(string(Text), "Received ~d", [X]), finish_test(score(1, Text)).',
+        verdict({ kind: "score", score: 1 }, "Received 42"),
+      ],
+      [
+        'test(full_feedback, [max_score(2), feedback("Fallback")]) :- score(1.9999999, "Full credit").',
         verdict({ kind: "score", score: 1.9999999 }, "Full credit"),
       ],
       [
-        'test(full, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1.9999999).',
+        'test(full, [max_score(2), feedback("Fallback")]) :- score(1.9999999).',
         failureVerdict({ kind: "score", score: 1.9999999 }, "Fallback"),
       ],
       [
-        'test(silent, [max_score(2), verdict(V), feedback("Fallback")]) :- V = score(1, none).',
+        'test(silent, [max_score(2), feedback("Fallback")]) :- score(1, none).',
         verdict({ kind: "score", score: 1 }),
       ],
       ["test(silent_diag, [feedback(none), true(fail)]) :- true.", verdict({ kind: "fail" })],
       [
-        'test(zero_pass, [max_score(0), verdict(V), feedback("Fallback")]) :- V = pass.',
+        'test(zero_pass, [max_score(0), feedback("Fallback")]) :- pass.',
         failureVerdict({ kind: "pass" }, "Fallback"),
       ],
       [
-        "test(bad_verdict, [verdict(V)]) :- V = nonsense.",
+        "test(bad_verdict) :- finish_test(nonsense).",
         /expectations\.pl:\d+: error\(domain_error\(grader_verdict,nonsense\),/,
       ],
     ];
@@ -832,7 +840,7 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "pass" }),
       ],
       [
-        "test(feedback, [verdict(V)]) :- format(string(Text), '~12000c', [120]), V = fail(Text).",
+        "test(feedback, []) :- format(string(Text), '~12000c', [120]), fail_test(Text).",
         () => assert.fail("This case makes no student calls"),
         verdict({ kind: "fail" }, "x".repeat(MAX_TEXT - 3) + "..."),
       ],

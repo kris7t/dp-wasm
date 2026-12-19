@@ -9,6 +9,7 @@
 :- use_module(library(apply), [maplist/3]).
 :- use_module(library(error), [must_be/2]).
 :- use_module(library(pairs), [pairs_keys_values/3]).
+:- use_module(grader_verdict, [feedback_value/2]).
 
 :- meta_predicate register_test(?, :, 0).
 :- meta_predicate collect_registrations(0, -).
@@ -90,7 +91,6 @@ option_value(true(Goal), expectation, true(Goal)).
 option_value(all(Comparison), expectation, all(Comparison)).
 option_value(set(Comparison), expectation, set(Comparison)).
 option_value(fail, expectation, fail).
-option_value(verdict(Verdict), expectation, verdict(Verdict)).
 
 setting(Settings, Key, Default, Value) :-
     (   get_dict(Key, Settings, Value)
@@ -164,12 +164,7 @@ check_duration(Value) :-
 
 check_feedback(default).
 check_feedback(feedback(Value)) :-
-    (   var(Value)
-    ->  true
-    ;   Value == none
-    ->  true
-    ;   must_be(string, Value)
-    ).
+    feedback_value(Value, _).
 
 check_captured_terms(Term) :-
     (   acyclic_term(Term), term_attvars(Term, []),

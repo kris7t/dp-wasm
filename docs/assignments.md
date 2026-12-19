@@ -316,8 +316,6 @@ So check what the student VM returns with assertions:
 mistake in the grader. A test that only calls `Grader.call!` checks
 successful execution. Use an assertion or a branch on the tagged result
 from `Grader.call` and `Grader.fetch` to check the returned answer.
-Update older grader scripts that returned verdict terms to use these
-explicit verdict helpers, and recompile them.
 
 Award marks only for behaviour the grader observes through calls, never for
 what the student VM claims about the submission.
@@ -357,7 +355,7 @@ requires both the body and the check to succeed without a choice point.
 Use `test(Name) :- Body` for a test with no options, where the body must
 succeed deterministically. Use `all(Actual == List)`
 to check every answer in order or `set(Actual == List)` to check distinct
-answers. The other expectation forms are `fail` and `verdict(Verdict)`.
+answers. Use `fail` to expect exhaustion without an answer.
 See the [Prolog grader design](architecture.md#prolog-librarygrader)
 for the expectation and feedback rules.
 
@@ -398,6 +396,12 @@ Use `all/1` or `set/1` when the test needs to check multiple solutions.
 Call `score/1`, `score/2`, `pass/0`, `fail_test/0`, or `fail_test/1` to
 finish the test immediately. `finish_test(Verdict)` also accepts a computed
 verdict. These goals work in ordinary test bodies and in exception handlers.
+
+The `feedback(Text)` option must be a string or the atom `none` when the
+case is prepared during grader compilation. The compiler rejects an unbound
+feedback option. For feedback computed during the test, use `score(Points, Text)`,
+`fail_test(Text)` or `finish_test(Verdict)`. Explicit `none` suppresses
+feedback. Test-level `feedback(none)` suppresses implicit diagnostics.
 
 ### Handling student exceptions
 

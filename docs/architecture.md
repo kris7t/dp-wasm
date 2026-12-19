@@ -437,7 +437,7 @@ In the Fibonacci example, `forall/1` binds `N`, and `prepare/1` binds `Expected`
 
 ##### Registering tests directly
 
-`grader:register_test(?Name, :Options, :Body)` expands `forall(Generator)` when called. It registers one concrete case per solution, in order. A call without `forall(Generator)` prepares and registers one case. If the generator has zero solutions, the call adds zero cases. Before preparation, each generated name must be a string, atom, or ground term such as `fib(10)`. Within one registration, a repeated name is a build error. A generator that deliberately varies several inputs can include them all in the name, such as `path(From, To)`. Plan metadata such as `max_score`, `required`, and timeouts must have concrete values after preparation. The body may share free variables with the expectation, verdict term, or feedback.
+`grader:register_test(?Name, :Options, :Body)` expands `forall(Generator)` when called. It registers one concrete case per solution, in order. A call without `forall(Generator)` prepares and registers one case. If the generator has zero solutions, the call adds zero cases. Before preparation, each generated name must be a string, atom, or ground term such as `fib(10)`. Within one registration, a repeated name is a build error. A generator that deliberately varies several inputs can include them all in the name, such as `path(From, To)`. Plan metadata such as `max_score`, `required`, timeouts and fallback feedback must have concrete values after preparation. The body may share free variables with the expectation.
 
 The meta-predicate declaration is `register_test(?, :, 0)`. The options' module qualifies the generator and preparation goals. The body's module qualifies the test at runtime. An imported call gets its default options module from the caller. An explicitly qualified call can pass `Build:Options` as the compiler does above. [SWI-Prolog module-sensitive arguments](https://www.swi-prolog.org/pldoc/man?section=metapred)
 
@@ -478,7 +478,6 @@ The student stub reports whether each answer left a choice point, and the grader
 - `all(Actual == Expected)` compares the complete answer sequence, including order and duplicates. An expected list of length one checks for exactly one answer and permits a choice point whose remaining branches all fail.
 - `set(Actual == Expected)` compares distinct answers, ignoring order and duplicates.
 - `fail` expects normal exhaustion without an answer.
-- [`verdict(Verdict)`](#prolog-feedback-and-partial-credit) runs a deterministic test body that binds `Verdict` to a verdict term.
 
 A student-side engine retains the query's choice points between requests. On a grader cut, it resumes with a close command and cuts the goal inside the student engine so the bridge can receive exceptions from cleanup. The grader drains deferred closes before its next bridge call and before reporting a test result. Ordinary `catch/3` in the grader body sees deferred close exceptions at the point where the bridge drains them. Test teardown releases any remaining cursors and handles. The host charges query operations to the same student execution budget. [SWI-Prolog engines](https://www.swi-prolog.org/pldoc/man?section=engine-predicates) · [SWI-Prolog cleanup semantics](https://www.swi-prolog.org/pldoc/man?predicate=setup_call_cleanup%2F3)
 
@@ -490,9 +489,7 @@ Terminal student VM failures reach the grader engine through a separate trusted 
 
 For `true`, `all`, `set`, and `fail` tests, a satisfied expectation earns the full score. A failed expectation earns zero and can produce a bounded diagnostic, such as the expected and actual binding, the first differing answer, or the leftover choice point.
 
-With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict` to a term. The `pass`, `fail`, and `score` terms follow [Elixir's scoring API](assignments.md#scoring).
-
-`finish_test(Verdict)` validates the same terms and carries the verdict to the case runner in a throw tagged with a grader-only reference. It overrides the case expectation. The runner drains pending closes before reporting the verdict. An exception raised while closing a student query follows the ordinary student fault policy. Local catch-all handlers can intercept the throw, and feedback computed before exiting can be carried in the verdict term.
+`pass/0`, `fail_test/0`, `fail_test/1`, `score/1` and `score/2` finish a test explicitly, following [Elixir's scoring API](assignments.md#scoring). `finish_test(Verdict)` validates the same verdict terms and carries the verdict to the case runner in a throw tagged with a grader-only reference. It overrides the case expectation. The runner drains pending closes before reporting the verdict. An exception raised while closing a student query follows the ordinary student fault policy. Local catch-all handlers can intercept the throw, and feedback computed before exiting can be carried in the verdict term.
 
 `require(Goal, Action)` runs a grader goal and preserves successful bindings and choice points. If the goal has no solution, it applies the action using the same interpretation as `on_exception`. A verdict finishes the test, a string acts as `fail(Message)`, and a grader goal runs in the supplying module. `require(Goal)` uses `fail`. The bridge installs the failed check or handled student exception's diagnostic in a backtrackable engine-local context while evaluating the action. A bare failure or score from the action, including from a helper predicate, reads the innermost diagnostic and carries it in the verdict throw. The previous diagnostic is restored before each successful answer returns to the caller. Backtracking into the action reinstates its diagnostic, and failure or exception unwinding restores the enclosing scope. Explicit or fallback feedback takes precedence. Exceptions raised by the check or the action propagate normally.
 
@@ -506,12 +503,12 @@ With `verdict(Verdict)`, the body succeeds deterministically and binds `Verdict`
 | `score(Points, Text)` | An explicit score with feedback            |
 | `score(Points, none)` | An explicit score with feedback suppressed |
 
-`pass` uses the case's declared maximum. An ordinary body failure earns zero, and a leftover choice point fails the case with a determinism diagnostic. A successful body that leaves `Verdict` unbound or binds it to a malformed term is a grader error. The feedback argument in a verdict term accepts a string or the atom `none`.
+`pass` uses the case's declared maximum. In a default deterministic test, an ordinary body failure earns zero, and a leftover choice point fails the case with a determinism diagnostic. Calling `finish_test/1` with a malformed verdict term is a grader error. The feedback argument in a verdict term accepts a string or the atom `none`.
 
 Feedback is selected in this order:
 
 1. A feedback argument in a verdict term takes precedence. A string supplies the message. The atom `none` suppresses both fallback text and generated feedback, so the `endTest` request omits both feedback fields. With `max_score(2)`, `score(2, Text)` passes and preserves `Text`. This also applies when the score reaches the maximum after clamping or rounding.
-2. `feedback(Text)` supplies fallback text for a failure or a score below the maximum. The build generator can supply it, or a deterministic test body can bind it from observed results. The coordinator omits conditional feedback when the recorded test status is `passed`.
+2. `feedback(Text)` supplies fallback text for a failure or a score below the maximum. It must be a string (or `none` to suppress feedback) after build-time generation and preparation. The runner reads the fallback before executing the test, so it remains available across backtracking and early verdicts. The coordinator omits conditional feedback when the recorded test status is `passed`.
 3. If the test supplies neither kind of message, the runner uses any generated diagnostic as conditional feedback. `feedback(none)` suppresses generated feedback while preserving a message supplied in a verdict term.
 
 This example collects the complete answer sequence and awards two points for returning the exact bag of paths and one point for finding an expected path. An empty answer list fails silently. Other zero-credit answers use the fallback message.
@@ -520,19 +517,18 @@ This example collects the complete answer sequence and awards two points for ret
 test(paths_with_partial_credit, [
     max_score(2),
     required(1),
-    verdict(Verdict),
     feedback("No expected path was returned.")
 ]) :-
     Expected = [[a, b, z], [a, c, z]],
     findall(Path, student_call(path(a, z, Path)), Paths),
     msort(Paths, Sorted),
     (   Sorted == Expected
-    ->  Verdict = pass
+    ->  pass
     ;   Paths == []
-    ->  Verdict = fail(none)
+    ->  fail_test(none)
     ;   ( member(Actual, Paths), member(Wanted, Expected), Actual == Wanted )
-    ->  Verdict = score(1, "Found an expected path. Check for missing or extra answers.")
-    ;   Verdict = fail
+    ->  score(1, "Found an expected path. Check for missing or extra answers.")
+    ;   fail_test
     ).
 ```
 
