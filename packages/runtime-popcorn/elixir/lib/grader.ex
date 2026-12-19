@@ -533,7 +533,12 @@ defmodule Grader do
 
   defp encode_outcome(:pass), do: %{kind: "pass"}
   defp encode_outcome(:fail), do: %{kind: "fail"}
-  defp encode_outcome({:score, score}) when is_number(score), do: %{kind: "score", score: score}
+
+  # Arbitrarily large integers can arrive in the JS adapter as BigInts.
+  # Bound them by the largest allowed test maximum before crossing the
+  # bridge. The coordinator applies the test's own maximum and rounding.
+  defp encode_outcome({:score, score}) when is_number(score),
+    do: %{kind: "score", score: min(max(score, 0), 1_000_000)}
 
   defp encode_outcome({:grader_error, error}) when is_binary(error),
     do: %{kind: "grader_error", error: error}

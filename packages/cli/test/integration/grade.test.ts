@@ -1137,6 +1137,22 @@ void describe(
             Grader.test "failure action diagnostic" do
               assert false, fail()
             end
+
+            Grader.test "huge positive score", max_score: 2, feedback: "Fallback" do
+              score(Integer.pow(10, 400), "Full credit.")
+            end
+
+            Grader.test "huge negative score", max_score: 2, feedback: "Fallback" do
+              score(-Integer.pow(10, 400))
+            end
+
+            Grader.test "largest test maximum", max_score: 1000000 do
+              score(Integer.pow(10, 400))
+            end
+
+            Grader.test "large finite float", max_score: 2 do
+              score(1.0e300)
+            end
             `,
           },
         ],
@@ -1174,6 +1190,10 @@ void describe(
           ["successful actions are skipped", "passed", 1],
           ["diagnostic scope is restored", "failed", 1],
           ["failure action diagnostic", "failed", 0],
+          ["huge positive score", "passed", 2],
+          ["huge negative score", "failed", 0],
+          ["largest test maximum", "passed", 1000000],
+          ["large finite float", "passed", 2],
         ],
         JSON.stringify(result.tests),
       );
@@ -1206,6 +1226,10 @@ void describe(
       assert.equal(feedback[26], undefined);
       assert.equal(feedback[27], undefined);
       assert.match(feedback[28] ?? "", /Expected truthy, got false/);
+      assert.equal(feedback[29], "Full credit.");
+      assert.equal(feedback[30], "Fallback");
+      assert.equal(feedback[31], undefined);
+      assert.equal(feedback[32], undefined);
     });
 
     void it("shares the current test with child processes and expires it between runs", async () => {
