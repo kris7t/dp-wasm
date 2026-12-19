@@ -81,6 +81,7 @@ export function serveSwiplWorker(
   peer.handle("load", (params) => current().load(Bytes.parse(params)));
   peer.handle("call", (params) => current().call(Bytes.parse(params)));
   peer.handle("compileGrader", (params) => current().compileGrader(GraderCodeSchema.parse(params)));
+  peer.handle("validateGrader", (params) => current().validateGrader(Bytes.parse(params)));
   peer.handle("runGrader", (params) => {
     const { artifact, test } = wire.RunCase.parse(params);
     return current().runGrader(artifact, test, graderHost(peer));
@@ -199,11 +200,32 @@ class WorkerVm {
       const [status] = reply.data;
       if (status === "error") return { ok: false, error: truncate(reply.data[1], MAX_TEXT) };
       const [, tests] = reply.data;
-      const artifact = this.#packQlf(GRADER_QLF, code.include);
-      if (artifact === undefined) {
+      if (this.module.FS.stat(GRADER_QLF).size > this.options.artifactBytes) {
         return { ok: false, error: "The compiled grader exceeds the artifact limit." };
       }
-      return { ok: true, artifact, tests };
+      return { ok: true, artifact: this.module.FS.readFile(GRADER_QLF), tests };
+    } finally {
+      this.flush();
+    }
+  }
+
+  validateGrader(artifact: Uint8Array): z.infer<typeof wire.GraderValidation> {
+    this.#role("grader");
+    try {
+      if (artifact.byteLength === 0 || artifact.byteLength > this.options.artifactBytes) {
+        throw new Error("Invalid SWI-Prolog grader artifact size");
+      }
+      if (this.module.prolog.call("use_module('/dp/grader_validator.pl', []).") !== true) {
+        throw new Error("Could not load the SWI-Prolog grader validator");
+      }
+      this.module.FS.writeFile(GRADER_QLF, artifact);
+      const limit = 12 * this.options.artifactBytes + MAX_LOAD_REPLY;
+      const reply = wire.Build.parse(
+        decode(this.bridge.validateGrader(codec.encode(GRADER_QLF), limit)),
+      );
+      return reply[0] === "error"
+        ? { ok: false, error: truncate(reply[1], MAX_TEXT) }
+        : { ok: true, tests: reply[1] };
     } finally {
       this.flush();
     }
@@ -213,14 +235,10 @@ class WorkerVm {
     this.#role("grader");
     try {
       if (this.#loaded === undefined) {
-        const { header, qlf } = this.#unpackQlf(artifact);
-        const include = wire.GraderArtifactHeader.parse(header);
-        if (include.length > 0) {
-          this.bridge.loadGraderSupport(
-            encode(include.map((file) => this.#writeSource("/grader", file))),
-          );
+        if (artifact.byteLength === 0 || artifact.byteLength > this.options.artifactBytes) {
+          throw new Error("Invalid SWI-Prolog grader artifact size");
         }
-        this.module.FS.writeFile(GRADER_QLF, qlf);
+        this.module.FS.writeFile(GRADER_QLF, artifact);
         this.bridge.loadGraderCases(codec.encode(GRADER_QLF));
         this.#loaded = artifact;
       } else {

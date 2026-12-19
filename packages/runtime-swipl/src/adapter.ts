@@ -65,10 +65,10 @@ export class SwiplRuntime implements RuntimeAdapter {
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
     const assets = await this.#options.loadAssets();
     owner.signal.throwIfAborted();
-    const vm = new SwiplVm(this.#options, options);
+    const vm = new SwiplVm(this.#options, options, assets);
     try {
       const adopted = owner.adopt(vm);
-      await vm.boot(assets);
+      await vm.boot();
       return adopted;
     } catch (error) {
       vm.dispose();
@@ -81,80 +81,89 @@ class SwiplVm implements Vm {
   readonly runtime = SWIPL_RUNTIME.id;
   readonly exited: Promise<VmExit>;
   readonly #finish: (exit: VmExit) => void;
-  readonly #worker: Worker;
-  readonly #peer: RpcPeer;
-  readonly #port: MessagePort;
+  #connection: { worker: Worker; peer: RpcPeer; port: MessagePort } | undefined;
+  #workerStopped: Promise<void> | undefined;
   readonly #output: OutputCapture;
   readonly #options: VmOptions;
   readonly #hooks: SwiplRuntimeOptions;
+  readonly #assets: wire.SwiplWorkerAssets;
   #exit: VmExit | undefined;
   #studentBudget: ExecutionBudget | undefined;
   #grader: GraderHost | undefined;
 
-  constructor(hooks: SwiplRuntimeOptions, options: VmOptions) {
+  constructor(hooks: SwiplRuntimeOptions, options: VmOptions, assets: wire.SwiplWorkerAssets) {
     this.#hooks = hooks;
     this.#options = options;
+    this.#assets = assets;
     this.#output = new OutputCapture(options.outputBytes);
     const exit = Promise.withResolvers<VmExit>();
     this.exited = exit.promise;
     this.#finish = exit.resolve;
+  }
 
-    this.#worker = new Worker(hooks.workerUrl, { type: "module", name: `swipl-${options.role}` });
+  async boot(timeoutMs = 30_000): Promise<void> {
+    if (this.#exit !== undefined || this.#connection !== undefined) {
+      throw new Error("SWI-Prolog VM cannot boot");
+    }
+    const { role, payloadBytes } = this.#options;
+    const worker = new Worker(this.#hooks.workerUrl, { type: "module", name: `swipl-${role}` });
     const { port1, port2 } = new MessageChannel();
-    this.#port = port2;
-    this.#peer = new RpcPeer(messagePortChannel(port1), {
-      maxIncomingRequests: options.role === "grader" ? 1 : 0,
+    const active = () => this.#connection?.worker === worker;
+    const stop = (exit: VmExit) => {
+      if (active()) this.#stop(exit);
+    };
+    const peer = new RpcPeer(messagePortChannel(port1), {
+      maxIncomingRequests: role === "grader" ? 1 : 0,
       onViolation: (detail) => {
-        this.#stop({ reason: "crashed", detail });
+        stop({ reason: "crashed", detail });
       },
     });
-    this.#worker.addEventListener("error", (event) => {
-      this.#stop({
+    this.#connection = { worker, peer, port: port2 };
+    worker.addEventListener("error", (event) => {
+      stop({
         reason: "crashed",
         detail: truncate(event.message || "SWI-Prolog worker failed", MAX_TEXT),
       });
     });
-    this.#worker.addEventListener("messageerror", () => {
-      this.#stop({ reason: "crashed", detail: "Invalid SWI-Prolog worker message." });
+    worker.addEventListener("messageerror", () => {
+      stop({ reason: "crashed", detail: "Invalid SWI-Prolog worker message." });
     });
-    this.#peer.onClose(() => {
-      this.#stop({ reason: "crashed", detail: "SWI-Prolog worker disconnected." });
+    peer.onClose(() => {
+      stop({ reason: "crashed", detail: "SWI-Prolog worker disconnected." });
     });
-    this.#peer.onEvent("output", (value) => {
-      if (this.#exit !== undefined) return;
+    peer.onEvent("output", (value) => {
+      if (!active() || this.#exit !== undefined) return;
       const parsed = wire.OutputChunk.safeParse(value);
       if (!parsed.success) {
-        this.#stop({ reason: "crashed", detail: "Invalid SWI-Prolog worker output." });
+        stop({ reason: "crashed", detail: "Invalid SWI-Prolog worker output." });
       } else if (!this.#output.write(...parsed.data)) {
-        this.#stop({ reason: "output_limit" });
+        stop({ reason: "output_limit" });
       }
     });
-    this.#peer.onEvent("outputLimit", () => {
-      this.#stop({ reason: "output_limit" });
+    peer.onEvent("outputLimit", () => {
+      stop({ reason: "output_limit" });
     });
-    this.#peer.handle("grader", (value) => {
+    peer.handle("grader", (value) => {
       const request = GraderRequest.safeParse(value);
       const grader = this.#grader;
       if (
+        !active() ||
         grader === undefined ||
         !request.success ||
-        (request.data.type === "call" && request.data.payload.byteLength > options.payloadBytes)
+        (request.data.type === "call" && request.data.payload.byteLength > payloadBytes)
       ) {
-        this.#stop({ reason: "crashed", detail: "Invalid SWI-Prolog grader request." });
+        stop({ reason: "crashed", detail: "Invalid SWI-Prolog grader request." });
         throw new Error("Invalid grader request");
       }
       return dispatchGraderRequest(grader, request.data);
     });
-  }
-
-  async boot(assets: wire.SwiplWorkerAssets): Promise<void> {
-    this.#hooks.workerBooted?.(this.#worker);
-    this.#worker.postMessage(this.#port, [this.#port]);
+    this.#hooks.workerBooted?.(worker);
+    worker.postMessage(port2, [port2]);
     const result = await this.#request(
       "boot",
-      { options: this.#options, assets },
+      { options: this.#options, assets: this.#assets },
       z.null(),
-      30_000,
+      timeoutMs,
     );
     if (!result.ok) throw new Error(result.failure.detail ?? result.failure.kind);
   }
@@ -223,17 +232,60 @@ class SwiplVm implements Vm {
   }
 
   async compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
-    const result = await this.#request("compileGrader", code, wire.GraderBuild, timeoutMs);
-    if (!result.ok) return result;
-    if (!result.value.ok)
-      return { ok: true, value: { ok: false, error: truncate(result.value.error, MAX_TEXT) } };
-    if (result.value.artifact.byteLength > this.#options.artifactBytes) {
-      return {
-        ok: true,
-        value: { ok: false, error: "The compiled grader exceeds the artifact limit." },
-      };
+    const deadline = new Deadline(timeoutMs, () => {
+      this.#stop({ reason: "timeout" });
+    });
+    try {
+      const result = await this.#request(
+        "compileGrader",
+        code,
+        wire.GraderBuild,
+        deadline.remaining(),
+      );
+      if (!result.ok) return result;
+      if (!result.value.ok)
+        return { ok: true, value: { ok: false, error: truncate(result.value.error, MAX_TEXT) } };
+      const { artifact } = result.value;
+      if (artifact.byteLength > this.#options.artifactBytes) {
+        return {
+          ok: true,
+          value: { ok: false, error: "The compiled grader exceeds the artifact limit." },
+        };
+      }
+      // Release the build worker, including its Wasm memory, before starting
+      // the verifier. Both operations share the compilation deadline.
+      await this.#releaseWorker();
+      if (this.#currentExit() !== undefined) return this.#failure();
+      if (deadline.remaining() === 0) {
+        this.#stop({ reason: "timeout" });
+        return this.#failure();
+      }
+      await this.boot(deadline.remaining());
+      const validation = await this.#request(
+        "validateGrader",
+        artifact,
+        wire.GraderValidation,
+        deadline.remaining(),
+      );
+      if (!validation.ok) return validation;
+      if (!validation.value.ok)
+        return {
+          ok: true,
+          value: { ok: false, error: truncate(validation.value.error, MAX_TEXT) },
+        };
+      if (JSON.stringify(validation.value.tests) !== JSON.stringify(result.value.tests)) {
+        return {
+          ok: true,
+          value: { ok: false, error: "The compiled grader's test plan does not match the build." },
+        };
+      }
+      return { ok: true, value: { ok: true, artifact, tests: validation.value.tests } };
+    } catch (error) {
+      this.#stop({ reason: "crashed", detail: truncate(String(error), MAX_TEXT) });
+      return this.#failure();
+    } finally {
+      deadline.cancel();
     }
-    return result;
   }
 
   async runGrader(
@@ -276,9 +328,11 @@ class SwiplVm implements Vm {
     timeoutMs?: number,
   ): Promise<Outcome<T>> {
     if (this.#exit !== undefined) return this.#failure();
+    const peer = this.#connection?.peer;
+    if (peer === undefined) return protocolError("SWI-Prolog worker is not running.");
     const deadline = timeoutMs === undefined ? undefined : new Deadline(timeoutMs);
     try {
-      const pending = this.#peer.request(method, params);
+      const pending = peer.request(method, params);
       const reply = await (deadline === undefined ? pending : within(pending, deadline));
       if (reply === EXPIRED || deadline?.remaining() === 0) this.#stop({ reason: "timeout" });
       if (this.#currentExit() !== undefined) return this.#failure();
@@ -320,17 +374,27 @@ class SwiplVm implements Vm {
       output: this.#output.take(),
     };
     this.#exit = exit;
-    this.#peer.close();
-    this.#port.close();
     void (async () => {
       try {
-        this.#worker.terminate();
-        await this.#hooks.workerStopped?.(this.#worker);
+        await this.#releaseWorker();
         this.#finish(exit);
       } catch (error) {
         this.#finish({ ...exit, reason: "unconfirmed", detail: truncate(String(error), MAX_TEXT) });
       }
     })();
+  }
+
+  #releaseWorker(): Promise<void> {
+    const connection = this.#connection;
+    if (connection === undefined) return this.#workerStopped ?? Promise.resolve();
+    this.#connection = undefined;
+    this.#workerStopped = (async () => {
+      connection.peer.close();
+      connection.port.close();
+      connection.worker.terminate();
+      await this.#hooks.workerStopped?.(connection.worker);
+    })();
+    return this.#workerStopped;
   }
 }
 

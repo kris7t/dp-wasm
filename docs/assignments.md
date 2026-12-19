@@ -61,9 +61,9 @@ examples/fib/
 - **`minScore`**: what the grader's tests must score together for it to pass
   (see [Verdicts](#verdicts)), in points or as a percentage of the grader's
   maximum, e.g. `"40%"`.
-- **`visibility`**: `"public"` means the grader may be shipped to browsers for
-  a pre-submission check, together with its included files and those in
-  `allGraders`. Code only hidden graders need belongs in files only they
+- **`visibility`**: `"public"` means the compiled grader may be shipped to
+  browsers for a pre-submission check, including runtime code from its
+  included files and those in `allGraders`. Code only hidden graders need belongs in files only they
   include. A grader is hidden unless it says otherwise.
 
 **Which graders count is up to whoever runs the grading, not the manifest.**
@@ -344,10 +344,11 @@ test(double(N), [
 Put the reference module and other build-only helpers in `compileOnly`.
 Runtime helper predicates can be defined directly in the grader script or
 in files listed in `include`. Import modules from those files with
-`use_module/1` or `use_module/2`. The compiled script keeps its helper
-clauses and their predicate declarations, including local and exported
-predicates. The build hook, test declarations and compile-time goals run
-during the build.
+`use_module/1` or `use_module/2`. The compiled grader is a single Quick Load
+File (QLF) containing the helpers from the script and included files, the
+prepared cases, and their runtime declarations. The build hook, test
+declarations and compile-time goals run during the build. The grader's
+original source files are unnecessary at run time.
 The grader computes `Expected` during compilation. `student_call/1` binds
 `Actual` and preserves the student's choice points. A `true(Check)` test
 requires both the body and the check to succeed without a choice point.
@@ -550,10 +551,12 @@ results. The [Prolog Fibonacci example](../examples/prolog-fib) shows a local
 grading run with correct and incorrect submissions.
 
 The build checks that each `prepare(Goal)` succeeds without a choice point.
-Define helpers used by test bodies or exception handlers in the grader
-script or `include`. Use `compileOnly` for helpers that compute expected
-answers during preparation.
-Run the tests to exercise runtime calls and handler branches.
+It also loads the compiled grader in a fresh VM and checks statically
+resolvable grader calls, including calls in test checks and exception
+handlers. Define runtime helpers in the grader script or `include`. Use
+`compileOnly` for helpers that compute expected answers during preparation.
+Run the tests to exercise dynamically computed goals, student calls and
+handler branches.
 
 ## Verdicts
 

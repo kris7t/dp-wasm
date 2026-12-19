@@ -98,11 +98,29 @@ void describe("SWI-Prolog Wasm", () => {
     );
     build.FS.writeFile("/build_helper.pl", "build_expected(Domain) :- reference:expected(Domain).");
     build.FS.writeFile(
+      "/check.pl",
+      [
+        ":- module(check, [same_domain/2]).",
+        "same_domain(Actual, Expected) :- Actual == Expected.",
+      ].join("\n"),
+    );
+    build.FS.writeFile(
+      "/helpers.pl",
+      [
+        ":- module(helpers, [read_domain/1]).",
+        ":- use_module(library(grader)).",
+        ":- reexport('./check.pl', [same_domain/2 as equal_domain]).",
+        ":- initialization(reference:expected(_), now).",
+        "read_domain(Actual) :- student_call(actual(Actual)), write(ok), flush_output.",
+      ].join("\n"),
+    );
+    build.FS.writeFile(
       "/grader.pl",
       [
         ":- use_module(library(grader)).",
-        "actual_domain(Actual) :- student_call(actual(Actual)), write(ok), flush_output.",
-        "test(domain, [prepare(build_expected(Expected)), true(Actual == Expected)]) :-",
+        ":- use_module('./helpers.pl', [read_domain/1 as get_domain, equal_domain/2]).",
+        "actual_domain(Actual) :- get_domain(Actual).",
+        "test(domain, [prepare(build_expected(Expected)), true(equal_domain(Actual, Expected))]) :-",
         "    actual_domain(Actual).",
       ].join("\n"),
     );
@@ -115,10 +133,13 @@ void describe("SWI-Prolog Wasm", () => {
       stderr.join("\n"),
     );
 
-    const cases = compileCases(build, compiler, "/grader.pl", [
-      "/reference.pl",
-      "/build_helper.pl",
-    ]);
+    const cases = compileCases(
+      build,
+      compiler,
+      "/grader.pl",
+      ["/reference.pl", "/build_helper.pl"],
+      ["/helpers.pl", "/check.pl"],
+    );
     const [{ module: run, bridge: grader }, { module: student, bridge: studentBridge }] =
       await Promise.all([runtime.boot(initialize, options), runtime.boot(initialize, options)]);
     await Promise.all([installLibrary(run), installLibrary(student)]);
@@ -140,8 +161,18 @@ void describe("SWI-Prolog Wasm", () => {
       true,
       stderr.join("\n"),
     );
+    for (const source of ["/grader.pl", "/helpers.pl", "/check.pl", "/reference.pl"]) {
+      assert.equal(run.FS.analyzePath(source).exists, false);
+    }
     loadCases(run, grader, cases);
     assert.equal(run.prolog.call("\\+ current_module(reference)."), true);
+    assert.equal(run.prolog.call("source_file(helpers:read_domain(_), '/helpers.pl')."), true);
+    assert.equal(
+      run.prolog.call(
+        "module_property(helpers, exports(Exports)), memberchk(equal_domain/2, Exports).",
+      ),
+      true,
+    );
     assert.equal(
       run.prolog.call("\\+ current_predicate(dp_prolog_grader_script:build_expected/1)."),
       true,
@@ -163,6 +194,80 @@ void describe("SWI-Prolog Wasm", () => {
     assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
     assert.deepEqual(stdout, ["ok"]);
     assert.deepEqual(stderr, []);
+  });
+
+  void it("validates static grader calls directly from the compiled QLF", async () => {
+    const fixtures = [
+      {
+        helper: "check :- reference:expected(42).",
+        script: "test(check) :- check.",
+        error: /\/helper\.pl:2:.*reference:expected\/1/,
+      },
+      {
+        helper: "check.",
+        script: "test(check) :- call(reference:expected(42)).",
+        error: /grader\.pl:3:.*reference:expected\/1/,
+      },
+      {
+        helper: "check.",
+        script: "test(check, [true(missing_check)]) :- student_call(unknown_student_goal).",
+        error: /grader\.pl:3:.*missing_check\/0/,
+      },
+      {
+        helper: "check.",
+        script:
+          "test(check) :- student_call(unknown_student_goal, [on_exception(_, missing_handler)]).",
+        error: /grader\.pl:3:.*missing_handler\/0/,
+      },
+      {
+        helper: "check.",
+        script: "test(check) :- require(check, missing_handler).",
+        error: /grader\.pl:3:.*missing_handler\/0/,
+      },
+      {
+        helper: "check.",
+        script:
+          'test(check) :- student_call(unknown_student_goal, [on_exception("Feedback")]), check.',
+      },
+    ];
+    for (const fixture of fixtures) {
+      const [build, verify] = await Promise.all([
+        runtime.boot(initialize, bootOptions(64 * MiB)),
+        runtime.boot(initialize, bootOptions(64 * MiB)),
+      ]);
+      await Promise.all([installLibrary(build.module), installLibrary(verify.module)]);
+      build.module.FS.writeFile(
+        "/reference.pl",
+        ":- module(reference, [expected/1]). expected(42).",
+      );
+      build.module.FS.writeFile("/helper.pl", ":- module(helper, [check/0]).\n" + fixture.helper);
+      build.module.FS.writeFile(
+        "/grader.pl",
+        ":- use_module('/dp/grader.pl').\n:- use_module('./helper.pl').\n" + fixture.script,
+      );
+      assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl', [])."), true);
+      const artifact = compileCases(
+        build.module,
+        build.bridge,
+        "/grader.pl",
+        ["/reference.pl"],
+        ["/helper.pl"],
+      );
+      assert.equal(verify.module.prolog.call("use_module('/dp/grader_validator.pl', [])."), true);
+      verify.module.FS.writeFile("/dp/compiled_grader.qlf", artifact);
+      const result = JSON.parse(
+        new TextDecoder().decode(
+          verify.bridge.validateGrader(encoder.encode("/dp/compiled_grader.qlf"), payloadBytes),
+        ),
+      ) as unknown;
+      assert.ok(Array.isArray(result));
+      if (fixture.error === undefined) {
+        assert.equal(result[0], "ok", JSON.stringify(result));
+      } else {
+        assert.equal(result[0], "error", JSON.stringify({ fixture, result }));
+        assert.match(String(result[1]), fixture.error);
+      }
+    }
   });
 
   void it("preserves student choice points, cut cleanup, and binding identity", async () => {
@@ -1018,11 +1123,12 @@ function compileCases(
   bridge: SwiplBridgeModule,
   script: string,
   compileOnly: string[] = [],
+  include: string[] = [],
 ): Uint8Array {
   const result = JSON.parse(
     new TextDecoder().decode(
       bridge.compileBuild(
-        encode([script, compileOnly, [], "/dp/compiled_grader.pl"]),
+        encode([script, compileOnly, include, "/dp/compiled_grader.pl"]),
         payloadBytes,
       ),
     ),

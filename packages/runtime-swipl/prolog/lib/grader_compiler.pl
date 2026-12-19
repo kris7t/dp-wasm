@@ -6,13 +6,13 @@
 :- use_module(library(json), [json_write_dict/3]).
 :- use_module(bridge_io, [parse_message/2]).
 :- use_module(grader, []).
-:- use_module(grader_qlf, [runtime_declaration/4, runtime_helpers/4, save_grader_qlf/3]).
+:- use_module(grader_qlf, [runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2]).
 
 :- meta_predicate checked_load(0).
 :- multifile user:term_expansion/2, user:message_hook/3.
 :- multifile prolog:error_message//1.
-:- thread_local compiling_script/1, loading_grader/0, load_problem/1, script_import/3,
-                script_declaration/3, script_alias/3.
+:- thread_local compiling_script/1, loading_grader/0, load_problem/1, source_import/4,
+                source_declaration/4, excluded_alias/4, packaging_file/1, finished_file/1.
 
 %!  compile_tests(+Script, +CompileOnly, +Include, -Plan, -Cases) is det.
 %
@@ -22,24 +22,31 @@ compile_tests(Script, CompileOnly, Include, Plan, Cases) :-
     compile_tests(Script, CompileOnly, Include, Plan, Cases, _, _).
 
 compile_tests(Script, CompileOnly, Include, Plan, Cases, Imports,
-              runtime_metadata(Declarations, Aliases)) :-
+              Metadata) :-
     absolute_file_name(Script, File, [access(read)]),
     maplist(source_path, CompileOnly, BuildFiles),
     maplist(source_path, Include, RuntimeFiles),
     maplist(check_runtime_file(BuildFiles, File), RuntimeFiles),
+    append(RuntimeFiles, [File], PackageFiles),
     setup_call_cleanup(
-        clear_script_metadata,
+        maplist(assert_packaging_file, PackageFiles),
         ( checked_load(load_grader(File, BuildFiles, RuntimeFiles)),
-          findall(Module:Directive,
-                  (script_import(Module, Origin, Directive),
-                   runtime_import(Origin, RuntimeFiles)),
+          findall(Runtime,
+                  ( finished_file(Importer),
+                    source_import(Importer, Module, Origin, Directive),
+                    runtime_import(Module, Origin, Directive, PackageFiles, Runtime)
+                  ),
                   Imports0),
           list_to_set(Imports0, Imports),
-          findall(declaration(Module, PI, Directive),
-                  script_declaration(Module, PI, Directive), Declarations),
-          findall(alias(Module, PI, Line), script_alias(Module, PI, Line), Aliases)
+          findall(File0-runtime_metadata(Declarations, Aliases),
+                  ( member(File0, PackageFiles),
+                    findall(declaration(Module, PI, Directive),
+                            source_declaration(File0, Module, PI, Directive), Declarations),
+                    findall(alias(Module, PI, Line),
+                            excluded_alias(File0, Module, PI, Line), Aliases)
+                  ), Metadata)
         ),
-        clear_script_metadata),
+        clear_source_metadata),
     script_module(File, Module),
     file_base_name(File, Name),
     grader:collect_registrations(
@@ -47,10 +54,14 @@ compile_tests(Script, CompileOnly, Include, Plan, Cases, Imports,
         Cases),
     maplist(case_plan, Cases, Plan).
 
-clear_script_metadata :-
-    retractall(script_import(_, _, _)),
-    retractall(script_declaration(_, _, _)),
-    retractall(script_alias(_, _, _)).
+assert_packaging_file(File) :- assertz(packaging_file(File)).
+
+clear_source_metadata :-
+    retractall(packaging_file(_)),
+    retractall(source_import(_, _, _, _)),
+    retractall(finished_file(_)),
+    retractall(source_declaration(_, _, _, _)),
+    retractall(excluded_alias(_, _, _, _)).
 
 source_path(Source, File) :-
     absolute_file_name(Source, File, [access(read)]).
@@ -80,13 +91,12 @@ compile_build(Input, Output) :-
 compile_prepared(Input, Plan) :-
     parse_message(Input, [Script, CompileOnly, Include, OutputSource]),
     compile_tests(Script, CompileOnly, Include, Plan, Cases, Imports, Metadata),
-    source_path(Script, ScriptFile),
-    script_module(ScriptFile, ScriptModule),
-    runtime_helpers(ScriptFile, ScriptModule, Metadata, Helpers),
+    maplist(collect_runtime_helpers, Metadata, Helpers),
+    last(Helpers, _-ScriptHelpers),
     atom_string(Source, OutputSource),
     setup_call_cleanup(
         open(Source, write, Stream, [encoding(utf8)]),
-        write_runtime_source(Stream, Imports, Cases, Helpers),
+        write_runtime_source(Stream, Imports, Cases, ScriptHelpers),
         close(Stream)),
     % Give generated facts the system import chain, outside grader macros.
     set_module(dp_swipl_compiled_grader:base(system)),
@@ -94,11 +104,15 @@ compile_prepared(Input, Plan) :-
     verify_generated_predicates(Source),
     file_name_extension(Base, pl, Source),
     file_name_extension(Base, qlf, Qlf),
-    save_grader_qlf(Qlf, ScriptFile, Helpers),
-    (   Helpers == [] -> ExpectedSources = [Source] ; ExpectedSources = [Source, ScriptFile] ),
-    verify_grader_qlf_sources(Qlf, ExpectedSources).
+    save_grader_qlf(Qlf, Helpers),
+    findall(File, member(File-[_|_], Helpers), HelperSources),
+    verify_grader_qlf_sources(Qlf, [Source|HelperSources]).
 
-write_runtime_source(Stream, Imports, Cases, Helpers) :-
+collect_runtime_helpers(File-Metadata, File-Helpers) :-
+    script_module(File, Module),
+    runtime_helpers(File, Module, Metadata, Helpers).
+
+write_runtime_source(Stream, Imports, Cases, ScriptHelpers) :-
     write_source_term(Stream,
                       (:- module(dp_swipl_compiled_grader,
                                  [runtime_case/2, runtime_context/1, runtime_imports/1]))),
@@ -106,7 +120,7 @@ write_runtime_source(Stream, Imports, Cases, Helpers) :-
     write_source_term(Stream, (:- set_module(base(system)))),
     write_source_term(Stream, runtime_imports(Imports)),
     findall(Module, ( member(compiled_case(_, _, Module:_, _, _), Cases)
-                    ; member(runtime_module(Module, _, _), Helpers)
+                    ; member(runtime_module(Module, _, _), ScriptHelpers)
                     ), Modules),
     sort(Modules, Contexts),
     write_source_term(Stream, runtime_context(Contexts)),
@@ -177,34 +191,44 @@ load_error(warning, goal_failed(directive, _)).
 
 % Capture statically written imports before SWI processes the directives.
 % Recreate only imports backed by included files or the bundled library.
-note_script_import((:- Directive)) :-
+note_source_import((:- Directive)) :-
     source_location(Script, Line),
-    compiling_script(Script),
+    packaging_file(Script),
     prolog_load_context(module, Module),
-    import_directive(Directive, Spec, Imports),
-    forall(import_alias(Imports, PI), assertz(script_alias(Module, PI, Line))),
+    import_directive(Directive, Kind, Spec, Imports),
     forall(( import_spec(Spec, FileSpec),
              absolute_file_name(FileSpec, File,
                                 [relative_to(Script), file_type(prolog), access(read),
                                  file_errors(fail)])
            ),
-           ( resolve_import(File, Imports, Resolved),
-             assertz(script_import(Module, File, Resolved))
+           (   ( packaging_file(File) ; bundled_import(File) )
+           ->  resolve_import(Kind, File, Imports, Resolved),
+               assertz(source_import(Script, Module, File, Resolved))
+           ;   forall(import_alias(Imports, PI),
+                      assertz(excluded_alias(Script, Module, PI, Line)))
            )).
 
-note_script_declaration((:- Directive)) :-
+% Finish dependencies before replaying their importers' directives. SWI may
+% load an included module through a directive before its manifest entry.
+note_file_end(end_of_file) :-
+    source_location(File, _),
+    packaging_file(File),
+    (   finished_file(File) -> true ; assertz(finished_file(File)) ).
+
+note_source_declaration((:- Directive)) :-
     source_location(Script, _),
-    compiling_script(Script),
+    packaging_file(Script),
     prolog_load_context(module, Module),
     forall(runtime_declaration(Module:Directive, Target, PI, Runtime),
-           assertz(script_declaration(Target, PI, Runtime))).
+           assertz(source_declaration(Script, Target, PI, Runtime))).
 
-import_directive(use_module(Spec), Spec, all).
-import_directive(use_module(Spec, Imports), Spec, only(Imports)).
+import_directive(use_module(Spec), use_module, Spec, all).
+import_directive(use_module(Spec, Imports), use_module, Spec, only(Imports)).
+import_directive(reexport(Spec), reexport, Spec, all).
+import_directive(reexport(Spec, Imports), reexport, Spec, only(Imports)).
 
-% SWI emits a local forwarding clause for a renamed import. The runtime
-% import recreates permitted aliases, and aliases of compile-only imports
-% must stay in the build VM.
+% Renamed runtime imports already have compiled forwarding clauses. Only
+% aliases of build-only imports must be removed from the saved code.
 import_alias(only(Imports), PI) :-
     (   Imports = except(Specs) -> true ; Specs = Imports ),
     is_list(Specs),
@@ -224,13 +248,27 @@ import_spec(Specs, Spec) :-
     ;   Spec = Specs
     ).
 
-resolve_import(File, all, use_module(File)).
-resolve_import(File, only(Imports), use_module(File, Imports)).
+resolve_import(Kind, File, all, Directive) :-
+    Directive =.. [Kind, File].
+resolve_import(Kind, File, only(Imports), Directive) :-
+    Directive =.. [Kind, File, Imports].
 
-runtime_import(File, RuntimeFiles) :-
+runtime_import(Module, File, Directive, RuntimeFiles, Runtime) :-
+    import_directive(Directive, Kind, _, Imports),
+    module_property(Origin, file(File)),
     (   memberchk(File, RuntimeFiles)
-    ->  true
-    ;   source_file(grader:register_test(_, _, _), File)
+    ->  Load = true
+    ;   bundled_import(File),
+        Load = Module:use_module(File, [])
+    ),
+    (   Kind == reexport
+    ->  Reexport = true
+    ;   Reexport = false
+    ),
+    Runtime = dp_swipl_cases:restore_imports(Load, Module, Origin, Imports, Reexport).
+
+bundled_import(File) :-
+    (   source_file(grader:register_test(_, _, _), File)
     ->  true
     ;   current_prolog_flag(home, Home),
         atom_concat(Home, '/library/', Prefix),
@@ -296,10 +334,13 @@ user:message_hook(Message, Kind, _) :-
 user:term_expansion(Term, Expanded) :-
     dp_prolog_grader_compiler:expand_test(Term, Expanded).
 user:term_expansion(Term, _) :-
-    dp_prolog_grader_compiler:note_script_import(Term),
+    dp_prolog_grader_compiler:note_file_end(Term),
     fail.
 user:term_expansion(Term, _) :-
-    dp_prolog_grader_compiler:note_script_declaration(Term),
+    dp_prolog_grader_compiler:note_source_import(Term),
+    fail.
+user:term_expansion(Term, _) :-
+    dp_prolog_grader_compiler:note_source_declaration(Term),
     fail.
 
 prolog:error_message(grader_build_hook(failed)) -->

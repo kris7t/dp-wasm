@@ -30,6 +30,10 @@ export const GraderBuild = z.union([
   z.strictObject({ ok: z.literal(true), artifact: Bytes, tests: z.array(ReportedTest) }),
   z.strictObject({ ok: z.literal(false), error: z.string() }),
 ]);
+export const GraderValidation = z.union([
+  z.strictObject({ ok: z.literal(true), tests: z.array(ReportedTest) }),
+  z.strictObject({ ok: z.literal(false), error: z.string() }),
+]);
 export const OutputChunk = z.tuple([z.enum(["stdout", "stderr"]), z.string()]);
 
 export const StudentCompile = z.union([
@@ -62,4 +66,3 @@ export const Build = z.union([
   z.tuple([z.literal("ok"), z.array(Test)]),
   z.tuple([z.literal("error"), z.string()]),
 ]);
-export const GraderArtifactHeader = z.array(SourceFileSchema);

@@ -94,8 +94,9 @@ void describe("SWI-Prolog in sandbox host processes", () => {
 
   void it("compiles once, then grades a named submission in fresh student workers", async () => {
     const artifact = new TextDecoder().decode(graders[0]?.artifact);
+    assert.match(artifact, /^SWI-Prolog \.qlf file\n/);
     assert.match(artifact, /checks\.pl/);
-    assert.doesNotMatch(artifact, /oracle\.pl|expected_double|forall/);
+    assert.doesNotMatch(artifact, /oracle\.pl|expected_double|forall|equal\(X, Y\) :- X == Y/);
     const result = await grade(
       "named",
       ":- module(solution, [double/2, bump/1, work/0]).\n" + solution,
@@ -108,6 +109,21 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     );
     assert.equal(result.tests.at(-1)?.stdout, "done\n");
     assert.equal(result.tests[0]?.required, true);
+  });
+
+  void it("rejects a runtime dependency on a compile-only module during grader compilation", async () => {
+    assert.ok(pool);
+    const grader = assignment.graders[0];
+    assert.ok(grader);
+    await assert.rejects(
+      compileGraders(
+        pool,
+        assignment.manifest.runtime,
+        [{ ...grader, source: "test(bad) :- oracle:double(2, 4)." }],
+        assignment.manifest.limits,
+      ),
+      /tests\.pl:1:.*oracle:double\/2/,
+    );
   });
 
   void it("loads a bare submission and retains its dynamic state with no isolation", async () => {

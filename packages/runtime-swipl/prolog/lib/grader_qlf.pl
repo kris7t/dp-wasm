@@ -1,8 +1,8 @@
 :- module(dp_swipl_grader_qlf,
-          [ runtime_declaration/4, runtime_helpers/4, save_grader_qlf/3 ]).
+          [ runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2 ]).
 
 :- use_module(library(apply), [maplist/2]).
-:- use_module(library(lists), [member/2, memberchk/2, append/3, list_to_set/2]).
+:- use_module(library(lists), [member/2, memberchk/2, append/3, append/2, list_to_set/2]).
 
 :- multifile prolog:error_message//1.
 
@@ -60,7 +60,7 @@ declaration_part(Module, Spec, Module, Name/Arity, Spec) :-
     callable(Spec),
     functor(Spec, Name, Arity).
 
-% Only clauses physically written in the grader script (including their
+% Only clauses physically written in the runtime source file (including their
 % compiled expansions) belong to this artifact. source_file/2 alone also
 % enumerates administrative predicates and multifile clauses from other files.
 runtime_helpers(File, ScriptModule, runtime_metadata(Declarations, Aliases), Helpers) :-
@@ -86,7 +86,9 @@ runtime_helpers(File, ScriptModule, runtime_metadata(Declarations, Aliases), Hel
             ( member(Module, Modules),
               collect_module(Module, File, Predicates, Declarations, Aliases, Runtime),
               Runtime = runtime_module(_, Directives, Clauses),
-              ( Directives \== [] -> true ; Clauses \== [] )
+              ( Directives \== [] -> true
+              ; Clauses \== [] -> true
+              ; module_property(Module, file(File)) )
             ),
             Helpers).
 
@@ -115,7 +117,12 @@ collect_module(Module, File, Predicates, Declarations, Aliases,
               predicate_declaration(Module, PI, Refs, Directive)
             ),
             Properties),
-    append(Written, Properties, All),
+    findall(op(Priority, Type, Name),
+            ( member('$exported_op'/3-Refs, Clauses),
+              member(Ref, Refs),
+              clause(Module:'$exported_op'(Priority, Type, Name), true, Ref)
+            ), Operators),
+    append([Written, Properties, Operators], All),
     list_to_set(All, Directives).
 
 import_alias_clause(Module, PI, Ref, Aliases) :-
@@ -124,7 +131,7 @@ import_alias_clause(Module, PI, Ref, Aliases) :-
 
 % The QLF stores the compiled clauses, including predicate flags, but
 % meta-predicate templates and declarations of empty predicates need to be
-% recorded explicitly. Export only the runtime predicates of the script.
+% recorded explicitly. Export only runtime predicates.
 predicate_declaration(Module, Name/Arity, Refs, Directive) :-
     functor(Head, Name, Arity),
     (   predicate_property(Module:Head, exported),
@@ -149,12 +156,12 @@ empty_declaration(Head, PI, multifile(PI)) :-
 % Use the pinned SWI QLF writer on already compiled clauses, preserving
 % their expansion, module and source location. Replay structural
 % declarations with the saved code.
-save_grader_qlf(Qlf, Script, Helpers) :-
+save_grader_qlf(Qlf, Helpers) :-
     setup_call_cleanup(
         system:'$qlf_open'(Qlf),
         setup_call_cleanup(
             system:'$qlf_start_module'(dp_swipl_compiled_grader),
-            ( save_cases, save_helpers(Script, Helpers) ),
+            ( save_cases, forall(member(File-Parts, Helpers), save_helpers(File, Parts)) ),
             system:'$qlf_end_part'),
         system:'$qlf_close').
 
@@ -166,9 +173,9 @@ save_cases :-
            save_clause(Ref)).
 
 save_helpers(_, []) :- !.
-save_helpers(Script, Helpers) :-
+save_helpers(File, Helpers) :-
     setup_call_cleanup(
-        system:'$qlf_start_file'(Script),
+        system:'$qlf_start_file'(File),
         maplist(save_module, Helpers),
         system:'$qlf_end_part').
 

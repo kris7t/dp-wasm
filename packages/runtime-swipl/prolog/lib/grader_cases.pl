@@ -1,4 +1,4 @@
-:- module(dp_swipl_cases, [load_cases/1, load_support/1, start_case/1]).
+:- module(dp_swipl_cases, [load_cases/1, start_case/1, restore_imports/5]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
@@ -18,16 +18,40 @@ load_cases(Path) :-
     dp_swipl_compiled_grader:runtime_context(Modules),
     maplist(import_grader, Modules).
 
+% The bundled library can be loaded normally. Assignment modules are
+% already present in the QLF, including renamed forwarding clauses.
+restore_imports(Load, Module, Origin, Spec, Reexport) :-
+    call(Load),
+    import_selection(Origin, Spec, Selection, Strength),
+    exclude(renamed_import, Selection, Plain),
+    system:'$import_all2'(Plain, Module, Origin, Imported, _, Strength),
+    (   Reexport == true
+    ->  maplist(Module:export, Imported)
+    ;   true
+    ).
+
+% Resolve wildcard imports against the saved modules' runtime exports.
+% SWI's import helpers preserve weak and strong imports and operator
+% selections; aliases are already supplied by compiled forwarding clauses.
+import_selection(Origin, all, Selection, weak) :-
+    module_property(Origin, exports(Predicates)),
+    system:'$exported_ops'(Origin, Selection, Predicates).
+import_selection(Origin, only(except(Excluded)), Selection, weak) :-
+    !,
+    import_selection(Origin, all, Exports, weak),
+    system:'$import_except'(Excluded, Origin, Exports, Selection).
+import_selection(Origin, only(Imports), Selection, strong) :-
+    system:'$exported_ops'(Origin, Ops, []),
+    system:'$expand_ops'(Imports, Ops, Selection).
+
+renamed_import(as(_, _)).
+
 import_grader(Module) :-
     maplist(Module:import,
             [grader:student_call/1, grader:student_call/2, grader:fetch/2, grader:fetch/3,
              grader:detach/2, grader:rethrow_student/1, grader:finish_test/1, grader:pass/0,
              grader:fail_test/0, grader:fail_test/1, grader:score/1, grader:score/2,
              grader:require/1, grader:require/2]).
-
-load_support(Input) :-
-    parse_message(Input, Files),
-    checked_load(load_files(dp_prolog_grader_script:Files, [imports([])])).
 
 start_case(Input) :-
     parse_message(Input, [Index, TextLimit]),
