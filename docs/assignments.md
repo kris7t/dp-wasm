@@ -352,11 +352,14 @@ test(double(N), [
 Put the reference module and other build-only helpers in `compileOnly`.
 Runtime helper predicates can be defined directly in the grader script or
 in files listed in `include`. Import modules from those files with
-`use_module/1` or `use_module/2`. The compiled grader is a single Quick Load
-File (QLF) containing the helpers from the script and included files, the
-prepared cases, and their runtime declarations. The build hook, test
-declarations and compile-time goals run during the build. The grader's
-original source files are unnecessary at run time.
+`use_module/1` or `use_module/2`. The build writes one Quick Load File (QLF)
+for the script's prepared cases and local helpers, plus one QLF per file
+in `include`. Graders can share identical compiled helpers. Each grader's
+`graderArtifactSize` limit covers its script and all its includes, even
+when shared. The build hook, test declarations and compile-time goals run
+during the build. The grader's original source files are unnecessary at
+run time.
+
 The grader computes `Expected` during compilation. `student_call/1` binds
 `Actual` and preserves the student's choice points. A `true(Check)` test
 requires both the body and the check to succeed without a choice point.

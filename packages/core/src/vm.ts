@@ -103,7 +103,13 @@ export interface GraderCode extends SourceFile {
  * loaded into any grader VM.
  */
 export type GraderBuild =
-  { ok: true; artifact: Uint8Array; tests: ReportedTest[] } | { ok: false; error: string };
+  | { ok: true; artifact: Uint8Array; modules?: Uint8Array[] | undefined; tests: ReportedTest[] }
+  | { ok: false; error: string };
+
+/** Charge each grader for all its dependencies, including shared ones. */
+export function graderArtifactSize(artifact: Artifact, modules: readonly Uint8Array[] = []) {
+  return modules.reduce((size, part) => size + part.byteLength, artifact.byteLength);
+}
 
 /**
  * A test a grader defines, known once the grader is compiled: a job runs
@@ -156,6 +162,7 @@ export interface Vm {
     test: number,
     host: GraderHost,
     timeoutMs: number,
+    modules?: readonly Uint8Array[],
   ): Promise<Outcome<GraderRun>>;
   /**
    * Ends the VM's test, so that it can run another, and reports what the

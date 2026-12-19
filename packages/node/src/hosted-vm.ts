@@ -89,8 +89,14 @@ export class HostedVm implements Vm {
     return this.#vm.compileGrader(code, timeoutMs);
   }
 
-  runGrader(artifact: Uint8Array, test: number, host: GraderHost, timeoutMs: number) {
-    return this.#vm.runGrader(artifact, test, host, timeoutMs);
+  runGrader(
+    artifact: Uint8Array,
+    test: number,
+    host: GraderHost,
+    timeoutMs: number,
+    modules?: readonly Uint8Array[],
+  ) {
+    return this.#vm.runGrader(artifact, test, host, timeoutMs, modules);
   }
 
   recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {

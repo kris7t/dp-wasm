@@ -7,7 +7,7 @@ export const WorkerBoot = z.strictObject({
   assets: z.strictObject({
     wasm: Bytes,
     data: Bytes,
-    library: z.array(SourceFileSchema),
+    runtime: Bytes,
   }),
 });
 export type SwiplWorkerAssets = z.infer<typeof WorkerBoot>["assets"];
@@ -16,7 +16,9 @@ export const GraderCode = SourceFileSchema.extend({
   compileOnly: z.array(SourceFileSchema).optional(),
   include: z.array(SourceFileSchema),
 });
-export const RunCase = z.strictObject({ artifact: Bytes, test: z.int().nonnegative() });
+export const GraderFiles = z.strictObject({ artifact: Bytes, modules: z.array(Bytes) });
+export type GraderFiles = z.infer<typeof GraderFiles>;
+export const RunCase = GraderFiles.extend({ test: z.int().nonnegative() });
 
 export const Status = z.union([
   z.strictObject({ ok: z.literal(true) }),
@@ -27,7 +29,7 @@ export const CompileResult = z.union([
   z.strictObject({ ok: z.literal(false), diagnostics: z.array(z.string()) }),
 ]);
 export const GraderBuild = z.union([
-  z.strictObject({ ok: z.literal(true), artifact: Bytes, tests: z.array(ReportedTest) }),
+  GraderFiles.extend({ ok: z.literal(true), tests: z.array(ReportedTest) }),
   z.strictObject({ ok: z.literal(false), error: z.string() }),
 ]);
 export const GraderValidation = z.union([

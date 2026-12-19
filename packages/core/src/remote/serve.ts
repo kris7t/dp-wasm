@@ -140,7 +140,7 @@ export function serveVmProvider(peer: RpcPeer, provider: VmProvider): void {
   peer.handle("runGrader", (params) => {
     const p = RunGraderParams.parse(params);
     const host = graderHostProxy(peer, p.vmId);
-    return vm(p.vmId).runGrader(p.artifact, p.test, host, p.timeoutMs);
+    return vm(p.vmId).runGrader(p.artifact, p.test, host, p.timeoutMs, p.modules);
   });
   peer.handle("recycle", (params) => {
     const p = RecycleParams.parse(params);

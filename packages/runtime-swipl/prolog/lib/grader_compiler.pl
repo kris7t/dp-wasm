@@ -6,7 +6,8 @@
 :- use_module(library(json), [json_write_dict/3]).
 :- use_module(bridge_io, [parse_message/2]).
 :- use_module(grader, []).
-:- use_module(grader_qlf, [runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2]).
+:- use_module(grader_qlf, [runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2,
+                           save_include_qlf/2]).
 
 :- meta_predicate checked_load(0).
 :- multifile user:term_expansion/2, user:message_hook/3.
@@ -89,36 +90,46 @@ compile_build(Input, Output) :-
     with_output_to(string(Output), json_write_dict(current_output, Reply, [width(0)])).
 
 compile_prepared(Input, Plan) :-
-    parse_message(Input, [Script, CompileOnly, Include, OutputSource]),
+    parse_message(Input, [Script, CompileOnly, Include, OutputSource, ModulePaths]),
     compile_tests(Script, CompileOnly, Include, Plan, Cases, Imports, Metadata),
     maplist(collect_runtime_helpers, Metadata, Helpers),
-    last(Helpers, _-ScriptHelpers),
+    same_length(Include, Included),
+    append(Included, [File-ScriptHelpers], Helpers),
+    maplist(save_include, ModulePaths, Included),
+    findall(Path, member(Path-_, Included), IncludeSources),
     atom_string(Source, OutputSource),
     setup_call_cleanup(
         open(Source, write, Stream, [encoding(utf8)]),
-        write_runtime_source(Stream, Imports, Cases, ScriptHelpers),
+        write_runtime_source(Stream, IncludeSources, Imports, Cases, ScriptHelpers),
         close(Stream)),
     % Give generated facts the system import chain, outside grader macros.
     set_module(dp_swipl_compiled_grader:base(system)),
-    checked_load(load_files(dp_swipl_compiled_grader:Source, [imports([]), if(true)])),
+    % QLF embeds the modification time of the generated source.
+    checked_load(load_files(dp_swipl_compiled_grader:Source,
+                            [imports([]), if(true), modified(0.0)])),
     verify_generated_predicates(Source),
     file_name_extension(Base, pl, Source),
     file_name_extension(Base, qlf, Qlf),
-    save_grader_qlf(Qlf, Helpers),
-    findall(File, member(File-[_|_], Helpers), HelperSources),
-    verify_grader_qlf_sources(Qlf, [Source|HelperSources]).
+    save_grader_qlf(Qlf, File-ScriptHelpers),
+    ( ScriptHelpers == [] -> Sources = [Source] ; Sources = [Source, File] ),
+    verify_grader_qlf_sources(Qlf, Sources).
+
+save_include(Path, File-Parts) :-
+    atom_string(Qlf, Path),
+    save_include_qlf(Qlf, File-Parts),
+    verify_grader_qlf(Qlf, File).
 
 collect_runtime_helpers(File-Metadata, File-Helpers) :-
     script_module(File, Module),
     runtime_helpers(File, Module, Metadata, Helpers).
 
-write_runtime_source(Stream, Imports, Cases, ScriptHelpers) :-
+write_runtime_source(Stream, IncludeSources, Imports, Cases, ScriptHelpers) :-
     write_source_term(Stream,
                       (:- module(dp_swipl_compiled_grader,
-                                 [runtime_case/2, runtime_context/1, runtime_imports/1]))),
+                                 [runtime_case/2, runtime_context/1, runtime_imports/2]))),
     % The module declaration assigns the normal source-file import chain.
     write_source_term(Stream, (:- set_module(base(system)))),
-    write_source_term(Stream, runtime_imports(Imports)),
+    write_source_term(Stream, runtime_imports(IncludeSources, Imports)),
     findall(Module, ( member(compiled_case(_, _, Module:_, _, _), Cases)
                     ; member(runtime_module(Module, _, _), ScriptHelpers)
                     ), Modules),
@@ -154,7 +165,7 @@ verify_generated_predicates(Source) :-
     sort(Predicates0, Predicates),
     (   Predicates == [dp_swipl_compiled_grader:runtime_case/2,
                        dp_swipl_compiled_grader:runtime_context/1,
-                       dp_swipl_compiled_grader:runtime_imports/1]
+                       dp_swipl_compiled_grader:runtime_imports/2]
     ->  true
     ;   throw(error(domain_error(grader_qlf_predicates, Predicates), _))
     ).
@@ -255,10 +266,13 @@ resolve_import(Kind, File, only(Imports), Directive) :-
 
 runtime_import(Module, File, Directive, RuntimeFiles, Runtime) :-
     import_directive(Directive, Kind, _, Imports),
-    module_property(Origin, file(File)),
-    (   memberchk(File, RuntimeFiles)
+    (   grader_library(File)
+    ->  Origin = grader, Load = true
+    ;   module_property(Origin, file(File)),
+        memberchk(File, RuntimeFiles)
     ->  Load = true
     ;   bundled_import(File),
+        module_property(Origin, file(File)),
         Load = Module:use_module(File, [])
     ),
     (   Kind == reexport
@@ -268,11 +282,20 @@ runtime_import(Module, File, Directive, RuntimeFiles, Runtime) :-
     Runtime = dp_swipl_cases:restore_imports(Load, Module, Origin, Imports, Reexport).
 
 bundled_import(File) :-
-    (   source_file(grader:register_test(_, _, _), File)
+    (   grader_library(File)
     ->  true
     ;   current_prolog_flag(home, Home),
         atom_concat(Home, '/library/', Prefix),
         atom_concat(Prefix, _, File)
+    ).
+
+% The compiled library resolves to grader.qlf, while SWI retains the
+% original grader.pl source path on its already loaded module.
+grader_library(File) :-
+    module_property(grader, file(Source)),
+    (   File == Source
+    ;   file_name_extension(Base, pl, Source),
+        file_name_extension(Base, qlf, File)
     ).
 
 expand_test((test(Name) :- Body), Expanded) :-

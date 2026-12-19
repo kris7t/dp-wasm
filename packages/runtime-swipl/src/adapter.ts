@@ -4,6 +4,7 @@ import {
   dispatchGraderRequest,
   ExecutionBudget,
   EXPIRED,
+  graderArtifactSize,
   GraderRequest,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
@@ -47,7 +48,7 @@ export const SWIPL_RUNTIME: RuntimeInfo = Object.freeze({
 export interface SwiplRuntimeOptions {
   workerUrl: URL;
   clock?: Clock;
-  loadAssets(): Promise<wire.SwiplWorkerAssets>;
+  loadAssets(role: VmOptions["role"]): Promise<wire.SwiplWorkerAssets>;
   /** Seal workers before any Wasm starts. */
   workerBooted?(worker: Worker): void;
   /** Wait for confirmed worker teardown where the host can observe it. */
@@ -65,7 +66,7 @@ export class SwiplRuntime implements RuntimeAdapter {
   async boot(options: VmOptions, owner: VmOwner): Promise<Vm> {
     const problem = memoryProblem(SWIPL_RUNTIME, options.memoryBytes);
     if (problem !== undefined) throw new Error(`invalid VM memory: ${problem}`);
-    const assets = await this.#options.loadAssets();
+    const assets = await this.#options.loadAssets(options.role);
     owner.signal.throwIfAborted();
     const vm = new SwiplVm(this.#options, options, assets);
     try {
@@ -253,8 +254,8 @@ class SwiplVm implements Vm {
       if (!result.ok) return result;
       if (!result.value.ok)
         return { ok: true, value: { ok: false, error: truncate(result.value.error, MAX_TEXT) } };
-      const { artifact } = result.value;
-      if (artifact.byteLength > this.#options.artifactBytes) {
+      const { artifact, modules } = result.value;
+      if (graderArtifactSize(artifact, modules) > this.#options.artifactBytes) {
         return {
           ok: true,
           value: { ok: false, error: "The compiled grader exceeds the artifact limit." },
@@ -271,7 +272,7 @@ class SwiplVm implements Vm {
       await this.boot(deadline.remaining());
       const validation = await this.#request(
         "validateGrader",
-        artifact,
+        { artifact, modules },
         wire.GraderValidation,
         deadline.remaining(),
       );
@@ -287,7 +288,7 @@ class SwiplVm implements Vm {
           value: { ok: false, error: "The compiled grader's test plan does not match the build." },
         };
       }
-      return { ok: true, value: { ok: true, artifact, tests: validation.value.tests } };
+      return { ok: true, value: { ok: true, artifact, modules, tests: validation.value.tests } };
     } catch (error) {
       this.#stop({ reason: "crashed", detail: truncate(String(error), MAX_TEXT) });
       return this.#failure();
@@ -301,10 +302,16 @@ class SwiplVm implements Vm {
     test: number,
     host: GraderHost,
     timeoutMs: number,
+    modules: readonly Uint8Array[] = [],
   ): Promise<Outcome<GraderRun>> {
     this.#grader = host;
     try {
-      const result = await this.#request("runGrader", { artifact, test }, wire.Status, timeoutMs);
+      const result = await this.#request(
+        "runGrader",
+        { artifact, modules, test },
+        wire.Status,
+        timeoutMs,
+      );
       return result.ok && !result.value.ok
         ? { ok: true, value: { ok: false, error: truncate(result.value.error, MAX_TEXT) } }
         : result;

@@ -5,7 +5,7 @@ import { micropoints, MinScore, pointsOf } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { PlannedTest } from "../grader.ts";
-import type { Artifact } from "../vm.ts";
+import { graderArtifactSize, type Artifact } from "../vm.ts";
 
 /**
  * A grader's tests and the minimum score they must reach together, checked
@@ -76,12 +76,17 @@ export type Checked = { ok: true; plan: Plan } | { ok: false; problem: string };
  * the runtime let through, and its plan usable (see {@link checkPlan}).
  */
 export function checkBuild(
-  build: { artifact: Artifact; tests: readonly unknown[] },
+  build: {
+    artifact: Artifact;
+    modules?: readonly Uint8Array[] | undefined;
+    tests: readonly unknown[];
+  },
   minScore: z.input<typeof MinScore> | undefined,
   artifactBytes: number,
 ): Checked {
-  if (build.artifact.byteLength > artifactBytes) {
-    const problem = `the compiled grader is ${String(build.artifact.byteLength)} bytes, above the limit of ${String(artifactBytes)}`;
+  const size = graderArtifactSize(build.artifact, build.modules);
+  if (size > artifactBytes) {
+    const problem = `the compiled grader is ${String(size)} bytes, above the limit of ${String(artifactBytes)}`;
     return { ok: false, problem };
   }
   return checkPlan(build.tests, minScore);

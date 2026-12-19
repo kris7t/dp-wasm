@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
 import * as fc from "fast-check";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
@@ -10,21 +10,13 @@ import * as wire from "../src/worker-protocol.ts";
 
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
-let assets: SwiplWorkerAssets;
+let assets: Omit<SwiplWorkerAssets, "runtime">;
 
 before(async () => {
   const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
-  const lib = new URL("../prolog/lib/", import.meta.url);
-  const files = (await readdir(lib)).filter((file) => file.endsWith(".pl"));
   assets = {
     wasm: await readFile(new URL("../dist/swipl-web.wasm", import.meta.url)),
     data: await readFile(new URL("swipl-web.data", loader)),
-    library: await Promise.all(
-      files.map(async (fileName) => ({
-        fileName,
-        source: await readFile(new URL(fileName, lib), "utf8"),
-      })),
-    ),
   };
 });
 
@@ -43,7 +35,15 @@ async function withWorker<T>(
     serveSwiplWorker(port2, initialize);
     await peer.request("boot", {
       options: { role, memoryBytes: 64 * MiB, outputBytes, payloadBytes: 65536, artifactBytes },
-      assets,
+      assets: {
+        ...assets,
+        runtime: await readFile(
+          new URL(
+            role === "grader" ? "../dist/grader.qlf" : "../dist/student_bridge.qlf",
+            import.meta.url,
+          ),
+        ),
+      },
     });
     return await run(peer);
   } finally {
@@ -126,12 +126,14 @@ void describe("SWI-Prolog worker", () => {
             graderTimeoutMs: grader,
           })),
         );
+        const files = { artifact: build.artifact, modules: build.modules };
+        assert.equal(files.modules.length, 1);
         const validation = await withWorker("grader", (peer) =>
-          peer.request("validateGrader", build.artifact),
+          peer.request("validateGrader", files),
         );
         assert.deepEqual(validation, { ok: true, tests: build.tests });
 
-        // A third VM has only the QLF. The unique row feedback distinguishes
+        // A third VM has only the QLFs. The unique row feedback distinguishes
         // repeated labels even when the score and verdict also coincide.
         await withWorker("grader", async (peer) => {
           const requests: GraderRequest[] = [];
@@ -143,10 +145,9 @@ void describe("SWI-Prolog worker", () => {
             return { ok: true };
           });
           for (const index of cases.keys()) {
-            assert.deepEqual(
-              await peer.request("runGrader", { artifact: build.artifact, test: index }),
-              { ok: true },
-            );
+            assert.deepEqual(await peer.request("runGrader", { ...files, test: index }), {
+              ok: true,
+            });
             assert.deepEqual(requests.splice(0), [
               { type: "beginTest", index },
               {
@@ -158,10 +159,156 @@ void describe("SWI-Prolog worker", () => {
             ]);
             await peer.request("recycle", null);
           }
+          const changed = files.modules.map((part) => part.map((byte) => byte ^ 1));
+          assert.deepEqual(
+            await peer.request("runGrader", { ...files, modules: changed, test: 0 }),
+            {
+              ok: false,
+              error: "The VM already loaded different grader modules.",
+            },
+          );
         });
       }),
       { numRuns: 6 },
     );
+  });
+
+  void it("reproduces grader QLFs across clocks, script names and include positions", async (t) => {
+    const helper = {
+      fileName: "lib/árvíz.pl",
+      source: ":- module(helper, [answer/1]).\nanswer(42).",
+    };
+    const extra = { fileName: "lib/extra.pl", source: ":- module(extra, [other/0]).\nother." };
+    const code = {
+      fileName: "tests.pl",
+      include: [helper, extra],
+      compileOnly: [
+        { fileName: "oracle.pl", source: ":- module(oracle, [expected/1]).\nexpected(42)." },
+      ],
+      source: [
+        ":- use_module('./lib/árvíz.pl').",
+        "check(X) :- answer(X).",
+        "test(first, [prepare(oracle:expected(X))]) :- check(X).",
+      ].join("\n"),
+    };
+    let now = Date.UTC(2001, 0, 1);
+    t.mock.method(Date, "now", () => now);
+    const compile = (input: typeof code) =>
+      withWorker("grader", async (peer) => {
+        const result = wire.GraderBuild.parse(await peer.request("compileGrader", input));
+        if (!result.ok) assert.fail(result.error);
+        return result;
+      });
+    const first = await compile(code);
+    now = Date.UTC(2035, 6, 1);
+    assert.deepEqual(await compile(code), first);
+    const other = await compile({
+      ...code,
+      fileName: "other.pl",
+      source: code.source.replace("first", "second"),
+      include: code.include.toReversed(),
+    });
+    assert.notDeepEqual(other.artifact, first.artifact);
+    assert.deepEqual(other.modules, first.modules.toReversed());
+  });
+
+  void it("keeps ordinary callers stable but preserves compile-time decisions", async () => {
+    const compile = (flag: boolean) =>
+      withWorker("grader", async (peer) => {
+        const build = wire.GraderBuild.parse(
+          await peer.request("compileGrader", {
+            fileName: "tests.pl",
+            source: "test(example) :- true.",
+            include: [
+              {
+                fileName: "settings.pl",
+                source:
+                  ":- module(settings, [enabled/0]).\nenabled :- " + (flag ? "true." : "fail."),
+              },
+              {
+                fileName: "caller.pl",
+                source:
+                  ":- module(caller, [check/0]).\n:- use_module('./settings.pl').\ncheck :- enabled.",
+              },
+              {
+                fileName: "conditional.pl",
+                source: [
+                  ":- module(conditional, [check/0]).",
+                  ":- if(settings:enabled).",
+                  "check :- true.",
+                  ":- else.",
+                  "check :- fail.",
+                  ":- endif.",
+                ].join("\n"),
+              },
+            ],
+          }),
+        );
+        if (!build.ok) assert.fail(build.error);
+        return build;
+      });
+    const on = await compile(true);
+    const off = await compile(false);
+    assert.deepEqual(on.artifact, off.artifact);
+    assert.equal(on.modules.length, 3);
+    assert.notDeepEqual(on.modules[0], off.modules[0]);
+    assert.deepEqual(on.modules[1], off.modules[1]);
+    assert.notDeepEqual(on.modules[2], off.modules[2]);
+  });
+
+  void it("charges the script and every include against one grader artifact limit", async () => {
+    const code = {
+      fileName: "tests.pl",
+      source: "test(example) :- true.",
+      include: [
+        { fileName: "empty.pl", source: "" },
+        { fileName: "nested/lib.pl", source: ":- module(lib, [answer/1]).\nanswer(42)." },
+      ],
+    };
+    const compile = (limit?: number) =>
+      withWorker(
+        "grader",
+        async (peer) => wire.GraderBuild.parse(await peer.request("compileGrader", code)),
+        limit,
+      );
+    const build = await compile();
+    if (!build.ok) assert.fail(build.error);
+    const { artifact, modules } = build;
+    assert.equal(modules.length, 2);
+    const size = [artifact, ...modules].reduce((n, file) => n + file.byteLength, 0);
+    assert.deepEqual(await compile(size), build);
+    const small = await compile(size - 1);
+    assert.ok(!small.ok);
+    assert.match(small.error, /artifact limit/);
+    await withWorker(
+      "grader",
+      async (peer) => {
+        await assert.rejects(
+          peer.request("validateGrader", { artifact, modules }),
+          /artifact size/,
+        );
+        await assert.rejects(
+          peer.request("runGrader", { artifact, modules, test: 0 }),
+          /artifact size/,
+        );
+      },
+      size - 1,
+    );
+    const validate = (parts: Uint8Array[]) =>
+      withWorker(
+        "grader",
+        async (peer) =>
+          wire.GraderValidation.parse(
+            await peer.request("validateGrader", { artifact, modules: parts }),
+          ),
+        size,
+      );
+    assert.deepEqual(await validate(modules), { ok: true, tests: build.tests });
+    for (const invalid of [modules.slice(1), modules.toReversed()]) {
+      const result = await validate(invalid);
+      assert.ok(!result.ok);
+      assert.match(result.error, /grader_includes/);
+    }
   });
 
   const submission = {

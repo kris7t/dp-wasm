@@ -30,6 +30,7 @@ class Channel {
 
 const code = { fileName: "tests.pl", source: "", include: [] };
 const artifact = Uint8Array.of(42);
+const modules = [Uint8Array.of(10)];
 const plan = [
   { name: "same", maxScore: 1 },
   { name: "same", maxScore: 2 },
@@ -41,6 +42,7 @@ async function withWorkers<T>(
   run: (runtime: SwiplRuntime, workers: EventTarget[], stopped: Worker[]) => Promise<T>,
   options: {
     validation?: typeof plan;
+    buildModules?: Uint8Array[];
     boot?: () => Promise<null>;
     failStop?: boolean;
     delayAssets?: boolean;
@@ -65,15 +67,16 @@ async function withWorkers<T>(
       });
       peer.handle("compileGrader", async () => {
         await tick(clock);
-        return { ok: true, artifact, tests: plan };
+        return { ok: true, artifact, modules: options.buildModules ?? modules, tests: plan };
       });
       peer.handle("validateGrader", async (input) => {
-        assert.deepEqual(input, artifact);
+        assert.deepEqual(input, { artifact, modules });
         await tick(clock);
         return { ok: true, tests: options.validation ?? plan };
       });
       peer.handle("runGrader", async (params) => {
         assert.ok(params && typeof params === "object" && "test" in params);
+        assert.deepEqual(params, { artifact, modules, test: params.test });
         const reply = await peer.request("grader", { type: "beginTest", index: params.test });
         assert.deepEqual(reply, { ok: true, testId: String(params.test) });
         return { ok: true };
@@ -88,7 +91,7 @@ async function withWorkers<T>(
     workerUrl: new URL("file:///worker.ts"),
     async loadAssets() {
       if (options.delayAssets) await tick(clock);
-      return { wasm: new Uint8Array(), data: new Uint8Array(), library: [] };
+      return { wasm: new Uint8Array(), data: new Uint8Array(), runtime: new Uint8Array() };
     },
     async workerStopped(worker) {
       assert.ok(!stopped.includes(worker));
@@ -207,7 +210,10 @@ void describe("SWI-Prolog grader worker handoff", () => {
             assert.ok(!result.ok);
             assert.equal(result.failure.kind, "timeout");
           } else {
-            assert.deepEqual(result, { ok: true, value: { ok: true, artifact, tests: plan } });
+            assert.deepEqual(result, {
+              ok: true,
+              value: { ok: true, artifact, modules, tests: plan },
+            });
             vm.dispose();
           }
           await late;
@@ -219,6 +225,25 @@ void describe("SWI-Prolog grader worker handoff", () => {
       );
       assert.ok(runs.length > 1);
     }
+  });
+
+  void it("refuses an oversized set of QLFs before booting a verifier", async () => {
+    await simulate(1, (clock) =>
+      withWorkers(
+        clock,
+        async (runtime, workers) => {
+          const vm = await boot(runtime);
+          const result = await vm.compileGrader(code, 10);
+          assert.ok(result.ok && !result.value.ok);
+          assert.match(result.value.error, /artifact limit/);
+          assert.equal(workers.length, 1);
+          vm.dispose();
+          await vm.exited;
+          assert.equal(clock.pendingTimers, 0);
+        },
+        { buildModules: [new Uint8Array(50), new Uint8Array(50)] },
+      ),
+    );
   });
 
   void it("rejects reordered cases even when labels coincide", async () => {
@@ -357,12 +382,12 @@ void describe("SWI-Prolog grader requests", () => {
               rejectReply: () => assert.fail("unexpected rejectReply"),
             };
           }
-          assert.deepEqual(await vm.runGrader(artifact, 0, host(0), 10), {
+          assert.deepEqual(await vm.runGrader(artifact, 0, host(0), 10, modules), {
             ok: true,
             value: { ok: true },
           });
           assert.ok((await vm.recycle(false, 10)).ok);
-          const pending = vm.runGrader(artifact, 1, host(1), deadline);
+          const pending = vm.runGrader(artifact, 1, host(1), deadline, modules);
           clock.after(1, () => {
             events.push("disposed");
             vm.dispose();

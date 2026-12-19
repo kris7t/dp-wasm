@@ -48,6 +48,7 @@ export const CompileGraderParams = VmParams.extend({
 });
 export const RunGraderParams = VmParams.extend({
   artifact: Bytes,
+  modules: z.array(Bytes).optional(),
   test: z.int().nonnegative(),
   timeoutMs: z.int(),
 });
@@ -119,6 +120,7 @@ export const GraderBuildOutcome = outcome(
     z.strictObject({
       ok: z.literal(true),
       artifact: Bytes,
+      modules: z.array(Bytes).optional(),
       tests: z.array(ReportedTest),
     }),
     z.strictObject({ ok: z.literal(false), error: z.string() }),

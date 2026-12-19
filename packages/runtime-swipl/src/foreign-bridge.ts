@@ -4,8 +4,8 @@ export interface SwiplBridgeModule {
   compileSubmission(path: Uint8Array, limit: number): Uint8Array;
   loadSubmission(input: Uint8Array, limit: number): Uint8Array;
   finishStudentSession(): void;
-  validateGrader(path: Uint8Array, limit: number): Uint8Array;
-  loadGraderCases(path: Uint8Array): void;
+  validateGrader(paths: Uint8Array, limit: number): Uint8Array;
+  loadGraderCases(paths: Uint8Array): void;
   startGraderCase(input: Uint8Array): void;
   firstGraderEvent(limit: number): Uint8Array;
   resumeGrader(reply: Uint8Array, limit: number): Uint8Array;
@@ -146,10 +146,10 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
     finishStudentSession: () => {
       command("dp_swipl_student", "finish_session");
     },
-    validateGrader: (path, limit) =>
-      exchange("dp_swipl_grader_validator", "validate_artifact", path, limit),
-    loadGraderCases: (path) => {
-      command("dp_swipl_cases", "load_cases", path);
+    validateGrader: (paths, limit) =>
+      exchange("dp_swipl_grader_validator", "validate_artifact", paths, limit),
+    loadGraderCases: (paths) => {
+      command("dp_swipl_cases", "load_cases", paths);
     },
     startGraderCase: (input) => {
       command("dp_swipl_cases", "start_case", input);

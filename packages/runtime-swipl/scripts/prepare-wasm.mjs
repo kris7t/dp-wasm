@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
+import { cookRuntime } from "../src/qlf.ts";
+import { SwiplWasm } from "../src/wasm.ts";
 
 import {
   MAX_PAGES,
@@ -112,3 +115,19 @@ verifyHash(patched, PATCHED_WASM_SHA256, "patched SWI-Prolog Wasm");
 const outDir = new URL("../dist/", import.meta.url);
 await mkdir(outDir, { recursive: true });
 await writeFile(new URL("swipl-web.wasm", outDir), patched);
+
+// Compile with the exact engine that will load the QLFs.
+const loader = import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js");
+const runtime = await SwiplWasm.compile(patched, await readFile(new URL("swipl-web.data", loader)));
+const library = new URL("../prolog/lib/", import.meta.url);
+const files = (await readdir(library)).filter((name) => name.endsWith(".pl")).sort();
+const sources = await Promise.all(
+  files.map(async (fileName) => ({
+    fileName,
+    source: await readFile(new URL(fileName, library), "utf8"),
+  })),
+);
+for (const entry of ["student_bridge", "grader"]) {
+  const qlf = await cookRuntime(runtime, initialize, entry, sources);
+  await writeFile(new URL(entry + ".qlf", outDir), qlf);
+}

@@ -4,6 +4,7 @@ import {
   CallReply,
   EndTestReply,
   fitOutput,
+  graderArtifactSize,
   MAX_TEXT,
   messagePortChannel,
   RejectReplyReply,
@@ -25,7 +26,8 @@ import * as z from "zod";
 import { callSwiplStudent } from "./bridge.ts";
 import { SwiplBridgeMessageLimitError, type SwiplBridgeModule } from "./foreign-bridge.ts";
 import { gradeSwiplCase } from "./grader-cases.ts";
-import { SwiplWasm, type SwiplFactory } from "./wasm.ts";
+import { writeBuildFile } from "./qlf.ts";
+import { SwiplWasm, type SwiplFactory, type SwiplWorkerModule } from "./wasm.ts";
 import * as wire from "./worker-protocol.ts";
 
 const codec = new TextEncoder();
@@ -35,16 +37,6 @@ const GRADER_SOURCE = "/dp/compiled_grader.pl";
 const GRADER_QLF = "/dp/compiled_grader.qlf";
 const GraderCodeSchema = wire.GraderCode;
 const SubmissionHeader = z.tuple([z.string().min(1), z.string().min(1)]);
-
-export interface SwiplWorkerModule {
-  readonly FS: {
-    mkdirTree(path: string): void;
-    stat(path: string): { size: number };
-    readFile(path: string): Uint8Array;
-    writeFile(path: string, value: string | Uint8Array): void;
-  };
-  readonly prolog: { call(goal: string): unknown };
-}
 
 /** One runtime instance on an isolated worker's port. */
 export function serveSwiplWorker(
@@ -73,7 +65,7 @@ export function serveSwiplWorker(
       },
     });
     vm = new WorkerVm(guest.module, guest.bridge, guest.flushOutput, output, options);
-    vm.install(assets.library);
+    vm.install(assets.runtime);
     guest.flushOutput();
     return null;
   });
@@ -81,10 +73,12 @@ export function serveSwiplWorker(
   peer.handle("load", (params) => current().load(Bytes.parse(params)));
   peer.handle("call", (params) => current().call(Bytes.parse(params)));
   peer.handle("compileGrader", (params) => current().compileGrader(GraderCodeSchema.parse(params)));
-  peer.handle("validateGrader", (params) => current().validateGrader(Bytes.parse(params)));
+  peer.handle("validateGrader", (params) =>
+    current().validateGrader(wire.GraderFiles.parse(params)),
+  );
   peer.handle("runGrader", (params) => {
-    const { artifact, test } = wire.RunCase.parse(params);
-    return current().runGrader(artifact, test, graderHost(peer));
+    const { test, ...files } = wire.RunCase.parse(params);
+    return current().runGrader(files, test, graderHost(peer));
   });
   peer.handle("recycle", () => {
     current().recycle();
@@ -94,6 +88,7 @@ export function serveSwiplWorker(
 
 class WorkerVm {
   #loaded: Uint8Array | undefined;
+  #loadedModules: Uint8Array[] = [];
   readonly module: SwiplWorkerModule;
   readonly bridge: SwiplBridgeModule;
   readonly flush: () => void;
@@ -114,18 +109,21 @@ class WorkerVm {
     this.options = options;
   }
 
-  install(library: SourceFile[]): void {
+  install(runtime: Uint8Array): void {
     this.module.FS.mkdirTree("/dp");
-    for (const file of library) this.#writeSource("/dp", file);
     const role = this.options.role;
+    writeBuildFile(
+      this.module.FS,
+      role === "student" ? "/dp/student_bridge.qlf" : "/dp/grader.qlf",
+      runtime,
+    );
     const root = rootOf(role);
     this.module.FS.mkdirTree(root);
     const entry =
       role === "student"
-        ? "working_directory(_, '/submission'), use_module('/dp/student_bridge.pl', [])."
+        ? "working_directory(_, '/submission'), use_module('/dp/student_bridge.qlf', [])."
         : "asserta(user:file_search_path(library, '/dp'))," +
-          "working_directory(_, '/grader'), use_module('/dp/grader_compiler.pl', [])," +
-          "use_module('/dp/grader_cases.pl', []).";
+          "working_directory(_, '/grader'), use_module('/dp/grader.qlf', []).";
     if (this.module.prolog.call(entry) !== true)
       throw new Error("Could not load the SWI-Prolog stub");
   }
@@ -194,39 +192,63 @@ class WorkerVm {
         this.#writeSource("/grader", file),
       );
       const include = code.include.map((file) => this.#writeSource("/grader", file));
+      // QLF records its output path and source timestamp. Keep both stable
+      // across builds, including when a file changes position in the manifest.
+      const paths = include.map((path) => "/dp/" + encodeURIComponent(path) + ".qlf");
       const script = this.#writeSource("/grader", code);
       const limit = 12 * this.options.artifactBytes + MAX_LOAD_REPLY;
       const reply = wire.Build.safeParse(
         decode(
-          this.bridge.compileBuild(encode([script, compileOnly, include, GRADER_SOURCE]), limit),
+          this.bridge.compileBuild(
+            encode([script, compileOnly, include, GRADER_SOURCE, paths]),
+            limit,
+          ),
         ),
       );
       if (!reply.success) return { ok: false, error: truncate(reply.error.message, MAX_TEXT) };
       const [status] = reply.data;
       if (status === "error") return { ok: false, error: truncate(reply.data[1], MAX_TEXT) };
       const [, tests] = reply.data;
-      if (this.module.FS.stat(GRADER_QLF).size > this.options.artifactBytes) {
+      const size = [GRADER_QLF, ...paths].reduce(
+        (n, path) => n + this.module.FS.stat(path).size,
+        0,
+      );
+      if (size > this.options.artifactBytes) {
         return { ok: false, error: "The compiled grader exceeds the artifact limit." };
       }
-      return { ok: true, artifact: this.module.FS.readFile(GRADER_QLF), tests };
+      return {
+        ok: true,
+        artifact: this.module.FS.readFile(GRADER_QLF),
+        modules: paths.map((path) => this.module.FS.readFile(path)),
+        tests,
+      };
     } finally {
       this.flush();
     }
   }
 
-  validateGrader(artifact: Uint8Array): z.infer<typeof wire.GraderValidation> {
+  #installGrader({ artifact, modules }: wire.GraderFiles) {
+    if (
+      !artifact.length ||
+      modules.some((part) => !part.length) ||
+      graderArtifactSize(artifact, modules) > this.options.artifactBytes
+    )
+      throw new Error("Invalid SWI-Prolog grader artifact size");
+    const paths = modules.map((part, i) => {
+      const path = "/dp/include-" + String(i) + ".qlf";
+      this.module.FS.writeFile(path, part);
+      return path;
+    });
+    this.module.FS.writeFile(GRADER_QLF, artifact);
+    return encode([GRADER_QLF, ...paths]);
+  }
+
+  validateGrader(files: wire.GraderFiles): z.infer<typeof wire.GraderValidation> {
     this.#role("grader");
     try {
-      if (artifact.byteLength === 0 || artifact.byteLength > this.options.artifactBytes) {
-        throw new Error("Invalid SWI-Prolog grader artifact size");
-      }
-      if (this.module.prolog.call("use_module('/dp/grader_validator.pl', []).") !== true) {
-        throw new Error("Could not load the SWI-Prolog grader validator");
-      }
-      this.module.FS.writeFile(GRADER_QLF, artifact);
       const limit = 12 * this.options.artifactBytes + MAX_LOAD_REPLY;
       const reply = wire.Build.parse(
-        decode(this.bridge.validateGrader(codec.encode(GRADER_QLF), limit)),
+        decode(this.bridge.validateGrader(this.#installGrader(files), limit)),
       );
       return reply[0] === "error"
         ? { ok: false, error: truncate(reply[1], MAX_TEXT) }
@@ -236,19 +258,21 @@ class WorkerVm {
     }
   }
 
-  async runGrader(artifact: Uint8Array, test: number, host: GraderHost): Promise<GraderRun> {
+  async runGrader(files: wire.GraderFiles, test: number, host: GraderHost): Promise<GraderRun> {
     this.#role("grader");
     try {
       if (this.#loaded === undefined) {
-        if (artifact.byteLength === 0 || artifact.byteLength > this.options.artifactBytes) {
-          throw new Error("Invalid SWI-Prolog grader artifact size");
-        }
-        this.module.FS.writeFile(GRADER_QLF, artifact);
-        this.bridge.loadGraderCases(codec.encode(GRADER_QLF));
-        this.#loaded = artifact;
+        this.bridge.loadGraderCases(this.#installGrader(files));
+        this.#loaded = files.artifact;
+        this.#loadedModules = files.modules;
       } else {
-        const same = sameArtifact(this.#loaded, artifact);
+        const same = sameArtifact(this.#loaded, files.artifact);
         if (!same.ok) return same;
+        if (
+          files.modules.length !== this.#loadedModules.length ||
+          this.#loadedModules.some((part, i) => !sameBytes(part, files.modules[i]))
+        )
+          return { ok: false, error: "The VM already loaded different grader modules." };
       }
       return await gradeSwiplCase(this.bridge, test, host, this.options.payloadBytes);
     } finally {
@@ -295,7 +319,8 @@ class WorkerVm {
       throw new Error("Invalid Prolog source path");
     const path = `${root}/${fileName}`;
     this.module.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
-    this.module.FS.writeFile(path, file.source);
+    if (root === "/grader") writeBuildFile(this.module.FS, path, file.source);
+    else this.module.FS.writeFile(path, file.source);
     return path;
   }
 }
@@ -337,9 +362,14 @@ function graderHost(peer: RpcPeer): GraderHost {
   };
 }
 
+function sameBytes(loaded: Uint8Array, requested: Uint8Array | undefined) {
+  return (
+    loaded.byteLength === requested?.byteLength && loaded.every((byte, i) => byte === requested[i])
+  );
+}
+
 function sameArtifact(loaded: Uint8Array, requested: Uint8Array): z.infer<typeof wire.Status> {
-  return loaded.byteLength === requested.byteLength &&
-    loaded.every((byte, i) => byte === requested[i])
+  return sameBytes(loaded, requested)
     ? { ok: true }
     : { ok: false, error: "The VM already loaded a different artifact." };
 }

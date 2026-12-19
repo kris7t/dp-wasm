@@ -119,7 +119,7 @@ Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir
 ```sh
 npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
-npm run build:swipl        # prepares the pinned SWI-Prolog Wasm binary
+npm run build:swipl        # prepares SWI-Prolog Wasm and compiles both runtime QLFs
 npm run grade -- examples/elixir/fib examples/elixir/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 (cd packages/runtime-popcorn/elixir && mix test)  # native transfer and session properties

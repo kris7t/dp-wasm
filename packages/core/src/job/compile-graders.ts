@@ -27,13 +27,24 @@ export async function compileGraders(
   clock: Clock = systemClock,
 ): Promise<CompiledGrader[]> {
   const compiled: CompiledGrader[] = [];
+  // Expansion can depend on the importing grader's build environment.
+  // Share by compiled content, never by source path alone.
+  const binaries = new Map<number, Uint8Array[]>();
+  function share(bytes: Uint8Array) {
+    const bucket = binaries.get(bytes.length) ?? [];
+    const existing = bucket.find((other) => bytes.every((b, i) => b === other[i]));
+    if (existing) return existing;
+    bucket.push(bytes);
+    binaries.set(bytes.length, bucket);
+    return bytes;
+  }
   for (const grader of graders) {
     const job = provider.forJob?.() ?? provider;
     const release = job === provider ? undefined : () => job.close();
     const leases = new Leases(job, runtime, release && { release });
     let failure: Error | undefined;
     try {
-      compiled.push(await compileGrader(leases, grader, limits, clock));
+      compiled.push(await compileGrader(leases, grader, limits, clock, share));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failure = new Error(`grader ${grader.name} does not compile: ${message}`, { cause: error });
@@ -54,6 +65,7 @@ async function compileGrader(
   grader: GraderSource,
   limits: Limits,
   clock: Clock,
+  share: (bytes: Uint8Array) => Uint8Array,
 ): Promise<CompiledGrader> {
   const vm = await leases.lease(vmOptions("grader", limits)).vm;
   const deadline = new Deadline(limits.graderCompileTimeoutMs, undefined, clock);
@@ -68,8 +80,14 @@ async function compileGrader(
     if (!build.value.ok) throw new Error(truncate(build.value.error, MAX_TEXT));
     const checked = checkBuild(build.value, grader.minScore, limits.graderArtifactBytes);
     if (!checked.ok) throw new Error(checked.problem);
-    const { artifact } = build.value;
-    return Object.freeze({ kind: "compiled", name: grader.name, artifact, plan: checked.plan });
+    const { artifact, modules } = build.value;
+    return Object.freeze({
+      kind: "compiled",
+      name: grader.name,
+      artifact,
+      ...(modules && { modules: Object.freeze(modules.map(share)) }),
+      plan: checked.plan,
+    });
   } finally {
     deadline.cancel();
     await stopVm(vm);

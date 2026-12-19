@@ -1,4 +1,4 @@
-:- module(dp_swipl_cases, [load_cases/1, start_case/1, restore_imports/5]).
+:- module(dp_swipl_cases, [load_cases/1, load_files_for_cases/2, start_case/1, restore_imports/5]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
@@ -11,15 +11,29 @@
 
 :- multifile prolog:prolog_exception_hook/5.
 
-load_cases(Path) :-
-    checked_load((load_files(Path, [imports([])]),
-                  dp_swipl_compiled_grader:runtime_imports(Imports),
+load_cases(Input) :-
+    parse_message(Input, Paths),
+    load_files_for_cases(Paths, _).
+
+load_files_for_cases([Script|Includes], Sources) :-
+    maplist(include_source, Includes, Sources),
+    checked_load((maplist(load_part, Includes),
+                  load_part(Script),
+                  dp_swipl_compiled_grader:runtime_imports(Expected, Imports),
+                  ( Sources == Expected -> true ; domain_error(grader_includes, Sources) ),
                   maplist(call, Imports))),
     dp_swipl_compiled_grader:runtime_context(Modules),
     maplist(import_grader, Modules).
 
-% The bundled library can be loaded normally. Assignment modules are
-% already present in the QLF, including renamed forwarding clauses.
+% Even an empty include must have its own source entry, in manifest order.
+include_source(Path, File) :-
+    system:'$qlf_sources'(Path, Sources),
+    ( Sources = [source(File, _)] -> true ; domain_error(grader_qlf_sources, Sources) ).
+
+load_part(Path) :- load_files(Path, [imports([])]).
+
+% Assignment modules and their renamed forwarding clauses are loaded
+% before imports are restored, even for dependencies later in the list.
 restore_imports(Load, Module, Origin, Spec, Reexport) :-
     call(Load),
     import_selection(Origin, Spec, Selection, Strength),

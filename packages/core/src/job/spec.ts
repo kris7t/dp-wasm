@@ -30,6 +30,8 @@ export interface CompiledGrader {
   readonly name: string;
   /** Owned by the compiled grader: its bytes must not change. */
   readonly artifact: Uint8Array;
+  /** Ordered runtime modules. Identical binaries can be shared across graders. */
+  readonly modules?: readonly Uint8Array[] | undefined;
   readonly plan: Plan;
 }
 

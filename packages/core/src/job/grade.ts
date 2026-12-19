@@ -23,6 +23,7 @@ export type GradeOutcome = { kind: "ok" } | { kind: "error" | "infrastructure"; 
 /** A compiled grader, ahead or by the job. */
 interface Build {
   artifact: Uint8Array;
+  modules?: readonly Uint8Array[] | undefined;
   plan: Plan;
 }
 
@@ -227,7 +228,7 @@ async function runGrader(
 ): Promise<GraderEnd> {
   const outcome = await Promise.race([
     within(
-      vm.runGrader(build.artifact, index, session, jobDeadline.remaining()),
+      vm.runGrader(build.artifact, index, session, jobDeadline.remaining(), build.modules),
       jobDeadline,
       testDeadline,
     ),
@@ -297,7 +298,7 @@ async function buildGrader(
     if (!checked.ok) {
       return { kind: "error", error: `compiling the grader failed: ${checked.problem}` };
     }
-    return { artifact: build.value.artifact, plan: checked.plan };
+    return { artifact: build.value.artifact, modules: build.value.modules, plan: checked.plan };
   } finally {
     await stopVm(vm);
   }

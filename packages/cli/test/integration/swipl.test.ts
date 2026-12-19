@@ -95,7 +95,12 @@ void describe("SWI-Prolog in sandbox host processes", () => {
   void it("compiles once, then grades a named submission in fresh student workers", async () => {
     const artifact = new TextDecoder().decode(graders[0]?.artifact);
     assert.match(artifact, /^SWI-Prolog \.qlf file\n/);
-    assert.match(artifact, /checks\.pl/);
+    const modules = graders[0]?.modules;
+    assert.equal(modules?.length, 1);
+    const checks = new TextDecoder().decode(modules[0]);
+    assert.match(checks, /^SWI-Prolog \.qlf file\n/);
+    assert.match(checks, /checks\.pl/);
+    assert.doesNotMatch(checks, /oracle\.pl|expected_double|runtime_case|equal\(X, Y\) :- X == Y/);
     assert.doesNotMatch(artifact, /oracle\.pl|expected_double|forall|equal\(X, Y\) :- X == Y/);
     const result = await grade(
       "named",
@@ -109,6 +114,77 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     );
     assert.equal(result.tests.at(-1)?.stdout, "done\n");
     assert.equal(result.tests[0]?.required, true);
+  });
+
+  void it("shares identical include QLFs across scripts but keeps different builds separate", async () => {
+    assert.ok(pool);
+    const shared = {
+      fileName: "shared.pl",
+      source: ":- module(shared, [answer/1]).\nmake_answer.",
+    };
+    const extra = { fileName: "extra.pl", source: ":- module(extra, [other/0]).\nother." };
+    const sources = [42, 42, 43].map((answer, i) => ({
+      kind: "source" as const,
+      name: "grader" + String(i),
+      fileName: "grader" + String(i) + ".pl",
+      include: i === 1 ? [extra, shared] : [shared],
+      compileOnly: [
+        {
+          fileName: "expansion.pl",
+          source: [
+            ":- module(expansion, []).",
+            ":- multifile user:term_expansion/2.",
+            "user:term_expansion(make_answer, answer(" + String(answer) + ")).",
+          ].join("\n"),
+        },
+      ],
+      source: ":- use_module('./shared.pl').\ntest(check) :- answer(" + String(answer) + ").",
+    }));
+    const compiled = await compileGraders(pool, "swipl", sources, assignment.manifest.limits);
+    const [first, second, third] = compiled;
+    const part = first?.modules?.[0];
+    assert.ok(part);
+    assert.equal(second?.modules?.[1], part);
+    assert.ok(third?.modules?.[0]);
+    assert.equal(third.modules[0].byteLength, part.byteLength);
+    assert.notDeepEqual(third.modules[0], part);
+    const result = await runJob(pool, {
+      ...jobSpec(assignment, "shared", solution),
+      graders: compiled,
+    });
+    assert.deepEqual(
+      result.tests.map((test) => test.status),
+      ["passed", "passed", "passed"],
+    );
+  });
+
+  void it("keeps split helpers available when a job compiles its own grader", async () => {
+    assert.ok(pool);
+    const result = await runJob(pool, {
+      ...jobSpec(assignment, "inline", "answer(42)."),
+      graders: [
+        {
+          kind: "source",
+          name: "inline",
+          fileName: "tests.pl",
+          source: ":- use_module('./checks.pl').\ntest(check) :- check.",
+          include: [
+            {
+              fileName: "checks.pl",
+              source: [
+                ":- module(checks, [check/0]).",
+                ":- use_module(library(grader)).",
+                ":- use_module('./values.pl').",
+                "check :- expected(X), student_call(answer(X)).",
+              ].join("\n"),
+            },
+            { fileName: "values.pl", source: ":- module(values, [expected/1]).\nexpected(42)." },
+          ],
+        },
+      ],
+    });
+    assert.equal(result.status, "graded");
+    assert.equal(result.score, 1, JSON.stringify(result.tests));
   });
 
   void it("rejects a runtime dependency on a compile-only module during grader compilation", async () => {
@@ -135,7 +211,7 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     );
   });
 
-  void it("transfers the Quick Load File between separate sandbox host processes", async () => {
+  void it("transfers student, grader and helper QLFs between separate sandbox host processes", async () => {
     const result = await grade("process", solution, { student: "process", grader: "process" });
     assert.equal(result.status, "graded");
     assert.equal(result.score, 7, JSON.stringify(result.tests));

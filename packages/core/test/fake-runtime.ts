@@ -74,6 +74,8 @@ export class FakeRuntime implements RuntimeAdapter {
   readonly vms: FakeVm[] = [];
   readonly graders = new Map<string, GraderScript>();
   readonly includes: string[][] = [];
+  /** Emit each included source as a separate binary to exercise split graders. */
+  splitIncludes = false;
   graderBuilds = 0;
   /** Whether VMs can reset (see `recycle`). */
   canReset = true;
@@ -288,7 +290,14 @@ export class FakeVm implements Vm {
     }));
     return Promise.resolve({
       ok: true,
-      value: { ok: true, artifact: bytes(JSON.stringify(build)), tests },
+      value: {
+        ok: true,
+        artifact: bytes(JSON.stringify(build)),
+        tests,
+        ...(this.#runtime.splitIncludes && {
+          modules: code.include.map((file) => bytes(file.source)),
+        }),
+      },
     });
   }
 

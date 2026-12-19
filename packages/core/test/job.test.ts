@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import * as fc from "fast-check";
 
 import {
   DEFAULT_ISOLATION,
@@ -969,6 +970,72 @@ void describe("runJob", () => {
 });
 
 void describe("compileGraders", () => {
+  void it("shares only byte-identical modules while preserving every grader's include order", async () => {
+    const files = fc.array(fc.constantFrom("aa", "ab", "ba", "🌻", "ő", "longer"), {
+      maxLength: 8,
+    });
+    await fc.assert(
+      fc.asyncProperty(files, files, async (left, right) => {
+        const { runtime, provider } = setup({
+          a: [test("t", 1, passTest)],
+          b: [test("t", 1, passTest)],
+        });
+        runtime.splitIncludes = true;
+        const job = spec("S", ["a", "b"]);
+        const inputs = [
+          ["aa", "ab", ...left],
+          [...right, "ab", "aa"],
+        ];
+        for (const [i, grader] of job.graders.entries()) {
+          grader.include = (inputs[i] ?? []).map((source, j) => ({ fileName: String(j), source }));
+        }
+        const compiled = await compileGraders(provider, "fake", job.graders, job.limits);
+        const seen = new Map<string, Uint8Array>();
+        for (const [i, grader] of compiled.entries()) {
+          assert.ok(grader.modules && Object.isFrozen(grader.modules));
+          assert.deepEqual(grader.modules.map(str), inputs[i]);
+          for (const part of grader.modules) {
+            const key = str(part);
+            if (seen.has(key)) assert.equal(part, seen.get(key));
+            seen.set(key, part);
+          }
+        }
+        await provider.close();
+      }),
+      { numRuns: 40 },
+    );
+  });
+
+  void it("charges shared modules to each grader, including when built in a job", async () => {
+    const { runtime, provider } = setup({
+      a: [test("t", 1, passTest)],
+      b: [test("t", 1, passTest)],
+    });
+    runtime.splitIncludes = true;
+    const job = spec("S", ["a", "b"]);
+    const shared = { fileName: "common", source: "🌻" };
+    const extra = { fileName: "extra", source: "x" };
+    const [a, b] = job.graders;
+    assert.ok(a && b);
+    a.include = [shared];
+    b.include = [shared, extra];
+    const [, second] = await compileGraders(provider, "fake", job.graders, job.limits);
+    assert.ok(second);
+    const size = second.artifact.byteLength + bytes(shared.source + extra.source).length;
+    await compileGraders(provider, "fake", job.graders, {
+      ...job.limits,
+      graderArtifactBytes: size,
+    });
+    const limits = { ...job.limits, graderArtifactBytes: size - 1 };
+    await assert.rejects(
+      compileGraders(provider, "fake", job.graders, limits),
+      /grader b does not compile: the compiled grader is .*above the limit/,
+    );
+    const result = await runJob(provider, { ...job, limits });
+    assert.equal(result.status, "grader_error");
+    assert.match(result.error ?? "", /the compiled grader is .*above the limit/);
+  });
+
   void it("refuses a compiled grader above the limit, whatever the runtime let through", async () => {
     const { provider } = setup({
       g: [

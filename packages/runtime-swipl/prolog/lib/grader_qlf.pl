@@ -1,5 +1,5 @@
 :- module(dp_swipl_grader_qlf,
-          [ runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2 ]).
+          [ runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2, save_include_qlf/2 ]).
 
 :- use_module(library(apply), [maplist/2]).
 :- use_module(library(lists), [member/2, memberchk/2, append/3, append/2, list_to_set/2]).
@@ -156,23 +156,28 @@ empty_declaration(Head, PI, multifile(PI)) :-
 % Use the pinned SWI QLF writer on already compiled clauses, preserving
 % their expansion, module and source location. Replay structural
 % declarations with the saved code.
-save_grader_qlf(Qlf, Helpers) :-
+save_include_qlf(Qlf, File-Parts) :-
+    setup_call_cleanup(
+        system:'$qlf_open'(Qlf),
+        save_helpers(File, Parts),
+        system:'$qlf_close').
+
+save_grader_qlf(Qlf, File-Parts) :-
     setup_call_cleanup(
         system:'$qlf_open'(Qlf),
         setup_call_cleanup(
             system:'$qlf_start_module'(dp_swipl_compiled_grader),
-            ( save_cases, forall(member(File-Parts, Helpers), save_helpers(File, Parts)) ),
+            ( save_cases, ( Parts == [] -> true ; save_helpers(File, Parts) ) ),
             system:'$qlf_end_part'),
         system:'$qlf_close').
 
 save_cases :-
-    forall(( member(Name/Arity, [runtime_case/2, runtime_context/1, runtime_imports/1]),
+    forall(( member(Name/Arity, [runtime_case/2, runtime_context/1, runtime_imports/2]),
              functor(Head, Name, Arity),
              clause(dp_swipl_compiled_grader:Head, _, Ref)
            ),
            save_clause(Ref)).
 
-save_helpers(_, []) :- !.
 save_helpers(File, Helpers) :-
     setup_call_cleanup(
         system:'$qlf_start_file'(File),

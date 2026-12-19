@@ -49,7 +49,14 @@ export { type FreeSlot, Slot } from "./slot.ts";
 export type { Channel, RpcPeerOptions } from "./rpc.ts";
 export { memoryProblem } from "./runtime-info.ts";
 export type { RuntimeInfo } from "./runtime-info.ts";
-export { describeLosses, HOST_EXITED, HostLostError, hostName, TeardownError } from "./vm.ts";
+export {
+  describeLosses,
+  graderArtifactSize,
+  HOST_EXITED,
+  HostLostError,
+  hostName,
+  TeardownError,
+} from "./vm.ts";
 export type {
   Artifact,
   CompileOutcome,

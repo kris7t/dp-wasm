@@ -2,15 +2,16 @@
 
 :- use_module(library(prolog_codewalk), [prolog_walk_code/1]).
 :- use_module(library(json), [json_write_dict/3]).
-:- use_module(grader_cases, [load_cases/1]).
+:- use_module(grader_cases, [load_files_for_cases/2]).
+:- use_module(bridge_io, [parse_message/2]).
 :- use_module(grader_compiler, [checked_load/1]).
 
 :- multifile prolog:called_by/4, prolog:error_message//1.
 
 % Validate the saved clauses in a fresh VM, including goals stored as data
 % in prepared cases. No prepared test or runtime helper is executed.
-validate_artifact(Path, Output) :-
-    catch(( checked_load(validate(Path, Plan)),
+validate_artifact(Input, Output) :-
+    catch(( checked_load(validate(Input, Plan)),
             Reply = ["ok", Plan]
           ),
           Error,
@@ -19,11 +20,13 @@ validate_artifact(Path, Output) :-
           )),
     with_output_to(string(Output), json_write_dict(current_output, Reply, [width(0)])).
 
-validate(Path, Plan) :-
-    load_cases(Path),
-    system:'$qlf_sources'(Path, Sources),
+validate(Input, Plan) :-
+    parse_message(Input, Paths),
+    load_files_for_cases(Paths, Includes),
+    Paths = [Script|_],
+    system:'$qlf_sources'(Script, Sources),
     findall(Ref,
-            ( member(source(File, _), Sources),
+            ( ( member(File, Includes) ; member(source(File, _), Sources) ),
               source_file(Module:Head, File),
               Module \== dp_swipl_compiled_grader,
               clause(Module:Head, _, Ref),

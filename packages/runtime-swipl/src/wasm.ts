@@ -35,6 +35,17 @@ export interface SwiplFactoryOptions {
 
 export type SwiplFactory<T> = (options: SwiplFactoryOptions) => Promise<T>;
 
+export interface SwiplWorkerModule {
+  readonly FS: {
+    mkdirTree(path: string): void;
+    stat(path: string): { size: number };
+    utime(path: string, atime: number, mtime: number): void;
+    readFile(path: string): Uint8Array;
+    writeFile(path: string, value: string | Uint8Array): void;
+  };
+  readonly prolog: { call(goal: string): unknown };
+}
+
 /** Compiled SWI-Prolog and its library image, reusable across VM boots. */
 export class SwiplWasm {
   readonly #compiled: WebAssembly.Module;

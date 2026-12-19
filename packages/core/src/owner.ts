@@ -206,8 +206,9 @@ class GuardedVm implements Vm {
     test: number,
     host: GraderHost,
     timeoutMs: number,
+    modules?: readonly Uint8Array[],
   ): Promise<Outcome<GraderRun>> {
-    return this.#vm.runGrader(artifact, test, host, timeoutMs);
+    return this.#vm.runGrader(artifact, test, host, timeoutMs, modules);
   }
 
   recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {

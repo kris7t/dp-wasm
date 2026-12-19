@@ -19,11 +19,11 @@ import {
   type SwiplBridgeModule,
 } from "@dp-wasm/runtime-swipl";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
+import { cookRuntime } from "../src/qlf.ts";
 import { handleGoal, term } from "./generators.ts";
 
 const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
 const patchedWasm = new URL("../dist/swipl-web.wasm", import.meta.url);
-const lib = new URL("../prolog/lib/", import.meta.url);
 const MiB = 1024 * 1024;
 const page = 64 * 1024;
 const payloadBytes = 64 * 1024;
@@ -53,6 +53,66 @@ void describe("SWI-Prolog Wasm", () => {
       .update(await readFile(loader))
       .digest("hex");
     assert.equal(hash, "07050d7aa315678cb5f50bd5ff06cf55a84fc9c34f588328a1ac4c95b91b8e17");
+  });
+
+  void it("reproduces each role's runtime QLF across clocks and source enumeration orders", async (t) => {
+    const dir = new URL("../prolog/lib/", import.meta.url);
+    const files = (await readdir(dir)).filter((file) => file.endsWith(".pl")).sort();
+    const library = await Promise.all(
+      files.map(async (fileName) => ({
+        fileName,
+        source: await readFile(new URL(fileName, dir), "utf8"),
+      })),
+    );
+    let now = Date.UTC(2001, 0, 1);
+    t.mock.method(Date, "now", () => now);
+    for (const entry of ["student_bridge", "grader"] as const) {
+      const expected = await readFile(new URL("../dist/" + entry + ".qlf", import.meta.url));
+      for (const sources of [library, library.toReversed()]) {
+        const bytes = await cookRuntime(runtime, initialize, entry, sources);
+        assert.ok(expected.equals(bytes), entry + " differs from the built runtime");
+        now += 5 * 365 * 86400000;
+      }
+    }
+  });
+
+  void it("cooks only the support files needed by each role and fails on source errors", async () => {
+    const shared = ["bridge_io", "bridge_term", "bridge_handles"];
+    const { module } = await runtime.boot(initialize, bootOptions(64 * MiB));
+    module.FS.mkdir("/dp");
+    for (const [entry, files] of [
+      ["student_bridge", [...shared, "student_bridge"]],
+      [
+        "grader",
+        [
+          ...shared,
+          "grader",
+          "grader_bridge",
+          "grader_verdict",
+          "grader_compiler",
+          "grader_qlf",
+          "grader_cases",
+          "grader_validator",
+        ],
+      ],
+    ] as const) {
+      const path = "/dp/" + entry + ".qlf";
+      module.FS.writeFile(
+        path,
+        await readFile(new URL("../dist/" + entry + ".qlf", import.meta.url)),
+      );
+      assertQlfSources(
+        module,
+        path,
+        files.map((name) => "/dp/" + name + ".pl"),
+      );
+    }
+    await assert.rejects(
+      cookRuntime(runtime, initialize, "student_bridge", [
+        { fileName: "student_bridge.pl", source: ":- module(broken, []).\nbroken(." },
+      ]),
+      /Could not compile student_bridge.qlf: .*Syntax error/is,
+    );
   });
 
   void it("rejects the upstream binary and damaged build assets", async () => {
@@ -127,14 +187,6 @@ void describe("SWI-Prolog Wasm", () => {
       ].join("\n"),
     );
 
-    assert.equal(
-      build.prolog.call(
-        "asserta(user:file_search_path(library, '/dp'))," + "use_module('/dp/grader_compiler.pl').",
-      ),
-      true,
-      stderr.join("\n"),
-    );
-
     const cases = compileCases(
       build,
       compiler,
@@ -142,9 +194,15 @@ void describe("SWI-Prolog Wasm", () => {
       ["/reference.pl", "/build_helper.pl"],
       ["/helpers.pl", "/check.pl"],
     );
+    // Metadata can refer to dependencies, but each file must own only its own code.
+    assertQlfSources(build, "/dp/compiled_grader.qlf", ["/dp/compiled_grader.pl", "/grader.pl"]);
+    assertQlfSources(build, "/dp/include-0.qlf", ["/helpers.pl"]);
+    assertQlfSources(build, "/dp/include-1.qlf", ["/check.pl"]);
     const [{ module: run, bridge: grader }, { module: student, bridge: studentBridge }] =
       await Promise.all([runtime.boot(initialize, options), runtime.boot(initialize, options)]);
-    await Promise.all([installLibrary(run), installLibrary(student)]);
+    await Promise.all([installLibrary(run), installLibrary(student, "student_bridge")]);
+    assert.equal(student.prolog.call("\\+ current_module(grader)."), true);
+    assert.equal(run.prolog.call("\\+ current_module(dp_swipl_student)."), true);
     student.FS.writeFile(
       "/submission.pl",
       [":- use_module(library(clpfd)).", "actual(Domain) :- X in 3..5, fd_dom(X, Domain)."].join(
@@ -152,17 +210,11 @@ void describe("SWI-Prolog Wasm", () => {
       ),
     );
     assert.equal(
-      student.prolog.call(
-        "use_module('/dp/student_bridge.pl'), dp_swipl_student:load_submission('/submission.pl').",
-      ),
+      student.prolog.call("dp_swipl_student:load_submission('/submission.pl')."),
       true,
       stderr.join("\n"),
     );
-    assert.equal(
-      run.prolog.call("use_module('/dp/grader_cases.pl'), \\+ current_module(reference)."),
-      true,
-      stderr.join("\n"),
-    );
+    assert.equal(run.prolog.call("\\+ current_module(reference)."), true, stderr.join("\n"));
     for (const source of ["/grader.pl", "/helpers.pl", "/check.pl", "/reference.pl"]) {
       assert.equal(run.FS.analyzePath(source).exists, false);
     }
@@ -231,7 +283,6 @@ void describe("SWI-Prolog Wasm", () => {
         "    findall(X,item(X),Xs), require(Xs == [first,second]).",
       ].join("\n"),
     );
-    assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl')."), true);
     const artifact = compileCases(
       build.module,
       build.bridge,
@@ -239,7 +290,6 @@ void describe("SWI-Prolog Wasm", () => {
       ["/oracle.pl"],
       ["/tokens.pl", "/first.pl", "/second.pl"],
     );
-    assert.equal(run.module.prolog.call("use_module('/dp/grader_cases.pl')."), true);
     loadCases(run.module, run.bridge, artifact);
     const { host, requests } = testHost(() => assert.fail("unexpected student call"));
     assert.deepEqual(await gradeSwiplCase(run.bridge, 0, host, payloadBytes), { ok: true });
@@ -305,9 +355,8 @@ void describe("SWI-Prolog Wasm", () => {
       build.module.FS.writeFile("/helper.pl", ":- module(helper, [check/0]).\n" + fixture.helper);
       build.module.FS.writeFile(
         "/grader.pl",
-        ":- use_module('/dp/grader.pl').\n:- use_module('./helper.pl').\n" + fixture.script,
+        ":- use_module(library(grader)).\n:- use_module('./helper.pl').\n" + fixture.script,
       );
-      assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl', [])."), true);
       const artifact = compileCases(
         build.module,
         build.bridge,
@@ -315,12 +364,9 @@ void describe("SWI-Prolog Wasm", () => {
         ["/reference.pl"],
         ["/helper.pl"],
       );
-      assert.equal(verify.module.prolog.call("use_module('/dp/grader_validator.pl', [])."), true);
-      verify.module.FS.writeFile("/dp/compiled_grader.qlf", artifact);
+      const paths = installCases(verify.module, artifact);
       const result = JSON.parse(
-        new TextDecoder().decode(
-          verify.bridge.validateGrader(encoder.encode("/dp/compiled_grader.qlf"), payloadBytes),
-        ),
+        new TextDecoder().decode(verify.bridge.validateGrader(paths, payloadBytes)),
       ) as unknown;
       assert.ok(Array.isArray(result));
       if (fixture.error === undefined) {
@@ -379,8 +425,7 @@ void describe("SWI-Prolog Wasm", () => {
 
   void it("counts a million terms including the list root and tail", async () => {
     const student = await runtime.boot(initialize, bootOptions(256 * MiB));
-    await installLibrary(student.module);
-    assert.equal(student.module.prolog.call("use_module('/dp/bridge_term.pl')."), true);
+    await installLibrary(student.module, "student_bridge");
     // Test the structural boundary inside Wasm, independently of JSON size.
     // The list itself and its tail count in addition to the elements.
     assert.equal(
@@ -1447,11 +1492,29 @@ async function installCompiledCases(
   await installLibrary(build);
   build.FS.writeFile(
     "/expectations.pl",
-    [":- module(expectations, []).", ":- use_module('/dp/grader.pl').", ...declarations].join("\n"),
+    [":- module(expectations, []).", ":- use_module(library(grader)).", ...declarations].join("\n"),
   );
-  assert.equal(build.prolog.call("use_module('/dp/grader_compiler.pl')."), true, stderr.join("\n"));
-  assert.equal(grader.module.prolog.call("use_module('/dp/grader_cases.pl')."), true);
   loadCases(grader.module, grader.bridge, compileCases(build, compiler, "/expectations.pl"));
+}
+
+// Read the actual QLF source table. A byte search also finds import paths.
+function assertQlfSources(module: initialize.SWIPLModule, path: string, files: string[]) {
+  const expected = files
+    .toSorted()
+    .map((file) => "'" + file + "'")
+    .join(",");
+  assert.equal(
+    module.prolog.call(
+      "system:'$qlf_sources'('" +
+        path +
+        "', Entries), " +
+        "findall(File, member(source(File,_), Entries), Files), msort(Files, [" +
+        expected +
+        "]).",
+    ),
+    true,
+    path,
+  );
 }
 
 function compileCases(
@@ -1460,26 +1523,34 @@ function compileCases(
   script: string,
   compileOnly: string[] = [],
   include: string[] = [],
-): Uint8Array {
+) {
+  const paths = include.map((_, i) => "/dp/include-" + String(i) + ".qlf");
   const result = JSON.parse(
     new TextDecoder().decode(
       bridge.compileBuild(
-        encode([script, compileOnly, include, "/dp/compiled_grader.pl"]),
+        encode([script, compileOnly, include, "/dp/compiled_grader.pl", paths]),
         payloadBytes,
       ),
     ),
   ) as unknown;
   assert.ok(Array.isArray(result) && result[0] === "ok", JSON.stringify(result));
-  return module.FS.readFile("/dp/compiled_grader.qlf");
+  return ["/dp/compiled_grader.qlf", ...paths].map((path) => ({
+    path,
+    bytes: module.FS.readFile(path),
+  }));
+}
+
+function installCases(module: initialize.SWIPLModule, cases: ReturnType<typeof compileCases>) {
+  for (const { path, bytes } of cases) module.FS.writeFile(path, bytes);
+  return encode(cases.map(({ path }) => path));
 }
 
 function loadCases(
   module: initialize.SWIPLModule,
   bridge: SwiplBridgeModule,
-  cases: Uint8Array,
+  cases: ReturnType<typeof compileCases>,
 ): void {
-  module.FS.writeFile("/dp/compiled_grader.qlf", cases);
-  bridge.loadGraderCases(encoder.encode("/dp/compiled_grader.qlf"));
+  bridge.loadGraderCases(installCases(module, cases));
 }
 
 async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryBytes = 64 * MiB) {
@@ -1490,7 +1561,10 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
     runtime.boot(initialize, options),
     runtime.boot(initialize, options),
   ]);
-  await Promise.all([installLibrary(grader.module), installLibrary(student.module)]);
+  await Promise.all([
+    installLibrary(grader.module),
+    installLibrary(student.module, "student_bridge"),
+  ]);
   student.module.FS.writeFile(
     "/solution.pl",
     [
@@ -1536,9 +1610,7 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
     ].join("\n"),
   );
   assert.equal(
-    student.module.prolog.call(
-      "use_module('/dp/student_bridge.pl'), dp_swipl_student:load_submission('/solution.pl').",
-    ),
+    student.module.prolog.call("dp_swipl_student:load_submission('/solution.pl')."),
     true,
     stderr.join("\n"),
   );
@@ -1547,7 +1619,7 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
     "/cases.pl",
     [
       ":- module(cases, []).",
-      ":- use_module('/dp/grader.pl').",
+      ":- use_module(library(grader)).",
       "det :- student_call(one(X)), X == 42.",
       "qualified :- student_call(solution:one(X)), X == 42.",
       "first_answer_only :- student_call(tricky(X)), X == ok.",
@@ -1648,12 +1720,18 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
   };
 }
 
-async function installLibrary(module: initialize.SWIPLModule): Promise<void> {
+async function installLibrary(module: initialize.SWIPLModule, name = "grader"): Promise<void> {
   module.FS.mkdir("/dp");
-  for (const name of await readdir(lib)) {
-    if (name.endsWith(".pl"))
-      module.FS.writeFile("/dp/" + name, await readFile(new URL(name, lib)));
-  }
+  module.FS.writeFile(
+    "/dp/" + name + ".qlf",
+    await readFile(new URL("../dist/" + name + ".qlf", import.meta.url)),
+  );
+  assert.equal(
+    module.prolog.call(
+      "asserta(user:file_search_path(library, '/dp')), use_module('/dp/" + name + ".qlf', []).",
+    ),
+    true,
+  );
 }
 
 function bootOptions(memoryBytes: number, stdout: string[] = [], stderr: string[] = []) {
