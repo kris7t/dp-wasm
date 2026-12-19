@@ -34,7 +34,7 @@ export async function gradeSwiplCase(
       async (payload) => {
         const reply = await host.call({ type: "call", testId, payload });
         if (reply.outcome === "ok") return reply.payload;
-        if (reply.outcome === "invalid") throw new Error(reply.error);
+        if (reply.outcome === "invalid") return { error: reply.error };
         vmFailure = reply.outcome;
         return vmFailure;
       },

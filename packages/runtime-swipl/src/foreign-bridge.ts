@@ -13,6 +13,8 @@ export interface SwiplBridgeModule {
   stepStudent(request: Uint8Array, limit: number): Uint8Array;
 }
 
+export class SwiplBridgeMessageLimitError extends Error {}
+
 // SWI-Prolog.h constants for the pinned wasm32 build.
 const PL_Q_NODEBUG = 4;
 const PL_Q_CATCH_EXCEPTION = 8;
@@ -124,7 +126,8 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
       const buffer = memory.buffer;
       const result = new DataView(buffer, scratch, RESULT_POINTERS_BYTES);
       const length = result.getUint32(0, true);
-      if (length > limit) throw new Error("SWI-Prolog bridge message exceeds its limit");
+      if (length > limit)
+        throw new SwiplBridgeMessageLimitError("SWI-Prolog bridge message exceeds its limit");
       const address = result.getUint32(4, true);
       return new Uint8Array(buffer, address, length).slice();
     });

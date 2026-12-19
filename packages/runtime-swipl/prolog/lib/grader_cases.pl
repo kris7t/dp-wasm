@@ -63,7 +63,10 @@ case_result(Site, Body, Expectation, Feedback, Max, Verdict, Explicit, Default, 
 
 recover_case(Error, Site, Feedback, Verdict, Explicit, Default, Diagnostic) :-
     drain_closes(Cleanup),
-    (   test_exit(Error, EarlyVerdict, EarlyFeedback, EarlyDiagnostic)
+    (   Cleanup = grader_error(Fault)
+    ->  Explicit = @(null),
+        grader_failure(Fault, Site, Verdict, Default, Diagnostic)
+    ;   test_exit(Error, EarlyVerdict, EarlyFeedback, EarlyDiagnostic)
     ->  (   Cleanup = exception(Fault)
         ->  Verdict = ["fail"], Explicit = @(null),
             student_failure(Fault, Feedback, Default, Diagnostic)
@@ -89,12 +92,12 @@ case_exception(Error, Site, Feedback, Verdict, @(null), Fallback, Diagnostic) :-
     (   nb_getval(dp_swipl_case_error, student)
     ->  Verdict = ["fail"],
         student_failure(Error, Feedback, Fallback, Diagnostic)
-    ;   term_preview(Error, Text),
-        Verdict = ["grader_error", Detail],
-        source_error(Site, Text, Detail),
-        Fallback = @(null),
-        Diagnostic = @(null)
+    ;   grader_failure(Error, Site, Verdict, Fallback, Diagnostic)
     ).
+
+grader_failure(Error, Site, ["grader_error", Detail], @(null), @(null)) :-
+    term_preview(Error, Text),
+    source_error(Site, Text, Detail).
 
 student_failure(Error, Feedback, Fallback, Diagnostic) :-
     term_preview(Error, Text),

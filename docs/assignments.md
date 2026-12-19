@@ -281,7 +281,19 @@ by the runner decides the test, and the runner stops the test's execution
 process when a child finishes it.
 Terminal student VM failures keep their recorded status and zero score.
 An early verdict in the test's execution process unwinds it via a throw,
-so a catch-all handler can intercept it.
+so its `after` blocks run and a catch-all handler can intercept it.
+A child reporting a verdict waits for teardown. The runner kills the
+execution process in this case, which can bypass its `after` blocks.
+Other processes may survive under `none` isolation, but lose access to
+the completed test's student VM. Reset or VM teardown cleans up according
+to the configured isolation level.
+
+Ordinary exceptions, including assertions from `ExUnit.Assertions`, in a
+child process follow Elixir's usual link, monitor and task semantics. A
+linked child can cause the execution process to exit before it reports a
+verdict, and an unlinked child's exception may go unnoticed. Use
+`Grader.Assertions` for grading checks in child processes and wait for
+the tasks whose results the test depends on.
 
 Feedback supplied explicitly by a verdict or grading assertion is preserved,
 even for a score that reaches the maximum. Use `fail(nil)`,
@@ -290,9 +302,10 @@ to suppress feedback. Otherwise, a non-passing test uses its `feedback:`
 option or, if absent, any generated diagnostic. Set `feedback: nil` to
 omit the default diagnostic.
 
-Other uncaught exceptions, throws and exits, and invalid verdicts produce
-status `grader_error` and a score of zero. The test's detail says where
-in the grader it happened. `dp-grade` flags grader errors for review.
+Other exceptions, throws and exits that unwind the test body, including
+errors raised for invalid verdicts, produce status `grader_error` and a
+score of zero. The test's detail says where in the grader it happened.
+`dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
 `assert 55 = Grader.call!(Solution.fib(10))`. A bare match would raise
@@ -466,7 +479,12 @@ held terms are gone.
 The bridge applies the test's fallback feedback or a VM-failure diagnostic
 when a deferred cursor close encounters a VM failure.
 Host process losses and grader deadlines are handled by the coordinator.
-Invalid requests from the grader itself are grader errors.
+Invalid outgoing requests, such as a request exceeding the payload limit,
+raise `error(grader_request_error(Detail), _)` in the grader, where
+`Detail` is a string. An uncaught exception of this form produces a grader
+error at the test's source location. Ordinary `catch/3` can handle it.
+The student-specific `on_exception` and `on_vm_failure` handlers do not
+handle these exceptions.
 
 ### Keeping terms in the student VM
 

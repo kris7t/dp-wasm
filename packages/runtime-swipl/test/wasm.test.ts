@@ -622,7 +622,7 @@ void describe("SWI-Prolog Wasm", () => {
         return studentReply(payload);
       };
     };
-    const cases: [string, (payload: Uint8Array) => CallReply, EndTestRequest][] = [
+    const cases: [string, (payload: Uint8Array) => CallReply, EndTestRequest | RegExp][] = [
       [
         'test(default) :- student_call(raises, [on_exception("Wrong handler")]).',
         () => ({ outcome: "timeout" }),
@@ -705,9 +705,60 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "fail" }, "Bad term."),
       ],
       [
-        'test(invalid_request) :- student_call(work, [on_vm_failure("Wrong handler")]).',
+        'test(invalid_request) :- student_call(work, [on_vm_failure("Wrong handler"), on_exception("Wrong handler")]).',
         () => ({ outcome: "invalid", error: "payload too large" }),
-        verdict({ kind: "grader_error", error: "payload too large" }),
+        /expectations\.pl:\d+: error\(grader_request_error\("payload too large"\),/,
+      ],
+      [
+        'test(caught_request) :- catch((student_call(work, [on_vm_failure("Wrong handler"), on_exception("Wrong handler")]), throw(unreachable)), error(grader_request_error("payload too large"), _), true), student_call(one(X)), X == 42.',
+        failAt("open", { outcome: "invalid", error: "payload too large" }),
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(caught_next) :- catch((student_call(choices(_)), throw(unreachable)), error(grader_request_error("next rejected"), _), true), student_call(one(X)), X == 42.',
+        failAt("next", { outcome: "invalid", error: "next rejected" }),
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(caught_fetch) :- student_call(H = 7, [handle(H)]), catch((fetch(H, _), throw(unreachable)), error(grader_request_error("fetch rejected"), _), true), fetch(H, 7).',
+        failAt("fetch", { outcome: "invalid", error: "fetch rejected" }),
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(caught_close) :- catch((once(student_call(choices(_))), student_call(true), throw(unreachable)), error(grader_request_error("close rejected"), _), true), student_call(one(X)), X == 42.',
+        failAt("close", { outcome: "invalid", error: "close rejected" }),
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(early_close_rejected) :- student_call(choices(_)), pass.",
+        (payload) => {
+          const request: unknown = JSON.parse(new TextDecoder().decode(payload));
+          assert.ok(Array.isArray(request));
+          return request[0] === "close"
+            ? { outcome: "invalid", error: "close rejected" }
+            : studentReply(payload);
+        },
+        /expectations\.pl:\d+: error\(grader_request_error\("close rejected"\),/,
+      ],
+      ...[70000, 400000].map(
+        (size): [string, (payload: Uint8Array) => CallReply, EndTestRequest] => [
+          `test(oversized_request(${String(size)})) :- format(string(Text), '~${String(size)}c', [120]), catch((student_call(throw(Text)), throw(unreachable)), error(grader_request_error("payload too large"), _), true), student_call(one(X)), X == 42.`,
+          studentReply,
+          verdict({ kind: "pass" }),
+        ],
+      ),
+      [
+        "test(forged_grader_reply) :- catch(student_call(work), error(grader_request_error(_), _), pass).",
+        () => ({ outcome: "ok", payload: encode(["grader_error", "payload too large"]) }),
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+      ],
+      [
+        'test(student_grader_error) :- student_call(throw(error(grader_request_error("payload too large"), student))).',
+        studentReply,
+        failureVerdict(
+          { kind: "fail" },
+          'The student call threw error(grader_request_error("payload too large"),student).',
+        ),
       ],
       [
         'test(student_throw) :- student_call(throw(timeout), [on_vm_failure("Wrong handler"), on_exception(timeout, pass)]).',
@@ -738,20 +789,36 @@ void describe("SWI-Prolog Wasm", () => {
         { ok: true },
         source,
       );
-      assert.deepEqual(requests.at(-1), expected, source);
+      const ended = requests.at(-1);
+      if (expected instanceof RegExp) {
+        assert.ok(ended?.type === "endTest" && ended.outcome.kind === "grader_error", source);
+        assert.match(ended.outcome.error, expected);
+      } else {
+        assert.deepEqual(ended, expected, source);
+      }
       if (source.startsWith("test(fetch)")) {
         assert.deepEqual(
           requests.map(({ type }) => type),
           ["beginTest", "call", "call", "call", "endTest"],
         );
       }
-      if (source.startsWith("test(forged_reply)") || source.startsWith("test(invalid_term)")) {
+      if (source.startsWith("test(oversized_request")) {
+        assert.deepEqual(
+          requests.map(({ type }) => type),
+          ["beginTest", "call", "call", "endTest"],
+        );
+      }
+      if (
+        source.startsWith("test(forged_reply)") ||
+        source.startsWith("test(forged_grader_reply)") ||
+        source.startsWith("test(invalid_term)")
+      ) {
         assert.deepEqual(requests.at(-2), {
           type: "rejectReply",
           testId: "test",
-          detail: source.startsWith("test(forged_reply)")
-            ? "invalid SWI-Prolog student reply"
-            : "Invalid term in SWI-Prolog student reply.",
+          detail: source.startsWith("test(invalid_term)")
+            ? "Invalid term in SWI-Prolog student reply."
+            : "invalid SWI-Prolog student reply",
         });
       }
       student.bridge.finishStudentSession();

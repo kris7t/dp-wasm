@@ -1,8 +1,8 @@
-import { MAX_TEXT, type CallReply } from "@dp-wasm/core";
+import { MAX_TEXT, truncate, type CallReply } from "@dp-wasm/core";
 import { ExactScore } from "@dp-wasm/model";
 import * as z from "zod";
 
-import type { SwiplBridgeModule } from "./foreign-bridge.ts";
+import { SwiplBridgeMessageLimitError, type SwiplBridgeModule } from "./foreign-bridge.ts";
 
 // Match the Elixir transfer limits. A list has elements and a tail at the
 // same depth, and a dict has a tag and key/value children.
@@ -153,11 +153,12 @@ const Result = z.union([
 export type SwiplBridgeResult = z.infer<typeof Result>;
 
 export type StudentVmFailure = Exclude<CallReply["outcome"], "ok" | "invalid">;
+type TransportReply = Uint8Array | StudentVmFailure | { error: string };
 
 export class InvalidSwiplStudentReply extends Error {}
 
 const Event = z.union([
-  z.tuple([z.literal("call"), Request]),
+  z.tuple([z.literal("call"), z.unknown()]),
   z.tuple([z.literal("done"), Result]),
   z.tuple([z.literal("invalid_reply"), Text]),
 ]);
@@ -171,30 +172,58 @@ const encoder = new TextEncoder();
  */
 export async function runSwiplGrader(
   grader: SwiplBridgeModule,
-  callStudent: (request: Uint8Array) => Promise<Uint8Array | StudentVmFailure>,
+  callStudent: (request: Uint8Array) => Promise<TransportReply>,
   payloadBytes: number,
   rejectReply?: (detail: string) => Promise<void>,
 ): Promise<SwiplBridgeResult> {
   const state: Session = { cursors: new Map(), snapshots: new Map() };
   const eventBytes = Math.max(payloadBytes + 16, RESULT_BYTES);
-  try {
-    let bytes = grader.firstGraderEvent(eventBytes);
+  const resume = (reply: Uint8Array) => grader.resumeGrader(reply, eventBytes);
+  function readEvent(read: () => Uint8Array): z.infer<typeof Event> {
     for (;;) {
-      const event = decode(bytes, Event, "grader event", eventBytes);
-      if (event[0] === "done") {
-        if (state.cursors.size !== 0)
-          throw new Error("SWI-Prolog grader left student cursors open");
-        return event[1];
+      try {
+        return decode(read(), Event, "grader event", eventBytes);
+      } catch (error) {
+        if (!(error instanceof SwiplBridgeMessageLimitError)) throw error;
+        // The foreign call has advanced the engine, but refused to copy an
+        // oversized message out of Wasm. Case results are already bounded;
+        // an oversized request can be rejected at its suspended call site.
+        read = () => resume(graderException("payload too large"));
       }
-      let reply: Uint8Array | StudentVmFailure;
+    }
+  }
+  try {
+    let event = readEvent(() => grader.firstGraderEvent(eventBytes));
+    for (;;) {
+      if (event[0] === "done") {
+        const result = event[1];
+        const failed =
+          result[0] === "error" || (result[0] === "case" && result[2][0] === "grader_error");
+        // A rejected close can leave cursors behind on a grader error;
+        // the coordinator discards the student VM for that outcome.
+        if (state.cursors.size !== 0 && !failed)
+          throw new Error("SWI-Prolog grader left student cursors open");
+        return result;
+      }
+      let reply: TransportReply;
       try {
         if (event[0] === "invalid_reply") throw new InvalidSwiplStudentReply(event[1]);
-        const request = event[1];
-        const received = await callStudent(encode(request, payloadBytes));
+        const parsed = Request.safeParse(event[1]);
+        if (!parsed.success) {
+          event = readEvent(() => resume(graderException("invalid SWI-Prolog grader request")));
+          continue;
+        }
+        const request = parsed.data;
+        const payload = encoder.encode(JSON.stringify(request));
+        if (payload.byteLength > payloadBytes) {
+          event = readEvent(() => resume(graderException("payload too large")));
+          continue;
+        }
+        const received = await callStudent(payload);
         reply =
-          typeof received === "string"
-            ? received
-            : acceptReply(request, received, payloadBytes, state);
+          received instanceof Uint8Array
+            ? acceptReply(request, received, payloadBytes, state)
+            : received;
       } catch (error) {
         if (!(error instanceof InvalidSwiplStudentReply) || rejectReply === undefined) throw error;
         await rejectReply(error.message);
@@ -205,17 +234,22 @@ export async function runSwiplGrader(
         // payloads still have to match Reply and the outstanding request.
         state.cursors.clear();
         state.snapshots.clear();
-        bytes = grader.resumeGrader(
-          encoder.encode(JSON.stringify(["vm_failure", reply])),
-          eventBytes,
-        );
+        event = readEvent(() => resume(encoder.encode(JSON.stringify(["vm_failure", reply]))));
+      } else if (reply instanceof Uint8Array) {
+        event = readEvent(() => resume(reply));
       } else {
-        bytes = grader.resumeGrader(reply, eventBytes);
+        event = readEvent(() => resume(graderException(reply.error)));
       }
     }
   } finally {
     grader.stopGrader();
   }
+}
+
+function graderException(detail: string): Uint8Array {
+  return encoder.encode(
+    JSON.stringify(["grader_error", truncate(detail, MAX_TEXT).toWellFormed()]),
+  );
 }
 
 function acceptReply(

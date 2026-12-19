@@ -260,6 +260,8 @@ receive_reply(Reply) :-
         nb_setval(dp_swipl_vm_failure, Reason),
         nb_setval(dp_swipl_closes, []),
         throw_vm_failure
+    ;   Message = ["grader_error", Text]
+    ->  throw(error(grader_request_error(Text), _))
     ;   Reply = Message
     ).
 
@@ -282,6 +284,8 @@ flush_closes :-
     drain_closes(Error),
     (   Error = exception(Exception)
     ->  throw_student(Exception)
+    ;   Error = grader_error(Exception)
+    ->  throw(Exception)
     ;   Error == vm_failure
     ->  finish_test(fail)
     ;   true
@@ -297,13 +301,21 @@ drain_closes(Error) :-
 
 drain_closes([], Error, Error).
 drain_closes([Id|Ids], First, Error) :-
-    relay(["close", Id], Reply),
-    (   Reply = ["closed", Id]
-    ->  Next = First
-    ;   close_error(Reply, Id, Exception),
-        ( First == none -> Next = exception(Exception) ; Next = First )
-    ),
-    drain_closes(Ids, Next, Error).
+    % A rejected outgoing close has not reached the student. Retain the
+    % pending closes in case the grader catches the error and continues.
+    catch(relay(["close", Id], Reply),
+          error(grader_request_error(Text), Context),
+          ( nb_setval(dp_swipl_closes, [Id|Ids]),
+            Reply = grader_error(error(grader_request_error(Text), Context)) )),
+    (   Reply = grader_error(Exception)
+    ->  Error = grader_error(Exception)
+    ;   (   Reply = ["closed", Id]
+        ->  Next = First
+        ;   close_error(Reply, Id, Exception),
+            ( First == none -> Next = exception(Exception) ; Next = First )
+        ),
+        drain_closes(Ids, Next, Error)
+    ).
 
 close_error(["exception", Id, Tokens], Id, Exception) :-
     decode_student_term(Tokens, Exception).
@@ -329,12 +341,14 @@ run(Goal, Session, Message) :-
 run_session(Goal, Session, ["done", Result]) :-
     nb_setval(dp_swipl_closes, []),
     start_handles(Session),
-    catch((call(Goal, Result), flush_closes),
+    catch(call(Goal, Result),
           Exception,
           (drain_closes(_), error_result(Exception, Result))).
 
 run_goal(Goal, [Text]) :-
     body_status(Goal, Status),
+    % Compiled cases drain closes in their own exception/attribution scope.
+    flush_closes,
     atom_string(Status, Text).
 
 body_status(Goal, Status) :-
