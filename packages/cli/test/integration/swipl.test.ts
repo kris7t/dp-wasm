@@ -154,4 +154,65 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     assert.equal(test.detail, "Output limit exceeded.");
     assert.equal(Buffer.byteLength(test.stdout ?? ""), 4096);
   });
+
+  void it("ends the student VM on unsupported or oversized term transfers", async () => {
+    assert.ok(pool);
+    const spec = jobSpec(
+      assignment,
+      "transfer-limits",
+      `
+        :- use_module(library(clpfd)).
+        attributed(X) :- X #> 0, X #< 5.
+        deep(0, leaf) :- !.
+        deep(N, node(Inner)) :- Next is N-1, deep(Next, Inner).
+      `,
+    );
+    const result = await runJob(pool, {
+      ...spec,
+      isolation: { student: "none", grader: "none" },
+      graders: [
+        {
+          kind: "source",
+          name: "transfer-limits",
+          fileName: "transfer.pl",
+          include: [],
+          compileOnly: [],
+          source: `
+            :- use_module(library(grader)).
+
+            test(attributed) :- student_call(attributed(_Named)).
+
+            test(fetch) :-
+                student_call(attributed(H), [handle(H)]),
+                fetch(H, _Value, [on_vm_failure(protocol_error, score(1, "Cannot fetch."))]).
+
+            test(oversized) :-
+                student_call(deep(10000, _Deep), [on_vm_failure(protocol_error, too_deep)]).
+
+            too_deep :-
+                student_call(true, [on_vm_failure(protocol_error, true)]),
+                fail_test("Too deep.").
+
+            test(handle_large) :-
+                student_call(deep(10000, H), [handle(H)]), student_call(nonvar(H)).
+          `,
+        },
+      ],
+    });
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.tests.map(({ name, status, score, feedback }) => [name, status, score, feedback]),
+      [
+        ["attributed", "crashed", 0, "The student VM returned an invalid reply."],
+        ["fetch", "crashed", 0, "Cannot fetch."],
+        ["oversized", "crashed", 0, "Too deep."],
+        ["handle_large", "passed", 1, undefined],
+      ],
+    );
+    for (const test of result.tests.slice(0, 2)) {
+      assert.match(test.detail ?? "", /attributed variable that cannot be transferred by value/);
+    }
+    assert.match(result.tests[2]?.detail ?? "", /exceeds the transfer limits/);
+    assert.equal(result.tests[2]?.calls, 2);
+  });
 });

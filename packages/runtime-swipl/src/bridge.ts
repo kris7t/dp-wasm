@@ -111,6 +111,15 @@ const Request = z.union([
 type Request = z.infer<typeof Request>;
 
 const Bindings = Term.refine((tokens) => bindingCount(tokens) !== undefined);
+const TransferFailure = z.enum(["limit", "cyclic", "attributed_variable", "blob", "unsupported"]);
+const transferFailureDetails: Record<z.infer<typeof TransferFailure>, string> = {
+  limit: `the reply exceeds the transfer limits (${String(NODE_LIMIT)} terms, nested ${String(DEPTH_LIMIT)} deep)`,
+  cyclic: "the reply contains a cyclic term that cannot be transferred by value",
+  attributed_variable:
+    "the reply contains an attributed variable that cannot be transferred by value",
+  blob: "the reply contains an opaque Prolog blob that cannot be transferred by value",
+  unsupported: "the reply contains an unsupported term",
+};
 const Reply = z.union([
   z.tuple([z.literal("opened"), Id]),
   z.tuple([
@@ -123,10 +132,10 @@ const Reply = z.union([
   ]),
   z.tuple([z.literal("exhausted"), Id]),
   z.tuple([z.literal("exception"), Id, Term]),
-  z.tuple([z.literal("transfer_error"), Id]),
+  z.tuple([z.literal("transfer_error"), TransferFailure]),
   z.tuple([z.literal("closed"), Id]),
   z.tuple([z.literal("matched"), Bindings, Id.nullable(), Id.nullable()]),
-  z.tuple([z.enum(["mismatch", "fetch_error"])]),
+  z.tuple([z.literal("mismatch")]),
 ]);
 type Reply = z.infer<typeof Reply>;
 
@@ -260,6 +269,7 @@ function acceptReply(
 ): Uint8Array {
   try {
     const reply = decode(bytes, Reply, "student reply", limit);
+    if (reply[0] === "transfer_error") throw new Error(transferFailureDetails[reply[1]]);
     checkReply(request, reply, state);
     // Re-encode validated arrays before the Prolog JSON parser sees them.
     // This also normalizes alternate JSON spellings of cursor integers.
@@ -343,7 +353,6 @@ function checkReply(request: Request, reply: Reply, state: Session): void {
           return;
         case "exhausted":
         case "exception":
-        case "transfer_error":
           cursors.delete(id);
           return;
       }
@@ -351,7 +360,7 @@ function checkReply(request: Request, reply: Reply, state: Session): void {
     }
     case "close": {
       if (
-        (reply[0] === "closed" || reply[0] === "exception" || reply[0] === "transfer_error") &&
+        (reply[0] === "closed" || reply[0] === "exception") &&
         reply[1] === request[1] &&
         cursors.delete(reply[1])
       )
@@ -362,7 +371,7 @@ function checkReply(request: Request, reply: Reply, state: Session): void {
       const [, snapshot, slot, , slots] = request;
       const width = snapshotWidth(snapshots, snapshot);
       checkHandleSlot(width, slot);
-      if (reply[0] === "mismatch" || reply[0] === "fetch_error") return;
+      if (reply[0] === "mismatch") return;
       if (reply[0] === "matched") {
         const shape = answerShape(slots);
         if (shape.live > 0) shape.live += width;

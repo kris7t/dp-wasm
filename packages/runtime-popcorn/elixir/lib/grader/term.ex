@@ -17,9 +17,6 @@ defmodule Grader.Term do
                    )
 
   @structs {__MODULE__, :structs}
-  # The first struct of a reply that the grader doesn't accept, while the
-  # rest is restored (see `check_struct/1`).
-  @unsupported {__MODULE__, :unsupported}
 
   # Bounds on a reply, checked on its bytes before it is decoded, so that the
   # work of decoding and restoring it is bounded too: a compact reply could
@@ -63,31 +60,23 @@ defmodule Grader.Term do
        `Grader.UnknownAtom`). A map whose `__struct__` is a known module
        becomes a struct only for the standard data structures above, with
        valid fields, and the structs the grader allows, and only with
-       exactly the struct's keys. Other structs of known modules are
-       `{:error, {:unsupported_struct, name}}`, once the whole reply has been
-       restored: a reply with a forged part is rejected wherever that part
-       is. Maps whose `__struct__` is unknown to the grader stay plain maps.
+       exactly the struct's keys. Other structs of known modules cause the
+       reply to be rejected with a diagnostic. Maps whose `__struct__` is
+       unknown to the grader stay plain maps.
        An error reason must be one the student-side stub reports, with text
        fields: the host reports timeouts and crashes, not the student VM.
 
-  A reply over the limits is `{:rejected, detail}`, saying so; anything else
-  comes from a forged student-side stub: `{:rejected, detail}` too.
+  An oversized, unsupported or malformed reply is `{:rejected, detail}`.
   """
   @spec decode(binary(), pos_integer(), expected()) ::
           {:ok, {:ok | :error, term()}}
-          | {:error, {:unsupported_struct, String.t()}}
           | {:rejected, String.t()}
   def decode(etf, owner, expected) do
     scan!(etf)
 
     case :erlang.binary_to_term(etf, [:safe, :used]) do
       {{:ok, value}, used} when used == byte_size(etf) ->
-        value = reply(value, expected, owner)
-
-        case Process.get(@unsupported) do
-          nil -> {:ok, {:ok, value}}
-          name -> {:error, {:unsupported_struct, name}}
-        end
+        {:ok, {:ok, reply(value, expected, owner)}}
 
       {{:error, reason}, used} when used == byte_size(etf) ->
         {:ok, {:error, reason(reason)}}
@@ -105,8 +94,9 @@ defmodule Grader.Term do
       {:rejected,
        "the reply exceeds the transfer limits (#{@max_terms} terms, " <>
          "nested #{@max_depth} deep)"}
-  after
-    Process.delete(@unsupported)
+
+    {__MODULE__, {:unsupported_struct, name}} ->
+      {:rejected, "the reply contains an unsupported or invalid #{name} struct"}
   end
 
   defp forged, do: throw({__MODULE__, :forged})
@@ -283,14 +273,13 @@ defmodule Grader.Term do
 
   defp handle(id, owner), do: %Handle{owner: owner, id: id}
 
-  # A struct the grader doesn't accept fails the call, but it may well be the
-  # submission's value: it is noted, and the rest of the reply is restored,
-  # so that a forged part anywhere in it is still rejected.
+  # Unsupported structs terminate the test through the same rejection path
+  # as malformed or oversized replies.
   defp check_struct(map) do
     case :maps.find(:__struct__, map) do
       {:ok, mod} when is_atom(mod) ->
-        unless allowed_struct?(mod, map) or Process.get(@unsupported) != nil,
-          do: Process.put(@unsupported, inspect(mod))
+        unless allowed_struct?(mod, map),
+          do: throw({__MODULE__, {:unsupported_struct, inspect(mod)}})
 
         map
 

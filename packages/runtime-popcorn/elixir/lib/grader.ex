@@ -23,7 +23,7 @@ defmodule Grader do
   doesn't know as plain maps. Of the structs the grader knows, a transferred
   value can contain `MapSet`, `Range`, `Date`, `Time`, `NaiveDateTime` and
   `DateTime`, with valid fields, and those listed with `transfer_structs/1`;
-  other structs fail the call with `{:unsupported_struct, name}`.
+  other structs of known modules cause a terminal `:protocol_error`.
   """
 
   alias DpPopcorn.GraderContext
@@ -35,7 +35,6 @@ defmodule Grader do
           | {:exit, String.t()}
           | {:shape_mismatch, preview :: String.t()}
           | {:invalid_handle, pos_integer()}
-          | {:unsupported_struct, module :: String.t()}
           | :session_lost
           | :timeout
           | :crashed
@@ -333,10 +332,9 @@ defmodule Grader do
       traversal of the student enumerable and transfers each element on demand.
       Errors during enumeration raise `Grader.StreamError`.
 
-  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` (a reply
-  over the size or transfer limits, or one that isn't a reply to the call,
-  which only a submission that tampers with the student VM sends) the
-  student VM is gone, and every later call in the same
+  After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error` (an
+  unsupported, oversized or malformed reply), the student VM is gone, and
+  every later call in the same
   test fails the same way. The recorded VM failure takes precedence over
   any verdict the test awards.
   """
@@ -435,9 +433,6 @@ defmodule Grader do
   defp describe_error({:shape_mismatch, preview}),
     do: "returned #{preview}, which doesn't have the shape the test expects"
 
-  defp describe_error({:unsupported_struct, name}),
-    do: "returned a #{name} struct, which can't be transferred"
-
   defp describe_error(:timeout), do: "ran out of time"
   defp describe_error(:crashed), do: "crashed the student VM"
   defp describe_error(:output_limit), do: "printed too much output"
@@ -503,13 +498,8 @@ defmodule Grader do
       {:ok, result} ->
         result
 
-      {:error, {:unsupported_struct, _}} = error ->
-        error
-
       {:rejected, detail} ->
-        # A reply over the limits, or from a forged student-side stub: like an
-        # invalid reply the host detects, it ends the student VM, and fails
-        # the test.
+        # A rejected reply ends the student VM and fails the test.
         host_request(run, %{type: "rejectReply", detail: detail})
         {:error, :protocol_error}
     end

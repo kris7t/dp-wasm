@@ -50,20 +50,18 @@ fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
     Group = group(_, Snapshot, _),
     strip_module(QualifiedOptions, Caller, Options),
     encode_term(grader, Pattern, Tokens, Vars, _),
-    call_options(Options, Handler, VmHandler, Transfer),
+    call_options(Options, _, VmHandler, Transfer),
     transfer_slots(Transfer, Ignored, Vars, Slots, Selected),
     with_vm_handler(
-        fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group, Caller, Handler),
+        fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group),
         Caller, VmHandler).
 
-fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group, Caller, Handler) :-
+fetch_answer(Snapshot, Slot, Tokens, Slots, Selected, Group) :-
     exchange(["fetch", Snapshot, Slot, Tokens, Slots], Reply),
     (   Reply = ["matched", Values, Live, Detached]
     ->  bind_answer(Selected, [Group], Values, Live, Detached)
     ;   Reply = ["mismatch"]
     ->  fail
-    ;   Reply = ["fetch_error"]
-    ->  handle_exception(Handler, Caller, error(student_term_transfer, _))
     ;   throw(error(swipl_term_protocol, _))
     ).
 
@@ -153,8 +151,6 @@ terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
     ;   Reply = ["exception", Id, Tokens]
     ->  decode_student_term(Tokens, Exception),
         handle_exception(Handler, Module, Exception)
-    ;   Reply = ["transfer_error", Id]
-    ->  handle_exception(Handler, Module, error(student_term_transfer, _))
     ;   throw(error(swipl_term_protocol, _))
     ).
 
@@ -325,7 +321,6 @@ drain_closes([Id|Ids], First, Error) :-
 
 close_error(["exception", Id, Tokens], Id, Exception) :-
     decode_student_term(Tokens, Exception).
-close_error(["transfer_error", Id], Id, error(student_term_transfer, _)).
 
 start(Goal) :-
     start_result(run_goal(Goal)).

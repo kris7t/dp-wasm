@@ -1891,32 +1891,51 @@ void describe(
               assert {:ok, %{~D[2026-12-05] => 1}} ==
                        Grader.call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
 
-              assert {:error, {:unsupported_struct, "Range"}} =
-                       Grader.call(Solution.bad_range())
-
               assert {:ok, %Point{x: 1, y: 2}} == Grader.call(Solution.point())
-              # Defined in an included file, but not listed.
-              assert {:error, {:unsupported_struct, "Line"}} = Grader.call(Solution.line())
-
-              assert {:error, {:unsupported_struct, "Point"}} =
-                       Grader.call(Solution.bad_point())
-
-              assert {:error, {:unsupported_struct, "ArgumentError"}} =
-                       Grader.call(Solution.exception())
-
               assert {:ok, %{__struct__: %Grader.UnknownAtom{}} = state} =
                        Grader.call(Solution.state())
 
               refute is_struct(state)
               assert inspect(state.__struct__) == "#Grader.UnknownAtom<Solution.State>"
             end
+
+            for fun <- [:bad_range, :line, :bad_point, :exception] do
+              Grader.test Atom.to_string(fun) do
+                assert {:error, :protocol_error} = Grader.call(Solution, fun, [])
+                assert {:error, :protocol_error} = Grader.call(Solution.point())
+                Grader.Assertions.fail("Cannot transfer the value.")
+              end
+            end
             `,
           },
         ],
       });
       assert.equal(result.status, "graded");
-      const [structs] = result.tests;
+      const [structs, ...rejected] = result.tests;
       assert.equal(structs?.status, "passed", structs?.feedback ?? "");
+      assert.deepEqual(
+        rejected.map(({ name, status, score, feedback, detail }) => [
+          name,
+          status,
+          score,
+          feedback,
+          detail,
+        ]),
+        (
+          [
+            ["bad_range", "Range"],
+            ["line", "Line"],
+            ["bad_point", "Point"],
+            ["exception", "ArgumentError"],
+          ] as const
+        ).map(([name, struct]) => [
+          name,
+          "crashed",
+          0,
+          "Cannot transfer the value.",
+          `The VM sent an invalid reply: the reply contains an unsupported or invalid ${struct} struct.`,
+        ]),
+      );
     });
 
     void it("rejects replies outside the transfer encoding, and ends the student VM", async () => {
@@ -1961,9 +1980,8 @@ void describe(
             defp reply(:stream_then_forged),
               do: :erlang.term_to_binary({:ok, [{:"$s", 1}, :raw]})
 
-            # A struct the grader doesn't accept comes first, but doesn't hide the
-            # rest: a stream marker where the shape is :value, which only
-            # restoring the reply finds.
+            # An unsupported struct followed by a stream marker where the
+            # shape is :value. Either violation rejects the reply.
             defp reply(:struct_then_forged) do
               a = &{:"$a", Atom.to_string(&1)}
               range = %{a.(:__struct__) => a.(Range), a.(:first) => 1, a.(:last) => 2, a.(:step) => 0}
@@ -2003,6 +2021,7 @@ void describe(
         `,
       );
       const forged = [
+        "handle_struct",
         "compressed",
         "trailing",
         "bad_atom",
@@ -2026,13 +2045,8 @@ void describe(
             import ExUnit.Assertions
             require Grader
 
-            # A struct the grader doesn't accept, which a submission can return as well.
-            Grader.test "handle struct" do
+            Grader.test "valid reply" do
               assert {:ok, :ok} = Grader.call(Solution.install())
-
-              assert {:error, {:unsupported_struct, "Grader.Handle"}} =
-                       Grader.call(Solution.handle_struct())
-
               assert {:ok, [:ok, %Grader.Handle{id: 1}]} = Grader.call(Solution.fine())
 
               # A key that wouldn't arrive back as it was sent.
@@ -2080,7 +2094,9 @@ void describe(
           "rejected",
           name === "too_deep"
             ? `${invalid} the reply exceeds the transfer limits (1000000 terms, nested 10000 deep).`
-            : `${invalid} not in the transfer encoding, or not a reply to the request.`,
+            : name === "handle_struct" || name === "struct_then_forged"
+              ? `${invalid} the reply contains an unsupported or invalid ${name === "handle_struct" ? "Grader.Handle" : "Range"} struct.`
+              : `${invalid} not in the transfer encoding, or not a reply to the request.`,
         ]),
       );
     });

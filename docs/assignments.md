@@ -182,11 +182,10 @@ The error reason is one of `{:raise, "ArgumentError", message}`,
 submission lacks fails with `{:raise, "UndefinedFunctionError", message}`.
 After `:timeout`, `:crashed`, `:output_limit` or `:protocol_error`, the student
 VM is gone: later calls in the test fail the same way, and the recorded VM
-failure takes precedence over the test's verdict. `:protocol_error` means the grader couldn't accept
-the reply. The test's detail says why: a reply over the payload size or the
-transfer limits (below), which an honest submission can return, or one that
-isn't a reply to the call, which only a submission that tampers with its VM
-sends.
+failure takes precedence over the test's verdict. `:protocol_error` means
+the grader couldn't accept the reply. The test's detail identifies an
+unsupported value, an exceeded payload or transfer limit, or a malformed
+reply.
 
 All calls of a test run in the same student process, so state kept between
 calls stays in the VM. Grader helpers can call the submission from the test
@@ -228,9 +227,9 @@ Values transferred as data are decoded safely:
 - Structs are restored only for `MapSet`, `Range`, `Date`, `Time`,
   `NaiveDateTime` and `DateTime` (ISO calendar) with valid fields, and for
   structs the grader script lists with `Grader.transfer_structs/1`, and only
-  with exactly their keys. Other structs of modules the grader knows fail the
-  call with `{:unsupported_struct, name}`; those it doesn't know arrive as
-  plain maps.
+  with exactly their keys. Other structs of known modules and structs with
+  invalid fields cause a terminal `:protocol_error`. Structs whose modules
+  the grader doesn't know arrive as plain maps.
 - A transferred value can have at most 1,000,000 terms, nested at most 10,000
   deep; a larger one fails the call with `:protocol_error`, with a detail
   that says so.
@@ -410,8 +409,9 @@ unless it has fallback feedback or `feedback(none)`. A student goal with no
 solutions or a fetch pattern that does not match fails as an ordinary Prolog
 goal. Use `[fail]` to test for that outcome.
 
-Both `student_call/2` and `fetch/3` accept these options for exceptions
-returned by the operation, including term transfer errors.
+`student_call/2` accepts these options for exceptions thrown by student
+goals. Fetch uses the same operation options and matches terms held in a
+snapshot.
 
 | Option                               | Effect                                                                       |
 | ------------------------------------ | ---------------------------------------------------------------------------- |
@@ -447,14 +447,15 @@ Direct `catch/3` also works. Catch specific exceptions so errors from your
 own checks can reach the grader. A catch-all can intercept both grader errors
 and early verdicts from `require` or `finish_test/1`.
 
-The bridge reports a student term that cannot be copied by value as
-`error(student_term_transfer, _)`. For example, if an answer contains a
-constrained variable, request it as a handle or compute an ordinary value in
-the student VM and transfer that value.
+Copying a cyclic term, attributed variable or opaque blob from the student
+by value causes a terminal `protocol_error`. If an answer contains a
+constrained variable, request it as a handle or compute an ordinary value
+in the student VM and transfer that value.
 
 A transferred term can contain at most 1,000,000 terms, nested at most
 10,000 levels deep, including the elements and tail of a list and the tag,
-keys and values of a dict. A larger term yields a term transfer error.
+keys and values of a dict. A larger student reply causes a terminal
+`protocol_error` with a diagnostic identifying the transfer limit.
 Flat lists occupy one nesting level. The assignment's payload and VM
 memory limits still apply.
 
@@ -468,8 +469,9 @@ dict, without creating atoms in the grader.
 ### Handling student VM failures
 
 When the student VM times out, crashes, exceeds its output limit, or returns
-an invalid reply, the host stops it and records a timeout or crash with zero
-credit. The grader can still provide feedback within its own time budget.
+an unsupported, oversized or malformed reply, the host stops it and records
+a timeout or crash with zero credit. The grader can still provide feedback
+within its own time budget.
 
 Both `student_call/2` and `fetch/3` accept `on_vm_failure(Reason, Action)`
 with the same action syntax as `on_exception`. The reason is one of

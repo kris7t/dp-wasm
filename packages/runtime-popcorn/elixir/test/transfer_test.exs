@@ -175,9 +175,12 @@ defmodule DpPopcorn.TransferTest do
     end
   end
 
-  test "an unsupported struct cannot mask an invalid value or affect a later reply" do
+  test "rejects unsupported structs without affecting subsequent valid replies" do
     invalid = Transfer.encode(%{__struct__: Range, first: 1, last: 2, step: 0})
-    assert {:error, {:unsupported_struct, "Range"}} = decode(invalid, :value)
+
+    assert {:rejected, "the reply contains an unsupported or invalid Range struct"} =
+             decode(invalid, :value)
+
     assert {:rejected, _} = decode([invalid, {:"$s", 1}], :value)
     assert {:ok, {:ok, 42}} = decode(42, :value)
   end

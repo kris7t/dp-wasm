@@ -95,10 +95,10 @@ export const EndTestRequest = z.strictObject({
 export type EndTestRequest = z.infer<typeof EndTestRequest>;
 
 /**
- * Reports that a call's `ok` payload was invalid, as only the grader can
- * tell: not in the codec, or not a reply to the call. Like an invalid reply
- * the host detects itself, it is the student VM's doing: the host records the
- * test as crashed and stops the VM, so later calls in the test fail with
+ * Reports that a call's `ok` payload was rejected by the grader: an
+ * unsupported or oversized term, or a violation of the reply protocol. Like
+ * an invalid reply the host detects itself, it is the student VM's doing:
+ * the host records the test as crashed and stops the VM, so later calls fail with
  * `protocol_error`.
  */
 export const RejectReplyRequest = z.strictObject({

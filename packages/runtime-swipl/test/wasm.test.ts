@@ -180,7 +180,6 @@ void describe("SWI-Prolog Wasm", () => {
       ["throws", "passed"],
       ["handler", "passed"],
       ["require_handler", "passed"],
-      ["attributed", "passed"],
       ["ignored_attributed", "passed"],
     ] as const) {
       assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:" + name + ")."), true);
@@ -211,13 +210,32 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 
-  void it("transfers long flat lists, wide compounds and deeply nested terms within the shared limits", async () => {
+  void it("transfers terms within the shared limits and rejects oversized terms", async () => {
     const limit = MiB;
-    const { grader, callStudent } = await bridgeInstances(runtime, limit, 256 * MiB);
+    const { grader, student, callStudent } = await bridgeInstances(runtime, limit, 256 * MiB);
     assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:large_terms)."), true);
     assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, limit), ["passed"]);
-    assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:transfer_limits)."), true);
-    assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, limit), ["passed"]);
+    await installCompiledCases(runtime, grader, [
+      "test(depth_limit) :- student_call(deep(10000,_Deep)).",
+      "test(count_limit) :- student_call(large_list(1000000,_List)).",
+    ]);
+    for (const index of [0, 1]) {
+      const { host, requests } = testHost((payload) => ({
+        outcome: "ok",
+        payload: callSwiplStudent(student.bridge, payload, limit),
+      }));
+      assert.deepEqual(await gradeSwiplCase(grader.bridge, index, host, limit), { ok: true });
+      assert.deepEqual(requests.at(-2), {
+        type: "rejectReply",
+        testId: "test",
+        detail: "the reply exceeds the transfer limits (1000000 terms, nested 10000 deep)",
+      });
+      assert.deepEqual(
+        requests.at(-1),
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+      );
+      student.bridge.finishStudentSession();
+    }
   });
 
   void it("rejects malformed, oversized and misrouted replies before decoding them in Prolog", async () => {
@@ -341,7 +359,10 @@ void describe("SWI-Prolog Wasm", () => {
 
   void it("evaluates compiled expectations and reports feedback through GraderHost", async () => {
     const { grader, student } = await bridgeInstances(runtime);
-    const tests: [string, EndTestRequest | RegExp][] = [
+    const attributed =
+      "the reply contains an attributed variable that cannot be transferred by value";
+    const cyclic = "the reply contains a cyclic term that cannot be transferred by value";
+    const tests: [string, EndTestRequest | RegExp, string?][] = [
       ["test(short_form) :- student_call(one(X)), X == 42.", verdict({ kind: "pass" })],
       [
         "test(short_form_fails) :- fail.",
@@ -449,18 +470,42 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(transfer, [feedback("Could not transfer the answer.")]) :- student_call(attributed(_Named)).',
         failureVerdict({ kind: "fail" }, "Could not transfer the answer."),
+        attributed,
       ],
       [
-        'test(call_transfer_feedback, []) :- student_call(attributed(_Named), [on_exception("Could not read the answer.")]).',
+        'test(call_transfer_feedback, []) :- student_call(attributed(_Named), [on_exception("Wrong handler"), on_vm_failure("Could not read the answer.")]).',
         verdict({ kind: "fail" }, "Could not read the answer."),
+        attributed,
       ],
       [
-        'test(fetch_feedback, []) :- student_call(attributed(H), [handle(H)]), fetch(H, _Value, [on_exception("Could not fetch the value.")]), throw(unreachable).',
+        'test(fetch_feedback, []) :- student_call(attributed(H), [handle(H)]), fetch(H, _Value, [on_vm_failure("Could not fetch the value.")]), throw(unreachable).',
         verdict({ kind: "fail" }, "Could not fetch the value."),
+        attributed,
       ],
       [
-        'test(fetch_pattern_handler, []) :- student_call(model(H), [handle(H)]), fetch(H, pair(_Value,_), [on_exception(error(student_term_transfer, _), fail_test("The field needs a handle."))]).',
+        'test(fetch_pattern_handler, []) :- student_call(model(H), [handle(H)]), fetch(H, pair(_Value,_), [on_vm_failure(protocol_error, fail_test("The field needs a handle."))]).',
         verdict({ kind: "fail" }, "The field needs a handle."),
+        attributed,
+      ],
+      [
+        "test(cyclic_transfer) :- student_call(X = node(X)).",
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+        cyclic,
+      ],
+      [
+        "test(blob_transfer) :- student_call(current_output(Stream)).",
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+        "the reply contains an opaque Prolog blob that cannot be transferred by value",
+      ],
+      [
+        "test(exception_transfer) :- student_call((X = node(X), throw(X))).",
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+        cyclic,
+      ],
+      [
+        "test(cleanup_transfer) :- student_call(setup_call_cleanup(true, member(_, [1,2]), (X = node(X), throw(X)))), pass.",
+        failureVerdict({ kind: "pass" }, "The student VM returned an invalid reply."),
+        cyclic,
       ],
       [
         'test(fetch_mismatch, [fail]) :- student_call(H = pair(a,b), [handle(H)]), fetch(H, pair(a,c), [on_exception("Could not fetch the value.")]).',
@@ -654,7 +699,7 @@ void describe("SWI-Prolog Wasm", () => {
       "ignore_attributed :- student_call(attributed(_)).",
       ...tests.map(([source]) => source),
     ]);
-    for (const [index, [source, expected]] of tests.entries()) {
+    for (const [index, [source, expected, rejection]] of tests.entries()) {
       const { host, requests } = testHost((payload) => ({
         outcome: "ok",
         payload: callSwiplStudent(student.bridge, payload, payloadBytes),
@@ -671,6 +716,19 @@ void describe("SWI-Prolog Wasm", () => {
         assert.match(ended.outcome.error, expected);
       } else {
         assert.deepEqual(ended, expected, source);
+      }
+      if (rejection !== undefined) {
+        assert.deepEqual(
+          requests.at(-2),
+          {
+            type: "rejectReply",
+            testId: "test",
+            detail: rejection,
+          },
+          source,
+        );
+        // The real coordinator discards the student VM on a rejected reply.
+        student.bridge.finishStudentSession();
       }
       assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, source);
     }
@@ -1056,7 +1114,6 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
       "handler :- student_call(raises, [on_exception(Error, check_exception(Value, Error))]), Value == 3.",
       "require_handler :- require(system:fail, check_exception(Value, dp_test_exception(3))), Value == 3.",
       "check_exception(Value, dp_test_exception(Value)).",
-      "attributed :- catch(student_call(attributed(_Named)), error(student_term_transfer, _), true).",
       "ignored_attributed :- student_call(attributed(X), [ignore(X)]), var(X).",
       "handle_branches :-",
       "    student_call(X = Y, [handle(X), handle(Y)]),",
@@ -1128,8 +1185,6 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
       "large_terms :- student_call(large_list(12000,List)), length(List,12000),",
       "         functor(_,wide,100), student_call(wide(100,Wide)), compound_name_arity(Wide,wide,100),",
       "         student_call(deep(9999,Deep)), student_call(deep(9999,Deep)).",
-      "transfer_limits :- catch((student_call(deep(10000,_Deep)), fail), error(student_term_transfer,_), true),",
-      "         catch((student_call(large_list(1000000,_List)), fail), error(student_term_transfer,_), true).",
     ].join("\n"),
   );
   assert.equal(grader.module.prolog.call("use_module('/cases.pl')."), true, stderr.join("\n"));

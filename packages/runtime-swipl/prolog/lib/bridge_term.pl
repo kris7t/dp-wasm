@@ -17,21 +17,22 @@ encode_term(Side, Term, Tokens) :-
     encode_term(Side, Term, Tokens, _, _).
 
 encode_term(Side, Term, Tokens, Variables, Groups) :-
+    ( acyclic_term(Term) -> true ; transfer_error(cyclic) ),
     new_index(VarIndex),
     new_index(GroupIndex),
     term_limits(MaxDepth, Budget),
     Depth is MaxDepth + 1,
-    (   acyclic_term(Term),
-        phrase(encode(Term, Side, references(VarIndex, GroupIndex), Depth, Budget, _), Tokens)
+    (   phrase(encode(Term, Side, references(VarIndex, GroupIndex), Depth, Budget, _), Tokens)
     ->  finish_index(VarIndex, Variables),
         finish_index(GroupIndex, Groups)
-    ;   throw(error(swipl_term_transfer, _))
+    ;   transfer_error(unsupported)
     ).
 
 encode(Term, Side, Refs, Depth, Budget, Left) -->
-    { Depth > 0, Budget > 0, Rest is Budget - 1 },
+    { ( Depth > 0, Budget > 0 -> Rest is Budget - 1 ; transfer_error(limit) ) },
     (   { var(Term) }
-    ->  { \+ attvar(Term), Refs = references(Variables, _),
+    ->  { ( attvar(Term) -> transfer_error(attributed_variable) ; true ),
+          Refs = references(Variables, _),
           reference_id(Variables, Term, Id), Left = Rest },
         [["var", Id]]
     ;   { Side == goal, Term = '$dp_handle'(_, _) }
@@ -43,7 +44,7 @@ encode(Term, Side, Refs, Depth, Budget, Left) -->
     ->  { Left = Rest }, [["nil"]]
     ;   { Term = [_|_] }
     ->  { list_length(Term, 0, Length),
-          Length < Rest, ChildDepth is Depth - 1 },
+          require_space(Length + 1, Rest), ChildDepth is Depth - 1 },
         [["list", Length]],
         encode_list(Length, Term, Side, Refs, ChildDepth, Rest, Left)
     ;   { string(Term) }
@@ -54,18 +55,26 @@ encode(Term, Side, Refs, Depth, Budget, Left) -->
     ->  { string(Name), Left = Rest }, [["atom", Name]]
     ;   { atom(Term), blob(Term, text) }
     ->  { atom_string(Term, Name), Left = Rest }, [["atom", Name]]
+    ;   { blob(Term, _) }
+    ->  { transfer_error(blob) }
     ;   { dict_parts(Side, Term, Tag, Pairs) }
-    ->  { length(Pairs, Count), 2*Count + 1 =< Rest, ChildDepth is Depth - 1 },
+    ->  { length(Pairs, Count), require_space(2*Count + 1, Rest), ChildDepth is Depth - 1 },
         [["dict", Count]],
         encode(Tag, Side, Refs, ChildDepth, Rest, AfterTag),
         encode_pairs(Pairs, Side, Refs, ChildDepth, AfterTag, Left)
     ;   { compound_parts(Side, Term, Name, Args),
-          length(Args, Arity), Arity =< Rest,
+          length(Args, Arity), require_space(Arity, Rest),
           ChildDepth is Depth - 1
         },
         [["compound", Name, Arity]],
         encode_args(Args, Side, Refs, ChildDepth, Rest, Left)
     ).
+
+require_space(Needed, Available) :-
+    ( Needed =< Available -> true ; transfer_error(limit) ).
+
+transfer_error(Reason) :-
+    throw(error(swipl_term_transfer(Reason), _)).
 
 % A flat (possibly improper) list occupies one structural level.
 list_length(Term, Count, Length) :-
@@ -123,7 +132,7 @@ dict_parts(Side, '$dp_unknown_dict'(Tag, Pairs), Tag, Sorted) :-
     !,
     (   unknown_dict_pairs(Pairs, Sorted)
     ->  true
-    ;   throw(error(swipl_term_transfer, _))
+    ;   transfer_error(unsupported)
     ).
 
 compound_parts(Side, '$dp_unknown_functor'(Name, Args), Name, Args) :-

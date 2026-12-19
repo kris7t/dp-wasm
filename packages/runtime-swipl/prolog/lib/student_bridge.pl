@@ -77,7 +77,10 @@ note_load_problem(error, Message) :-
 
 step(Input, Output) :-
     parse_message(Input, Request),
-    student_request(Request, Reply),
+    catch(student_request(Request, Reply),
+          error(swipl_term_transfer(Reason), _),
+          ( atom_string(Reason, Text),
+            Reply = ["transfer_error", Text] )),
     format_message(Reply, Output).
 
 student_request(["open", Tokens, Slots, SnapshotIds], ["opened", Id]) :-
@@ -105,7 +108,7 @@ student_request(["close", Id], Reply) :-
         true,
         catch((engine_post(Engine, close, closed), Reply = ["closed", Id]),
               Error,
-              term_reply(Id, Error, ["exception", Id], Reply)),
+              term_reply(Error, ["exception", Id], Reply)),
         close_cursor(Id)).
 student_request(["fetch", Snapshot, Slot, Pattern, Slots], Reply) :-
     load_snapshot(Snapshot, Roots),
@@ -114,10 +117,8 @@ student_request(["fetch", Snapshot, Slot, Pattern, Slots], Reply) :-
     ->  maplist(binding_slot(Captures), Slots, Selected),
         % With no live captures, the original group needs no new snapshot.
         ( memberchk("live"-_, Selected) -> Previous = Roots ; Previous = [] ),
-        catch((answer_values(Previous, Selected, Tokens, Live, Detached),
-               Reply = ["matched", Tokens, Live, Detached]),
-              error(swipl_term_transfer, _),
-              Reply = ["fetch_error"])
+        answer_values(Previous, Selected, Tokens, Live, Detached),
+        Reply = ["matched", Tokens, Live, Detached]
     ;   Reply = ["mismatch"]
     ).
 
@@ -147,22 +148,17 @@ cursor_reply(Id, answer(Det, Roots, Bindings), Reply) :-
     ;   close_cursor(Id),
         Status = "last"
     ),
-    catch((answer_values(Roots, Bindings, Tokens, Live, Detached),
-           Reply = ["answer", Id, Status, Tokens, Live, Detached]),
-          error(swipl_term_transfer, _),
-          (close_cursor(Id), Reply = ["transfer_error", Id])).
+    answer_values(Roots, Bindings, Tokens, Live, Detached),
+    Reply = ["answer", Id, Status, Tokens, Live, Detached].
 cursor_reply(Id, exhausted, ["exhausted", Id]) :-
     close_cursor(Id).
 cursor_reply(Id, exception(Exception), Reply) :-
     close_cursor(Id),
-    term_reply(Id, Exception, ["exception", Id], Reply).
+    term_reply(Exception, ["exception", Id], Reply).
 
-term_reply(Id, Term, Prefix, Reply) :-
-    catch(( encode_term(student, Term, Tokens),
-            append(Prefix, [Tokens], Reply)
-          ),
-          error(swipl_term_transfer, _),
-          (close_cursor(Id), Reply = ["transfer_error", Id])).
+term_reply(Term, Prefix, Reply) :-
+    encode_term(student, Term, Tokens),
+    append(Prefix, [Tokens], Reply).
 
 answer_values(Previous, Bindings, Tokens, Live, Detached) :-
     split_bindings(Bindings, Values, Kept, Copies),
