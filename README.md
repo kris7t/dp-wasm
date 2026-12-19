@@ -127,7 +127,7 @@ npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with Str
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)
-(cd docker/init && cargo test && cargo clippy -- -D warnings)   # container entrypoint
+cargo test && cargo clippy -- -D warnings   # container entrypoint (crates/init)
 docker build -t dp-wasm . && DP_WASM_IMAGE=dp-wasm npm run test:image
 ```
 
@@ -146,8 +146,8 @@ the image has:
 - **Landlock and seccomp** need the sandbox helper:
 
   ```sh
-  (cd docker/init && cargo build --locked)
-  DP_WASM_SANDBOX_HELPER="$PWD/docker/init/target/debug/dp-wasm-init" \
+  cargo build --locked
+  DP_WASM_SANDBOX_HELPER="$PWD/target/debug/dp-wasm-init" \
     DP_WASM_LANDLOCK=required npm run grade -- examples/elixir/fib examples/elixir/fib/submissions/good.exs
   ```
 

@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+# The container entrypoint (crates/init) ships as a small static binary.
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

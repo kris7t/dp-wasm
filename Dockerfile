@@ -12,8 +12,9 @@
 # ---- Entrypoint helper (static musl binary, so it runs on the distroless base) ----
 FROM rust:1.99.1-alpine3.24 AS init
 WORKDIR /src
-COPY docker/init/Cargo.toml docker/init/Cargo.lock ./
-COPY docker/init/src src
+COPY Cargo.toml Cargo.lock ./
+COPY crates/init/Cargo.toml crates/init/Cargo.toml
+COPY crates/init/src crates/init/src
 RUN cargo build --release --locked
 
 # ---- Cook the Popcorn bundle (Popcorn 1.0.2 needs Elixir 1.20 on OTP 29) ----

@@ -7,5 +7,5 @@ packages/runtime-popcorn/bundle/
 # Test bundle with StreamData and the ExUnit runner (npm run build:bundle:test)
 packages/runtime-popcorn/bundle-test/
 
-# Entrypoint helper build output
-docker/init/target/
+# Cargo build output (crates/init)
+/target/

@@ -4,4 +4,4 @@ packages/runtime-popcorn/bundle/
 packages/runtime-popcorn/bundle-test/
 packages/*/elixir/_build/
 packages/*/elixir/deps/
-docker/init/target/
+/target/
