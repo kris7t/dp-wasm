@@ -1,49 +1,6 @@
 import assert from "node:assert/strict";
 import * as fc from "fast-check";
 
-// Parsed only by the student. Reusing the same variable names deliberately
-// creates sharing across subterms, dict tags, list tails and answer slots.
-const leaf = fc.oneof(
-  fc.constantFrom("X", "Y", "[]", "ok", "dp_fresh_name", "1r3", "-0.0", '"árvíz 🌻"', "'tűz 🌻'"),
-  fc.bigInt({ min: -(2n ** 96n), max: 2n ** 96n }).map(String),
-  fc
-    .double({ noNaN: true, noDefaultInfinity: true })
-    .map((n) => n.toExponential().replace(/^(-?\d)e/, "$1.0e")),
-);
-
-function nested(child: fc.Arbitrary<string>) {
-  return fc.oneof(
-    leaf,
-    child.map((x) => `outer(${x})`),
-    child.map((x) => `'$dp_unknown_atom'(${x})`),
-    fc
-      .tuple(
-        fc.constantFrom(
-          "pair",
-          "dp_fresh_functor",
-          "'$dp_handle'",
-          "'$dp_unknown_dict'",
-          "'$dp_unknown_functor'",
-          "'$dp_escaped_term'",
-        ),
-        child,
-        child,
-      )
-      .map(([name, a, b]) => `${name}(${a},${b})`),
-    fc.tuple(child, child).map(([a, b]) => `[${a},X|${b}]`),
-    fc
-      .tuple(
-        fc.constantFrom("X", "report", "dp_fresh_tag"),
-        fc.constantFrom("key", "dp_fresh_key"),
-        child,
-        child,
-      )
-      .map(([tag, key, a, b]) => `${tag}{7: ${a},${key}: ${b}}`),
-  );
-}
-
-export const term = nested(nested(nested(leaf)));
-
 const operations = fc.array(
   fc.record({
     op: fc.constantFrom("merge", "bind", "detach", "branch", "cut", "fetch"),

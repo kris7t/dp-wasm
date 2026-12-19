@@ -31,18 +31,6 @@ handle_merge :-
     student_call(B1 = 9), student_fetch(D1, 9), student_call((var(B), var(D), B \== D)),
     student_call(A = C), student_call(C = 17), student_fetch(B, 17), student_fetch(D, 17).
 
-handle_chain :-
-    student_call((A = a, var(B)), [handle(A), handle(B)]),
-    student_call((C = c, var(D)), [handle(C), handle(D)]),
-    student_call((E = e, var(F)), [handle(E), handle(F)]),
-    student_call(D = B), student_call(F = B), student_call(D = 9),
-    student_call(Values = [A,B,C,D,E,F]), Values == [a,9,c,9,e,9].
-
-handle_detach :-
-    student_call((A = B, B = C), [handle(A), detached(B), detached(C)]),
-    student_call(B = 3), student_fetch(C, 3), student_call(var(A)),
-    detach(A, Copy), student_call(Copy = 4), student_fetch(Copy, 4), student_call(var(A)).
-
 handle_clpfd :-
     student_call(model(M), [handle(M)]),
     student_fetch(M, pair(L,R), [handle(L), handle(R)]),

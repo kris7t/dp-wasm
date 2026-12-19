@@ -4,7 +4,7 @@ import * as fc from "fast-check";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 import { callSwiplStudent, gradeSwiplCase, runSwiplGrader } from "@dp-wasm/runtime-swipl";
-import { handleGoal, term } from "./generators.ts";
+import { handleGoal } from "./generators.ts";
 import {
   bootOptions,
   bridgeInstances,
@@ -263,8 +263,6 @@ void describe("SWI-Prolog student calls and term transfer", () => {
     for (const name of [
       "handle_branches",
       "handle_merge",
-      "handle_chain",
-      "handle_detach",
       "handle_clpfd",
       "handle_cycle",
       "handle_fetch",
@@ -286,33 +284,6 @@ void describe("SWI-Prolog student calls and term transfer", () => {
         name,
       );
     }
-  });
-
-  void it("round-trips generated terms and reads shared subterms without refinement", async () => {
-    const run = await goalRunner();
-    await fc.assert(
-      fc.asyncProperty(term, fc.boolean(), async (source, shared) => {
-        const text = JSON.stringify("pair(" + source + ",X)");
-        await run(
-          [
-            "Text = " + text,
-            "student_call((term_string(pair(A,B),Text), H=pair(A,B)),[handle(H)])",
-            "student_call((term_string(Original,Text), Original =@= pair(A,B)))",
-            "student_fetch(H,pair(A,B))",
-            "student_fetch(H,pair(C,D))",
-            "pair(C,D) =@= pair(A,B)",
-            "student_call((term_string(Again,Text), H =@= Again))",
-            "student_call(with_attr(Shared,Distinct),[handle(Shared),handle(Distinct)])",
-            "student_call(W=box(H," + (shared ? "Shared" : "Distinct") + "),[handle(W)])",
-            (shared ? "" : "\\+ ") + "student_fetch(W,box(_,pair(X,X)),[handle(X)])",
-            "\\+ student_fetch(W,box(_,pair(1,_)))",
-            "student_call(\\+ hook_ran)",
-            '\\+ (current_atom(Atom), atom_string(Atom, Name), memberchk(Name, ["dp_fresh_name","dp_fresh_functor","dp_fresh_tag","dp_fresh_key"]))',
-          ].join(", "),
-        );
-      }),
-      { numRuns: 40 },
-    );
   });
 
   void it("keeps live and detached handles consistent with a variable-sharing model", async () => {

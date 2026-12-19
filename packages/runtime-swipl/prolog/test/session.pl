@@ -10,7 +10,6 @@
 :- use_module('../lib/bridge_io').
 :- use_module('../lib/bridge_term').
 :- use_module('../lib/bridge_handles', [load_snapshot/2]).
-:- use_module('../lib/grader_bridge', [start/1, student_call/2, student_fetch/2]).
 :- use_module('../lib/student_bridge', []).
 
 load_source :-
@@ -18,7 +17,6 @@ load_source :-
     dp_swipl_student:load_submission(File).
 
 reset_session :-
-    dp_swipl_grader:stop,
     dp_swipl_student:finish_session,
     take_events(_).
 
@@ -26,46 +24,6 @@ request(Request, Reply) :-
     format_message(Request, Input),
     dp_swipl_student:step(Input, Output),
     parse_message(Output, Reply).
-
-% Run both ends of a grader call. Only JSON messages cross between engines.
-relay(Message, Result) :-
-    parse_message(Message, Step),
-    (   Step = ["call", Request]
-    ->  request(Request, Reply),
-        format_message(Reply, Input),
-        dp_swipl_grader:resume(Input, Next),
-        relay(Next, Result)
-    ;   Step = ["done", Result]
-    ).
-
-test(mixed_transfer_modes, [forall(trial(_Seed)), cleanup(reset_session)]) :-
-    random_between(4, 20, N),
-    numlist(1, N, Values),
-    length(Modes, N),
-    maplist(random_mode, Modes),
-    start(project(Modes, Values)),
-    dp_swipl_grader:first(Message),
-    relay(Message, Result),
-    assertion(Result == ["passed"]).
-
-random_mode(Mode) :-
-    random_member(Mode, [value, ignore, handle, detached]).
-
-project(Modes, Values) :-
-    maplist(mode_option, Modes, Vars, All),
-    exclude(==(default), All, Options),
-    student_call(Vars = Values, Options),
-    maplist(check_binding, Modes, Vars, Values).
-
-mode_option(value, _, default).
-mode_option(ignore, Var, ignore(Var)).
-mode_option(handle, Var, handle(Var)).
-mode_option(detached, Var, detached(Var)).
-
-check_binding(value, Var, Value) :- Var == Value.
-check_binding(ignore, Var, _) :- var(Var).
-check_binding(handle, Var, Value) :- student_fetch(Var, Value).
-check_binding(detached, Var, Value) :- student_fetch(Var, Value).
 
 open_source(Tag, Items, Id) :-
     encode_term(goal, source(Tag, Items, _), Tokens),

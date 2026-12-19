@@ -20,9 +20,21 @@ payload(Term) :-
                                  '$dp_unknown_dict', '$dp_unknown_functor',
                                  '$dp_escaped_term'])]).
 
-answer([X, Tag{7:Term, key:[X,Term|Tail]}, '$dp_handle'(X, Term), Tag, Tail]) :-
+answer([X, Tag{7:Term, key:[X,Term|Tail]}, '$dp_handle'(X, Term), Tag, Tail, Literals]) :-
     payload(Term),
-    random_member(Tail, [[], end, _, X, Term]).
+    random_member(Tail, [[], end, _, X, Term]),
+    random_between(0, 4, N),
+    length(Literals, N),
+    maplist(literal, Literals).
+
+% random_term's numbers are small. Add text and numbers whose JSON encoding
+% must keep them exact.
+literal(Value) :-
+    Max is 2**96,
+    Min is -Max,
+    random_between(Min, Max, Big),
+    random_member(Value, [Big, -0.0, 5.0e-324, 1.7976931348623157e308, -1.5e-7, -7r3,
+                          "árvíz 🌻", "", 'tűz 🌻']).
 
 test(round_trip_preserves_variables_and_literal_markers, [forall(trial(_Seed))]) :-
     answer(Term),
@@ -33,7 +45,7 @@ test(round_trip_preserves_variables_and_literal_markers, [forall(trial(_Seed))])
     format_message(Tokens, Text),
     parse_message(Text, Parsed),
     decode_term(grader, Parsed, Safe),
-    Safe = [_, _, Marker, _, _],
+    Safe = [_, _, Marker, _, _, _],
     assertion(Marker = '$dp_escaped_term'("$dp_handle", [_,_])),
     encode_term(goal, Safe, Back, _, []),
     assertion(Back == Tokens),
