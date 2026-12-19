@@ -19,47 +19,66 @@ jobs:
     name: Lint and unit tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: npm
-      - run: npm ci
-      - run: npm run format:check
-      - run: npm run lint
-      - run: npm run build
-      - run: npm test
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Check formatting
+        run: npm run format:check
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
 
   integration:
     name: Integration tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: npm
       # Popcorn 1.0.2 is built against Elixir 1.20 on OTP 29.
-      - uses: erlef/setup-beam@v1
+      - name: Set up Elixir and Erlang/OTP
+        uses: erlef/setup-beam@v1
         with:
           otp-version: "29"
           elixir-version: "1.20.4"
-      - uses: actions/cache@v6
+      - name: Cache Mix dependencies and build
+        uses: actions/cache@v6
         with:
           path: |
             packages/runtime-popcorn/elixir/deps
             packages/runtime-popcorn/elixir/_build
           key: mix-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
+      - name: Fetch Mix dependencies
+        working-directory: packages/runtime-popcorn/elixir
+        run: mix deps.get
       - name: Check Elixir formatting
         working-directory: packages/runtime-popcorn/elixir
-        run: mix deps.get && mix format --check-formatted
-      - run: npm ci
+        run: mix format --check-formatted
+      - name: Install npm dependencies
+        run: npm ci
       # Integration tests use the production bundle; the ExUnit files run in
       # a separate test bundle that adds StreamData and the test runner.
-      - run: npm run build:bundle
-      - run: npm run test:integration
-      - run: npm run build:bundle:test
-      - run: npm run test:elixir
+      - name: Cook the production bundle
+        run: npm run build:bundle
+      - name: Integration tests
+        run: npm run test:integration
+      - name: Cook the test bundle
+        run: npm run build:bundle:test
+      - name: Elixir unit tests
+        run: npm run test:elixir
 
   init:
     name: Container entrypoint
@@ -68,15 +87,21 @@ jobs:
       run:
         working-directory: docker/init
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out
+        uses: actions/checkout@v7
       # rustup installs the toolchain pinned in rust-toolchain.toml.
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: docker/init
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
 
   image:
     name: Container image
@@ -88,9 +113,12 @@ jobs:
     env:
       PUSH: ${{ github.event_name != 'pull_request' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - id: meta
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Image metadata
+        id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
@@ -109,11 +137,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: npm
-      - run: npm ci
+      - name: Install npm dependencies
+        run: npm ci
       # Exercise the entrypoint's cgroup remount, AppArmor restoration, and
       # required Landlock under the runner's default Docker seccomp profile.
       - name: Smoke test
@@ -127,7 +157,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push
+      - name: Push to GHCR
         if: env.PUSH == 'true'
         uses: docker/build-push-action@v7
         with:
