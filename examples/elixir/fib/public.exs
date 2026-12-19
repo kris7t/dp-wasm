@@ -1,5 +1,5 @@
 # Public tests: may be shipped to browsers for pre-submission checks.
-import ExUnit.Assertions
+import Grader.Assertions
 require Grader
 
 # The top level runs once, when the grader is compiled: the expected answer

@@ -13,7 +13,7 @@ import { after, before, describe, it } from "node:test";
 import type { JobResult } from "@dp-wasm/model";
 
 const root = join(import.meta.dirname, "../../../..");
-const example = join(root, "examples/fib");
+const example = join(root, "examples/elixir/fib");
 const bundle = join(root, "packages/runtime-popcorn/bundle/index.mjs");
 const main = join(root, "packages/cli/src/main.ts");
 

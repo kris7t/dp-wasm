@@ -10,5 +10,5 @@ detached copy and checks that the original domain is preserved.
 
 ```sh
 npm run build:swipl
-npm run grade -- examples/prolog-schedule examples/prolog-schedule/submissions
+npm run grade -- examples/prolog/schedule examples/prolog/schedule/submissions
 ```

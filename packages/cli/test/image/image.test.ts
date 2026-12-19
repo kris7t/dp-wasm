@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
@@ -17,7 +17,7 @@ import * as z from "zod";
 
 const image = process.env["DP_WASM_IMAGE"];
 const examples = join(import.meta.dirname, "../../../../examples");
-const fibExample = join(examples, "fib");
+const fibExample = join(examples, "elixir/fib");
 /** For Docker before 28: the entrypoint remounts the cgroups itself. */
 const CONFINED = ["--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined"];
 /** For Docker 28 and later, with only the capabilities the grader needs. */
@@ -38,10 +38,15 @@ interface Run {
 }
 
 /** Grades `submissions` of the example assignment in a fresh container. */
-async function grade(options: string[], submissions: string, assignment = "fib"): Promise<Run> {
-  const mount = `${join(examples, assignment)}:/work/${assignment}:ro`;
+async function grade(
+  options: string[],
+  submissions: string,
+  assignment = "elixir/fib",
+): Promise<Run> {
+  const name = basename(assignment);
+  const mount = `${join(examples, assignment)}:/work/${name}:ro`;
   const args = ["run", "--rm", "--network", "none", "-v", mount, ...options];
-  return docker([...args, image ?? "", assignment, submissions, "-j", "2"]);
+  return docker([...args, image ?? "", name, submissions, "-j", "2"]);
 }
 
 /** Whether the Docker engine is at least this major version. */
@@ -137,13 +142,13 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
   });
 
   for (const [assignment, maxScore] of [
-    ["prolog-fib", 5],
-    ["prolog-schedule", 2],
+    ["prolog/fib", 5],
+    ["prolog/schedule", 2],
   ] as const) {
     void it(`grades ${assignment} through confined SWI-Prolog workers`, async () => {
       const run = await grade(
         writableCgroups ? WRITABLE_CGROUPS : CONFINED,
-        `${assignment}/submissions/good.pl`,
+        `${basename(assignment)}/submissions/good.pl`,
         assignment,
       );
       assert.equal(run.code, 0, run.stderr);

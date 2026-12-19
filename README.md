@@ -11,8 +11,10 @@ Sandboxed grading of student programs in WebAssembly language runtimes
   scoring and the results format.
 - [Architecture](docs/architecture.md): the design and security model, for
   developers.
-- Prolog examples: [Fibonacci](examples/prolog-fib) and
-  [scheduling with CLP(FD)](examples/prolog-schedule).
+- Elixir examples include [Fibonacci](examples/elixir/fib) and
+  [Jailbreak](examples/elixir/jailbreak).
+- Prolog examples include [Fibonacci](examples/prolog/fib) and
+  [scheduling with CLP(FD)](examples/prolog/schedule).
 
 ## Grading with Docker
 
@@ -20,7 +22,7 @@ Sandboxed grading of student programs in WebAssembly language runtimes
 docker run --rm --security-opt writable-cgroups=true \
   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
   --network none --memory 12g --pids-limit 2048 --cpus 8 \
-  -v "$PWD/fib:/work/fib:ro" ghcr.io/kris7t/dp-wasm:main \
+  -v "$PWD/examples/elixir/fib:/work/fib:ro" ghcr.io/kris7t/dp-wasm:main \
   fib fib/submissions -j 3 > results.json
 ```
 
@@ -118,7 +120,7 @@ Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir
 npm ci
 npm run build:bundle       # cooks packages/runtime-popcorn/bundle
 npm run build:swipl        # prepares the pinned SWI-Prolog Wasm binary
-npm run grade -- examples/fib examples/fib/submissions
+npm run grade -- examples/elixir/fib examples/elixir/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 (cd packages/runtime-popcorn/elixir && mix test)  # native transfer and session properties
 swipl -q -f none -p library=packages/runtime-swipl/prolog/lib \
@@ -147,7 +149,7 @@ the image has:
   ```sh
   (cd docker/init && cargo build --locked)
   DP_WASM_SANDBOX_HELPER="$PWD/docker/init/target/debug/dp-wasm-init" \
-    DP_WASM_LANDLOCK=required npm run grade -- examples/fib examples/fib/submissions/good.exs
+    DP_WASM_LANDLOCK=required npm run grade -- examples/elixir/fib examples/elixir/fib/submissions/good.exs
   ```
 
 `--confine cgroup`, `--sandbox-user required` and `DP_WASM_LANDLOCK=required`

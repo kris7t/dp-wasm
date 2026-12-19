@@ -14,11 +14,11 @@ import { type Assignment, jobSpec, loadAssignment, ProcessPool } from "@dp-wasm/
 import { DEFAULT_LIMITS, type JobResult, type TestResult } from "@dp-wasm/model";
 
 const root = join(import.meta.dirname, "../../../..");
-const example = join(root, "examples/fib");
+const example = join(root, "examples/elixir/fib");
 const bundle = join(root, "packages/runtime-popcorn/bundle/index.mjs");
 
 void describe(
-  "grading examples/fib",
+  "grading examples/elixir/fib",
   { skip: !existsSync(bundle) && "run npm run build:bundle first" },
   () => {
     let pool: ProcessPool;

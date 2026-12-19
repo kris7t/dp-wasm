@@ -10,5 +10,5 @@ and one that gives an extra answer.
 
 ```sh
 npm run build:swipl
-npm run grade -- examples/prolog-fib examples/prolog-fib/submissions
+npm run grade -- examples/prolog/fib examples/prolog/fib/submissions
 ```

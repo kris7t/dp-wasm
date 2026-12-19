@@ -1,10 +1,10 @@
 # Writing assignments
 
 An assignment is a directory with a manifest, `assignment.json`, and grader
-scripts. [examples/fib](../examples/fib) is a complete example:
+scripts. [examples/elixir/fib](../examples/elixir/fib) is a complete example:
 
 ```
-examples/fib/
+examples/elixir/fib/
   assignment.json      # runtime, limits, submission constraints, graders
   public.exs           # grader with public test cases (may be shipped to browsers)
   hidden.exs           # grader with hidden test cases (server only)
@@ -547,7 +547,7 @@ against small submissions that return a wrong answer, have no solution, or
 throw a student exception. Check that the good submission earns the expected
 score and that each bad submission gets the intended failure, score, and
 feedback. Investigate `grader_error` and `grader_timeout` before using the
-results. The [Prolog Fibonacci example](../examples/prolog-fib) shows a local
+results. The [Prolog Fibonacci example](../examples/prolog/fib) shows a local
 grading run with correct and incorrect submissions.
 
 The build checks that each `prepare(Goal)` succeeds without a choice point.
