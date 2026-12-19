@@ -22,14 +22,17 @@ encode_term(Side, Term, Tokens, Variables, Groups) :-
     new_index(GroupIndex),
     term_limits(MaxDepth, Budget),
     Depth is MaxDepth + 1,
-    (   phrase(encode(Term, Side, references(VarIndex, GroupIndex), Depth, Budget, _), Tokens)
+    Spare is Budget - 1,
+    (   phrase(encode(Term, Side, references(VarIndex, GroupIndex), Depth, Spare, _), Tokens)
     ->  finish_index(VarIndex, Variables),
         finish_index(GroupIndex, Groups)
     ;   transfer_error(unsupported)
     ).
 
-encode(Term, Side, Refs, Depth, Budget, Left) -->
-    { ( Depth > 0, Budget > 0 -> Rest is Budget - 1 ; transfer_error(limit) ) },
+% The parent has already counted this token. Reserve all children before
+% descending so a nested list cannot consume the budget for its siblings.
+encode(Term, Side, Refs, Depth, Rest, Left) -->
+    { ( Depth > 0 -> true ; transfer_error(limit) ) },
     (   { var(Term) }
     ->  { ( attvar(Term) -> transfer_error(attributed_variable) ; true ),
           Refs = references(Variables, _),
@@ -44,9 +47,9 @@ encode(Term, Side, Refs, Depth, Budget, Left) -->
     ->  { Left = Rest }, [["nil"]]
     ;   { Term = [_|_] }
     ->  { list_length(Term, 0, Length),
-          require_space(Length + 1, Rest), ChildDepth is Depth - 1 },
+          reserve(Length + 1, Rest, Spare), ChildDepth is Depth - 1 },
         [["list", Length]],
-        encode_list(Length, Term, Side, Refs, ChildDepth, Rest, Left)
+        encode_list(Length, Term, Side, Refs, ChildDepth, Spare, Left)
     ;   { string(Term) }
     ->  { Left = Rest }, [["string", Term]]
     ;   { number(Term) }
@@ -58,20 +61,21 @@ encode(Term, Side, Refs, Depth, Budget, Left) -->
     ;   { blob(Term, _) }
     ->  { transfer_error(blob) }
     ;   { dict_parts(Side, Term, Tag, Pairs) }
-    ->  { length(Pairs, Count), require_space(2*Count + 1, Rest), ChildDepth is Depth - 1 },
+    ->  { length(Pairs, Count), reserve(2*Count + 1, Rest, Spare), ChildDepth is Depth - 1 },
         [["dict", Count]],
-        encode(Tag, Side, Refs, ChildDepth, Rest, AfterTag),
+        encode(Tag, Side, Refs, ChildDepth, Spare, AfterTag),
         encode_pairs(Pairs, Side, Refs, ChildDepth, AfterTag, Left)
     ;   { compound_parts(Side, Term, Name, Args),
-          length(Args, Arity), require_space(Arity, Rest),
+          length(Args, Arity), reserve(Arity, Rest, Spare),
           ChildDepth is Depth - 1
         },
         [["compound", Name, Arity]],
-        encode_args(Args, Side, Refs, ChildDepth, Rest, Left)
+        encode_args(Args, Side, Refs, ChildDepth, Spare, Left)
     ).
 
-require_space(Needed, Available) :-
-    ( Needed =< Available -> true ; transfer_error(limit) ).
+reserve(Needed, Available, Spare) :-
+    Spare is Available - Needed,
+    ( Spare >= 0 -> true ; transfer_error(limit) ).
 
 transfer_error(Reason) :-
     throw(error(swipl_term_transfer(Reason), _)).

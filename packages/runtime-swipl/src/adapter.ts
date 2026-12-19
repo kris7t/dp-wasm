@@ -14,6 +14,7 @@ import {
   truncate,
   within,
   type Artifact,
+  type Clock,
   type CompileOutcome,
   type GraderBuild,
   type GraderCode,
@@ -45,6 +46,7 @@ export const SWIPL_RUNTIME: RuntimeInfo = Object.freeze({
 
 export interface SwiplRuntimeOptions {
   workerUrl: URL;
+  clock?: Clock;
   loadAssets(): Promise<wire.SwiplWorkerAssets>;
   /** Seal workers before any Wasm starts. */
   workerBooted?(worker: Worker): void;
@@ -208,7 +210,7 @@ class SwiplVm implements Vm {
         ok: false,
         failure: { kind: "crashed", detail: truncate(result.value.error, MAX_TEXT) },
       };
-    this.#studentBudget = new ExecutionBudget(executionBudgetMs);
+    this.#studentBudget = new ExecutionBudget(executionBudgetMs, this.#hooks.clock);
     return { ok: true, value: undefined };
   }
 
@@ -221,20 +223,26 @@ class SwiplVm implements Vm {
       this.#request(
         "call",
         payload,
-        Bytes.refine((bytes) => bytes.byteLength <= this.#options.payloadBytes),
+        Bytes.refine((bytes) => bytes.byteLength <= this.#options.payloadBytes).nullable(),
       ),
     );
     if (outcome === EXPIRED) this.#stop({ reason: "timeout" });
-    return {
-      ...(outcome === EXPIRED ? this.#failure() : outcome),
-      studentVmMs: this.#exit?.studentVmMs ?? budget.elapsedMs,
-    };
+    const studentVmMs = this.#exit?.studentVmMs ?? budget.elapsedMs;
+    if (outcome === EXPIRED) return { ...this.#failure(), studentVmMs };
+    if (!outcome.ok) return { ...outcome, studentVmMs };
+    if (outcome.value === null)
+      return { ...protocolError("The reply exceeds the payload limit"), studentVmMs };
+    return { ok: true, value: outcome.value, studentVmMs };
   }
 
   async compileGrader(code: GraderCode, timeoutMs: number): Promise<Outcome<GraderBuild>> {
-    const deadline = new Deadline(timeoutMs, () => {
-      this.#stop({ reason: "timeout" });
-    });
+    const deadline = new Deadline(
+      timeoutMs,
+      () => {
+        this.#stop({ reason: "timeout" });
+      },
+      this.#hooks.clock,
+    );
     try {
       const result = await this.#request(
         "compileGrader",
@@ -330,7 +338,8 @@ class SwiplVm implements Vm {
     if (this.#exit !== undefined) return this.#failure();
     const peer = this.#connection?.peer;
     if (peer === undefined) return protocolError("SWI-Prolog worker is not running.");
-    const deadline = timeoutMs === undefined ? undefined : new Deadline(timeoutMs);
+    const deadline =
+      timeoutMs === undefined ? undefined : new Deadline(timeoutMs, undefined, this.#hooks.clock);
     try {
       const pending = peer.request(method, params);
       const reply = await (deadline === undefined ? pending : within(pending, deadline));

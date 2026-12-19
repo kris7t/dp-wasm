@@ -18,26 +18,51 @@
 :- multifile prolog:error_message//1.
 :- multifile user:goal_expansion/2.
 
-expand_transfer_goal(Goal, Expanded) :-
-    nonvar(Goal),
-    transfer_goal(Goal, Term, Expanded, Caller, Anonymous),
+% Actions are stored as data, so SWI's ordinary expansion of meta-goals
+% misses calls inside them. Expand just the goal positions while the reader
+% still knows which variables were written as bare underscores.
+expand_transfer_goal(require(Check, Action), require(Check, Expanded)) :-
     prolog_load_context(module, Caller),
-    predicate_property(Caller:Goal, imported_from(dp_swipl_grader)),
+    predicate_property(Caller:require(_, _), imported_from(dp_swipl_verdict)),
+    expand_action(Caller, Action, Expanded),
+    Expanded \== Action.
+expand_transfer_goal(student_call(Goal),
+                     dp_swipl_grader:student_call_ignoring(Goal, Options, Anonymous)) :-
+    expand_transfer(student_call(_), Goal, [], Options, Anonymous).
+expand_transfer_goal(student_call(Goal, Options),
+                     dp_swipl_grader:student_call_ignoring(Goal, Actions, Anonymous)) :-
+    expand_transfer(student_call(_, _), Goal, Options, Actions, Anonymous).
+expand_transfer_goal(student_fetch(H, Pattern),
+                     dp_swipl_grader:student_fetch_ignoring(H, Pattern, Options, Anonymous)) :-
+    expand_transfer(student_fetch(_, _), Pattern, [], Options, Anonymous).
+expand_transfer_goal(student_fetch(H, Pattern, Options),
+                     dp_swipl_grader:student_fetch_ignoring(H, Pattern, Actions, Anonymous)) :-
+    expand_transfer(student_fetch(_, _, _), Pattern, Options, Actions, Anonymous).
+
+expand_transfer(Head, Term, Options, Caller:Actions, Anonymous) :-
+    prolog_load_context(module, Caller),
+    predicate_property(Caller:Head, imported_from(dp_swipl_grader)),
     prolog_load_context(variable_names, Names),
     term_variables(Term, Vars),
     include(anonymous(Names), Vars, Anonymous),
-    Anonymous \== [].
+    (   is_list(Options)
+    ->  maplist(expand_option(Caller), Options, Actions)
+    ;   Actions = Options
+    ),
+    ( Anonymous \== [] -> true ; Actions \== Options ).
 
-transfer_goal(student_call(Goal), Goal, Expanded, Caller, Anonymous) :-
-    transfer_goal(student_call(Goal, []), Goal, Expanded, Caller, Anonymous).
-transfer_goal(student_call(Goal, Options), Goal,
-              dp_swipl_grader:student_call_ignoring(Goal, Caller:Options, Anonymous),
-              Caller, Anonymous).
-transfer_goal(student_fetch(Handle, Pattern), Pattern, Expanded, Caller, Anonymous) :-
-    transfer_goal(student_fetch(Handle, Pattern, []), Pattern, Expanded, Caller, Anonymous).
-transfer_goal(student_fetch(Handle, Pattern, Options), Pattern,
-              dp_swipl_grader:student_fetch_ignoring(Handle, Pattern, Caller:Options, Anonymous),
-              Caller, Anonymous).
+expand_option(Caller, Option, Expanded) :-
+    (   compound(Option),
+        compound_name_arguments(Option, Name, Args),
+        memberchk(Name, [on_exception, on_mismatch, on_vm_failure]),
+        ( Args = [Action], New = [Goal] ; Args = [Pattern, Action], New = [Pattern, Goal] )
+    ->  expand_action(Caller, Action, Goal),
+        compound_name_arguments(Expanded, Name, New)
+    ;   Expanded = Option
+    ).
+
+expand_action(Caller, Action, Expanded) :-
+    ( compound(Action) -> Caller:expand_goal(Action, Expanded) ; Expanded = Action ).
 
 anonymous(Names, Var) :-
     \+ (member(_=Named, Names), Named == Var).
@@ -209,4 +234,5 @@ prolog:error_message(grader_prepare(nondeterministic)) -->
 
 % Use reader metadata to distinguish bare _ from a named singleton.
 user:goal_expansion(Goal, Expanded) :-
+    nonvar(Goal),
     grader:expand_transfer_goal(Goal, Expanded).

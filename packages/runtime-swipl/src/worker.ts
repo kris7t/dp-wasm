@@ -23,7 +23,7 @@ import {
 import * as z from "zod";
 
 import { callSwiplStudent } from "./bridge.ts";
-import type { SwiplBridgeModule } from "./foreign-bridge.ts";
+import { SwiplBridgeMessageLimitError, type SwiplBridgeModule } from "./foreign-bridge.ts";
 import { gradeSwiplCase } from "./grader-cases.ts";
 import { SwiplWasm, type SwiplFactory } from "./wasm.ts";
 import * as wire from "./worker-protocol.ts";
@@ -172,11 +172,16 @@ class WorkerVm {
     }
   }
 
-  call(payload: Uint8Array): Uint8Array {
+  call(payload: Uint8Array): Uint8Array | null {
     this.#role("student");
     if (this.#loaded === undefined) throw new Error("SWI-Prolog submission is not loaded");
     try {
       return callSwiplStudent(this.bridge, payload, this.options.payloadBytes);
+    } catch (error) {
+      // The foreign bridge refused the copy. Signal overflow separately
+      // from worker failure without sending the oversized bytes over RPC.
+      if (error instanceof SwiplBridgeMessageLimitError) return null;
+      throw error;
     } finally {
       this.flush();
     }

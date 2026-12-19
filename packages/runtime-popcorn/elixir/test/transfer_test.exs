@@ -208,6 +208,20 @@ defmodule DpPopcorn.TransferTest do
     end
   end
 
+  test "outgoing arguments share one million terms across containers and list tails" do
+    # Root list and tail, tuple, map, key and one handle. The inner list
+    # contributes its own node, its elements and the improper tail.
+    handle = %Handle{owner: @owner, id: 1}
+    values = List.duplicate(0, 1_000_000 - 8)
+    args = fn tail -> [{%{key: handle}, values ++ tail}] end
+    assert :ok = Term.check_args!(args.(:tail), @owner)
+    assert :ok = Term.check_args!(args.([]), @owner)
+
+    assert_raise ArgumentError, ~r/exceeds the transfer limits/, fn ->
+      Term.check_args!(args.([1]), @owner)
+    end
+  end
+
   test "compact byte lists count against the million-term limit by element" do
     # Each STRING_EXT is one list and one term per byte. The reply tuple,
     # its tag and the inner tuple account for three more terms.

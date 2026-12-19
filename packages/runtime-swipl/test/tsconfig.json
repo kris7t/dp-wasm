@@ -2,9 +2,11 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
     "lib": ["es2024", "dom"],
     "types": ["node"]
   },
-  "include": ["**/*.test.ts"],
+  "include": [".", "../../core/test/simulation.ts"],
   "references": [{ "path": ".." }]
 }

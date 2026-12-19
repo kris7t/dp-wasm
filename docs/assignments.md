@@ -488,8 +488,8 @@ A transferred term can contain at most 1,000,000 terms, nested at most
 10,000 levels deep, including the elements and tail of a list and the tag,
 keys and values of a dict. A larger student reply causes a terminal
 `protocol_error` with a diagnostic identifying the transfer limit.
-Flat lists occupy one nesting level. The assignment's payload and VM
-memory limits still apply.
+Flat lists occupy one nesting level. A reply whose encoded size exceeds
+`payloadSize` also triggers `protocol_error`. The VM memory limit still applies.
 
 Dicts with known atom names in their keys and tag are restored as ordinary
 Prolog dicts. Unknown atom names are represented by `'$dp_unknown_atom'(Text)`.
@@ -580,8 +580,10 @@ sandbox.
 | `timeout` or `crashed`      | The student VM reached a limit, stopped unexpectedly, or returned an invalid reply. The sandbox records the outcome and reason in `detail`.  |
 | `grader_timeout` or `error` | The grader ran out of wall time, or the test could not complete because of a job or host failure. Look at `detail`.                          |
 
-A student cleanup exception after a cut can surface when the bridge next
-runs or when the test finishes, and can fail the test with student attribution.
+When a cut closes several student calls, cleanup runs from the innermost
+call outwards. The first student cleanup exception surfaces at the next
+bridge operation or when the test finishes. An uncaught exception can fail
+the test with student attribution.
 VM failures keep the host's recorded status. Use `on_vm_failure` or
 `feedback/1` to customize their feedback.
 

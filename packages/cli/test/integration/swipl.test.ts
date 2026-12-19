@@ -171,6 +171,48 @@ void describe("SWI-Prolog in sandbox host processes", () => {
     assert.equal(Buffer.byteLength(test.stdout ?? ""), 4096);
   });
 
+  void it("keeps repeated labels independent and reports byte overflow to the handler", async () => {
+    assert.ok(pool);
+    const spec = jobSpec(assignment, "repeated", "big(S) :- format(string(S), '~70000c', [120]).");
+    const result = await runJob(pool, {
+      ...spec,
+      limits: { ...spec.limits, payloadBytes: 65536 },
+      isolation: { student: "none", grader: "none" },
+      graders: [
+        {
+          kind: "source",
+          name: "repeated",
+          fileName: "tests.pl",
+          include: [],
+          source: `
+          :- use_module(library(grader)).
+          test("same", [forall(member(N,[1,2,3])), max_score(N),
+                        prepare(format(string(S), "case ~d", [N])), feedback(S)]) :-
+              ( N == 2 -> student_call(big(_Value), [on_vm_failure(protocol_error, "Too large.")])
+              ; student_call(true), require(N == 3)
+              ).
+        `,
+        },
+      ],
+    });
+    assert.equal(result.status, "graded");
+    assert.deepEqual(
+      result.tests.map(({ name, status, score, maxScore, feedback }) => [
+        name,
+        status,
+        score,
+        maxScore,
+        feedback,
+      ]),
+      [
+        ["same", "failed", 0, 1, "case 1"],
+        ["same", "crashed", 0, 2, "Too large."],
+        ["same", "passed", 3, 3, undefined],
+      ],
+    );
+    assert.match(result.tests[1]?.detail ?? "", /payload limit/);
+  });
+
   void it("ends the student VM on unsupported or oversized term transfers", async () => {
     assert.ok(pool);
     const spec = jobSpec(

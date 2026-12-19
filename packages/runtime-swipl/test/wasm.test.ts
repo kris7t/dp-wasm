@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
+import * as fc from "fast-check";
 
 import {
   MAX_TEXT,
@@ -18,6 +19,7 @@ import {
   type SwiplBridgeModule,
 } from "@dp-wasm/runtime-swipl";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
+import { handleGoal, term } from "./generators.ts";
 
 const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
 const patchedWasm = new URL("../dist/swipl-web.wasm", import.meta.url);
@@ -196,6 +198,101 @@ void describe("SWI-Prolog Wasm", () => {
     assert.deepEqual(stderr, []);
   });
 
+  void it("replays import selections, operators, DCG aliases and multifile clauses in a fresh VM", async () => {
+    const [build, run] = await Promise.all([
+      runtime.boot(initialize, bootOptions(64 * MiB)),
+      runtime.boot(initialize, bootOptions(64 * MiB)),
+    ]);
+    await Promise.all([installLibrary(build.module), installLibrary(run.module)]);
+    build.module.FS.writeFile(
+      "/oracle.pl",
+      ":- module(oracle, [expected//1]).\nexpected(N) --> [N].",
+    );
+    build.module.FS.writeFile(
+      "/tokens.pl",
+      [
+        ":- module(tokens, [token//1, omitted/0, retained/0, op(500,xfx,checks)]).",
+        "token(N) --> [N].",
+        "omitted.",
+        "retained.",
+      ].join("\n"),
+    );
+    build.module.FS.writeFile("/first.pl", ":- multifile item/1.\nitem(first).");
+    build.module.FS.writeFile("/second.pl", ":- multifile item/1.\nitem(second).");
+    build.module.FS.writeFile(
+      "/tests.pl",
+      [
+        ":- use_module('./oracle.pl', [expected//1 as oracle_token]).",
+        ":- use_module('./tokens.pl', except([omitted/0, token//1])).",
+        ":- use_module('./tokens.pl', [token//1 as read_token]).",
+        "test(imports, [prepare(phrase(oracle_token(N),[7]))]) :-",
+        "    require(phrase(read_token(N),[7])), require(retained), require(\\+ current_predicate(omitted/0)),",
+        "    require(\\+ current_predicate(oracle_token/3)), require(current_op(500,xfx,dp_prolog_grader_script:checks)),",
+        "    findall(X,item(X),Xs), require(Xs == [first,second]).",
+      ].join("\n"),
+    );
+    assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl')."), true);
+    const artifact = compileCases(
+      build.module,
+      build.bridge,
+      "/tests.pl",
+      ["/oracle.pl"],
+      ["/tokens.pl", "/first.pl", "/second.pl"],
+    );
+    assert.equal(run.module.prolog.call("use_module('/dp/grader_cases.pl')."), true);
+    loadCases(run.module, run.bridge, artifact);
+    const { host, requests } = testHost(() => assert.fail("unexpected student call"));
+    assert.deepEqual(await gradeSwiplCase(run.bridge, 0, host, payloadBytes), { ok: true });
+    assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
+  });
+
+  void it("preserves generated plans and shared body/check variables through QLF validation", async () => {
+    const rows = fc.array(
+      fc.record({
+        label: fc.constantFrom("a", "b"),
+        n: fc.nat(20),
+        max: fc.integer({ min: 1, max: 10 }),
+      }),
+      { minLength: 2, maxLength: 10 },
+    );
+    await fc.assert(
+      fc.asyncProperty(rows, async (cases) => {
+        const [build, run] = await Promise.all([
+          runtime.boot(initialize, bootOptions(64 * MiB)),
+          runtime.boot(initialize, bootOptions(64 * MiB)),
+        ]);
+        await Promise.all([installLibrary(build.module), installLibrary(run.module)]);
+        const inputs = cases.map(({ label, n, max }) => [label, n, max]);
+        build.module.FS.writeFile(
+          "/tests.pl",
+          [
+            "test(Name, [forall(member([Name,N,Max]," + JSON.stringify(inputs) + ")),",
+            "     prepare(Expected is N+1), max_score(Max), true(Actual == Expected)]) :-",
+            "    Actual is N+1.",
+          ].join("\n"),
+        );
+        assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl')."), true);
+        const artifact = compileCases(build.module, build.bridge, "/tests.pl");
+        assert.equal(run.module.prolog.call("use_module('/dp/grader_validator.pl', [])."), true);
+        const path = "/dp/compiled_grader.qlf";
+        run.module.FS.writeFile(path, artifact);
+        const result = run.bridge.validateGrader(encoder.encode(path), payloadBytes);
+        assert.deepEqual(JSON.parse(new TextDecoder().decode(result)), [
+          "ok",
+          cases.map(({ label, max }) => ({ name: label, max_score: max })),
+        ]);
+        for (const index of cases.keys()) {
+          const { host, requests } = testHost(() => assert.fail("unexpected student call"));
+          assert.deepEqual(await gradeSwiplCase(run.bridge, index, host, payloadBytes), {
+            ok: true,
+          });
+          assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
+        }
+      }),
+      { numRuns: 6 },
+    );
+  });
+
   void it("validates static grader calls directly from the compiled QLF", async () => {
     const fixtures = [
       {
@@ -327,6 +424,20 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 
+  void it("counts a million terms including the list root and tail", async () => {
+    const student = await runtime.boot(initialize, bootOptions(256 * MiB));
+    await installLibrary(student.module);
+    assert.equal(student.module.prolog.call("use_module('/dp/bridge_term.pl')."), true);
+    // Test the structural boundary inside Wasm, independently of JSON size.
+    // The list itself and its tail count in addition to the elements.
+    assert.equal(
+      student.module.prolog.call(
+        "length(L,999998), maplist(=([]),L), dp_swipl_term:encode_term(student,L,Tokens), length(Tokens,1000000).",
+      ),
+      true,
+    );
+  });
+
   void it("transfers terms within the shared limits and rejects oversized terms", async () => {
     const limit = MiB;
     const { grader, student, callStudent } = await bridgeInstances(runtime, limit, 256 * MiB);
@@ -334,7 +445,8 @@ void describe("SWI-Prolog Wasm", () => {
     assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, limit), ["passed"]);
     await installCompiledCases(runtime, grader, [
       "test(depth_limit) :- student_call(deep(10000,_Deep)).",
-      "test(count_limit) :- student_call(large_list(1000000,_List)).",
+      // Include both the outer bindings list and the returned list.
+      "test(count_limit) :- student_call(large_list(999997,_List)).",
     ]);
     for (const index of [0, 1]) {
       const { host, requests } = testHost((payload) => ({
@@ -425,11 +537,94 @@ void describe("SWI-Prolog Wasm", () => {
     );
   });
 
+  void it("checks cursor and snapshot identities throughout nested queries", async () => {
+    const { grader, student, callStudent } = await bridgeInstances(runtime);
+    const histories = fc.array(fc.boolean(), { minLength: 2, maxLength: 6 });
+    await fc.assert(
+      fc.asyncProperty(histories, fc.nat(10), async (fetches, offset) => {
+        const calls = fetches.map((fetch, i) => {
+          const h = "H" + String(i);
+          const d = "D" + String(i);
+          const source = i === 0 ? "0" : "H" + String(i - 1);
+          const call = `student_call((choices(${h}), ${d}=${source}),[handle(${h}),detached(${d})])`;
+          return call + (fetch ? `,student_fetch(${h},1)` : "");
+        });
+        const target = 1 + (offset % (calls.length - 1));
+        // Exercise the same history both intact and with one altered reply.
+        for (const [fault, expected] of [
+          ["none", undefined],
+          ["cursor", /reused an open cursor/],
+          ["snapshot", /invalid snapshots/],
+          ["collision", /invalid snapshots/],
+          ["count", /wrong number of bindings/],
+          ["kind", /does not match/],
+          ["close", /does not match/],
+        ] as const) {
+          assert.equal(
+            grader.module.prolog.call("dp_swipl_grader:start(cases:once((" + calls.join() + ")))."),
+            true,
+          );
+          let opened = 0;
+          let cursor: unknown;
+          let snapshot: unknown;
+          let changed = false;
+          const pending = runSwiplGrader(
+            grader.bridge,
+            async (request) => {
+              assert.ok(!changed, "no requests after a rejected reply");
+              const bytes = await callStudent(request);
+              const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+              assert.ok(Array.isArray(parsed));
+              const reply: unknown[] = parsed;
+              if (reply[0] === "opened") {
+                if (opened === 0) cursor = reply[1];
+                if (opened++ === target && fault === "cursor") {
+                  changed = true;
+                  return encode(["opened", cursor]);
+                }
+              }
+              if (reply[0] === "answer") {
+                if (opened === 1) snapshot = reply[4];
+                if (opened === target + 1) {
+                  if (fault === "snapshot") reply[4] = snapshot;
+                  else if (fault === "collision") reply[5] = reply[4];
+                  else if (fault === "count") reply[3] = [["list", 1], ["nil"], ["nil"]];
+                  else if (fault === "kind") reply.splice(0, reply.length, "closed", reply[1]);
+                  else return bytes;
+                  changed = true;
+                  return encode(reply);
+                }
+              }
+              if (reply[0] === "closed" && fault === "close") {
+                changed = true;
+                return encode(["closed", cursor]);
+              }
+              return bytes;
+            },
+            payloadBytes,
+          );
+          try {
+            if (expected === undefined) assert.deepEqual(await pending, ["passed"]);
+            else {
+              await assert.rejects(pending, expected);
+              assert.ok(changed);
+            }
+            assert.equal(grader.module.prolog.call("\\+ dp_swipl_grader:running_engine(_)."), true);
+          } finally {
+            student.bridge.finishStudentSession();
+          }
+        }
+      }),
+      { numRuns: 12 },
+    );
+  });
+
   void it("keeps live aliases, detached copies and CLP(FD) snapshots across branching calls", async () => {
     const { grader, student, callStudent } = await bridgeInstances(runtime);
     for (const name of [
       "handle_branches",
       "handle_merge",
+      "handle_chain",
       "handle_detach",
       "handle_clpfd",
       "handle_cycle",
@@ -454,6 +649,56 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 
+  void it("round-trips generated terms and reads shared subterms without refinement", async () => {
+    const run = await goalRunner(runtime);
+    await fc.assert(
+      fc.asyncProperty(term, fc.boolean(), async (source, shared) => {
+        const text = JSON.stringify("pair(" + source + ",X)");
+        await run(
+          [
+            "Text = " + text,
+            "student_call((term_string(pair(A,B),Text), H=pair(A,B)),[handle(H)])",
+            "student_call((term_string(Original,Text), Original =@= pair(A,B)))",
+            "student_fetch(H,pair(A,B))",
+            "student_fetch(H,pair(C,D))",
+            "pair(C,D) =@= pair(A,B)",
+            "student_call((term_string(Again,Text), H =@= Again))",
+            "student_call(with_attr(Shared,Distinct),[handle(Shared),handle(Distinct)])",
+            "student_call(W=box(H," + (shared ? "Shared" : "Distinct") + "),[handle(W)])",
+            (shared ? "" : "\\+ ") + "student_fetch(W,box(_,pair(X,X)),[handle(X)])",
+            "\\+ student_fetch(W,box(_,pair(1,_)))",
+            "student_call(\\+ hook_ran)",
+            '\\+ (current_atom(Atom), atom_string(Atom, Name), memberchk(Name, ["dp_fresh_name","dp_fresh_functor","dp_fresh_tag","dp_fresh_key"]))',
+          ].join(", "),
+        );
+      }),
+      { numRuns: 40 },
+    );
+  });
+
+  void it("keeps live and detached handles consistent with a variable-sharing model", async () => {
+    const run = await goalRunner(runtime);
+    await fc.assert(
+      fc.asyncProperty(handleGoal, (goal) => run(goal)),
+      { numRuns: 50 },
+    );
+  });
+
+  void it("enumerates the same answers and choice points as local member/2", async () => {
+    const run = await goalRunner(runtime);
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.nat(4), { maxLength: 10 }), async (values) => {
+        const list = "[" + values.join() + "]";
+        await run("findall(X, student_call(member(X," + list + ")), Answers), Answers == " + list);
+        await run(
+          "student_call(member(X," + list + "))",
+          values.length === 0 ? "failed" : values.length === 1 ? "passed" : "nondeterministic",
+        );
+      }),
+      { numRuns: 35 },
+    );
+  });
+
   void it("lets a student use file I/O while exchanging UTF-8 messages", async () => {
     const { grader, student, callStudent } = await bridgeInstances(runtime);
     assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:file_io)."), true);
@@ -472,6 +717,29 @@ void describe("SWI-Prolog Wasm", () => {
     assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true);
     assert.equal(grader.module.prolog.call("dp_swipl_grader:start(cases:det)."), true);
     assert.deepEqual(await runSwiplGrader(grader.bridge, callStudent, payloadBytes), ["passed"]);
+  });
+
+  void it("accepts exactly the encoded reply bytes including multibyte text", async () => {
+    const { student } = await bridgeInstances(runtime);
+    const request = encode([
+      "open",
+      [
+        ["compound", "=", 2],
+        ["var", 0],
+        ["string", "🌻".repeat(64)],
+      ],
+      [[0, "value"]],
+      [],
+    ]);
+    function reply(id: number, limit: number) {
+      const opened = callSwiplStudent(student.bridge, request, payloadBytes);
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(opened)), ["opened", id]);
+      return callSwiplStudent(student.bridge, encode(["next", id]), limit);
+    }
+    // Keep the cursor IDs one digit long so the three replies have equal size.
+    const size = reply(0, payloadBytes).byteLength;
+    assert.equal(reply(1, size).byteLength, size);
+    assert.throws(() => reply(2, size - 1), /bridge message exceeds its limit/);
   });
 
   void it("evaluates compiled expectations and reports feedback through GraderHost", async () => {
@@ -533,6 +801,57 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       ["test(local_table) :- once(path(a,c)).", verdict({ kind: "pass" })],
       ["test(local_wildcard) :- ignore_attributed.", verdict({ kind: "pass" })],
+      ...[
+        "require(fail, student_call(attributed(_)))",
+        "student_call(raises, [on_exception(student_call(attributed(_)))])",
+        "student_call(raises, [on_exception(dp_test_exception(N), (N == 3, student_call(attributed(_))))])",
+        "student_call(model(H), [handle(H)]), student_fetch(H, other, [on_mismatch(student_fetch(H, pair(_,_)))])",
+        "student_call(raises, [on_exception(require(fail, student_call(attributed(_))))])",
+      ].map<[string, EndTestRequest]>((goal) => [
+        "test(inline) :- " + goal + ".",
+        verdict({ kind: "pass" }),
+      ]),
+      [
+        "test(named) :- require(fail, student_call(attributed(_Named))).",
+        failureVerdict({ kind: "fail" }, "The student VM returned an invalid reply."),
+        attributed,
+      ],
+      [
+        "test(nested_cut) :- once((student_call(watch(outer)), student_call(watch(inner)))), student_call(logged([inner,outer])).",
+        verdict({ kind: "pass" }),
+      ],
+      [
+        "test(nested_exit) :- student_call(throw_on_close(outer)), student_call(throw_on_close(inner)), pass.",
+        failureVerdict({ kind: "fail" }, "The student call threw inner."),
+      ],
+      [
+        "test(save_handle) :- student_call(H = 7, [handle(H)]), recorda(saved, H).",
+        verdict({ kind: "pass" }),
+      ],
+      ...["student_fetch(H, _)", "student_call(H = 7)", "detach(H, _)"].map<[string, RegExp]>(
+        (goal) => [
+          "test(stale) :- once(recorded(saved,H)), term_attvars(H,[_]), " + goal + ".",
+          /domain_error\(student_handle,/,
+        ],
+      ),
+      ...(
+        [
+          [
+            "student_call(true, [on_exception(pass), on_exception(fail)])",
+            "student_operation_options",
+          ],
+          ["student_call(X = 1, [ignore(X), handle(X)])", "student_transfer_modes"],
+          ["student_call(true, [handle(_Absent)])", "student_transfer_option"],
+          ["student_call(true, [on_mismatch(pass)])", "student_transfer_option"],
+          [
+            "student_call(H = 1, [handle(H)]), student_fetch(H, 1, [on_exception(pass)])",
+            "student_transfer_option",
+          ],
+        ] as const
+      ).map<[string, RegExp]>(([goal, error]) => [
+        "test(invalid) :- " + goal + ".",
+        new RegExp("domain_error\\(" + error + ","),
+      ]),
       [
         "test(build_only) :- \\+ current_predicate(build_tests/0), \\+ nb_current(dp_build_marker, _).",
         verdict({ kind: "pass" }),
@@ -848,6 +1167,7 @@ void describe("SWI-Prolog Wasm", () => {
       );
       assert.deepEqual(requests[0], { type: "beginTest", index });
       const ended = requests.at(-1);
+      if (source.startsWith("test(stale)")) assert.equal(requests.length, 2, source);
       if (expected instanceof RegExp) {
         assert.ok(ended?.type === "endTest" && ended.outcome.kind === "grader_error", source);
         assert.match(ended.outcome.error, expected);
@@ -989,6 +1309,16 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "pass" }),
       ],
       [
+        'test(retry_nested_close) :- once((student_call(watch(outer)),student_call(watch(inner)))), catch(student_call(true), error(grader_request_error("retry"), _), true), student_call(logged([inner,outer])).',
+        failAt("close", { outcome: "invalid", error: "retry" }),
+        verdict({ kind: "pass" }),
+      ],
+      [
+        'test(retry_after_throw) :- once((student_call(choices(_)), student_call(throw_on_close(inner)))), catch(student_call(true), error(grader_request_error("retry"), _), true), student_call(true).',
+        failAt("close", { outcome: "invalid", error: "retry" }, 2),
+        failureVerdict({ kind: "fail" }, "The student call threw inner."),
+      ],
+      [
         'test(caught_close) :- catch((once(student_call(choices(_))), student_call(true), throw(unreachable)), error(grader_request_error("close rejected"), _), true), student_call(one(X)), X == 42.',
         failAt("close", { outcome: "invalid", error: "close rejected" }),
         verdict({ kind: "pass" }),
@@ -1089,6 +1419,27 @@ void describe("SWI-Prolog Wasm", () => {
     }
   });
 });
+
+async function goalRunner(runtime: SwiplWasm) {
+  const { grader, student, callStudent } = await bridgeInstances(runtime);
+  return async (goal: string, status = "passed") => {
+    try {
+      assert.equal(
+        grader.module.prolog.call("dp_swipl_grader:start(cases:(" + goal + "))."),
+        true,
+        goal,
+      );
+      assert.deepEqual(
+        await runSwiplGrader(grader.bridge, callStudent, payloadBytes),
+        [status],
+        goal,
+      );
+      assert.equal(student.module.prolog.call("\\+ dp_swipl_student:cursor(_, _)."), true, goal);
+    } finally {
+      student.bridge.finishStudentSession();
+    }
+  };
+}
 
 function encode(message: unknown): Uint8Array {
   return encoder.encode(JSON.stringify(message));
@@ -1201,6 +1552,10 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
       "choices(2).",
       "alias(X, X).",
       "watched(X) :- setup_call_cleanup(true, choices(X), assertz(cleaned)).",
+      ":- dynamic log_entry/1.",
+      "watch(Name) :- setup_call_cleanup(true, choices(_), assertz(log_entry(Name))).",
+      "logged(Names) :- findall(N, retract(log_entry(N)), Names).",
+      "throw_on_close(Name) :- setup_call_cleanup(true, choices(_), throw(Name)).",
       "raises :- throw(dp_test_exception(3)).",
       "raises_at_close(X) :- setup_call_cleanup(true, choices(X), throw(cleanup_problem)).",
       "attributed(X) :- X in 1..5.",
@@ -1266,6 +1621,12 @@ async function bridgeInstances(runtime: SwiplWasm, limit = payloadBytes, memoryB
       "    findall(B-D, student_call(A = C), [B1-D1]),",
       "    student_call(B1 = 9), student_fetch(D1, 9), student_call((var(B), var(D), B \\== D)),",
       "    student_call(A = C), student_call(C = 17), student_fetch(B, 17), student_fetch(D, 17).",
+      "handle_chain :-",
+      "    student_call((A = a, var(B)), [handle(A), handle(B)]),",
+      "    student_call((C = c, var(D)), [handle(C), handle(D)]),",
+      "    student_call((E = e, var(F)), [handle(E), handle(F)]),",
+      "    student_call(D = B), student_call(F = B), student_call(D = 9),",
+      "    student_call(Values = [A,B,C,D,E,F]), Values == [a,9,c,9,e,9].",
       "handle_detach :-",
       "    student_call((A = B, B = C), [handle(A), detached(B), detached(C)]),",
       "    student_call(B = 3), student_fetch(C, 3), student_call(var(A)),",

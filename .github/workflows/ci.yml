@@ -53,6 +53,11 @@ jobs:
       - name: Check Elixir formatting and transfer properties
         working-directory: packages/runtime-popcorn/elixir
         run: mix deps.get && mix format --check-formatted && mix test
+      - name: Native Prolog grader compiler
+        run: |
+          docker run --rm -v "$PWD:/work:ro" -w /work --entrypoint swipl swipl:11.0.0 \
+            -q -f none -p library=packages/runtime-swipl/prolog/lib \
+            -s packages/runtime-swipl/prolog/test/compiler.pl -g run_tests -t halt
       - run: npm ci
       - run: npm run build:bundle
       - run: npm run test:integration

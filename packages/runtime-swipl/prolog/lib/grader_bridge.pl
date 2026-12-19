@@ -268,7 +268,7 @@ receive_reply(Reply) :-
     (   Message = ["vm_failure", Text]
     ->  atom_string(Reason, Text),
         nb_setval(dp_swipl_vm_failure, Reason),
-        nb_setval(dp_swipl_closes, []),
+        nb_setval(dp_swipl_closes, closes([], none)),
         throw_vm_failure
     ;   Message = ["grader_error", Text]
     ->  throw(error(grader_request_error(Text), _))
@@ -285,8 +285,8 @@ queue_close(cursor(Id, open)) :-
     !,
     (   nb_current(dp_swipl_vm_failure, _)
     ->  true
-    ;   nb_getval(dp_swipl_closes, Ids),
-        nb_setval(dp_swipl_closes, [Id|Ids])
+    ;   nb_getval(dp_swipl_closes, closes(Ids, First)),
+        nb_setval(dp_swipl_closes, closes([Id|Ids], First))
     ).
 queue_close(cursor(_, closed)).
 
@@ -302,20 +302,23 @@ flush_closes :-
     ).
 
 drain_closes(Error) :-
-    nb_getval(dp_swipl_closes, Ids),
-    nb_setval(dp_swipl_closes, []),
+    % Cleanup runs innermost first. Restore that order after prepending.
+    nb_getval(dp_swipl_closes, closes(Reversed, First)),
+    reverse(Reversed, Ids),
+    nb_setval(dp_swipl_closes, closes([], none)),
     nb_getval(dp_swipl_vm_token, Token),
-    catch(drain_closes(Ids, none, Error),
+    catch(drain_closes(Ids, First, Error),
           Token,
           Error = vm_failure).
 
 drain_closes([], Error, Error).
 drain_closes([Id|Ids], First, Error) :-
-    % A rejected outgoing close has not reached the student. Retain the
-    % pending closes in case the grader catches the error and continues.
+    % A rejected outgoing close has not reached the student. Retry it
+    % without losing an earlier cleanup exception if the grader continues.
     catch(relay(["close", Id], Reply),
           error(grader_request_error(Text), Context),
-          ( nb_setval(dp_swipl_closes, [Id|Ids]),
+          ( reverse([Id|Ids], Pending),
+            nb_setval(dp_swipl_closes, closes(Pending, First)),
             Reply = grader_error(error(grader_request_error(Text), Context)) )),
     (   Reply = grader_error(Exception)
     ->  Error = grader_error(Exception)
@@ -348,7 +351,7 @@ run(Goal, Session, Message) :-
         erase(Token)).
 
 run_session(Goal, Session, ["done", Result]) :-
-    nb_setval(dp_swipl_closes, []),
+    nb_setval(dp_swipl_closes, closes([], none)),
     start_handles(Session),
     catch(call(Goal, Result),
           Exception,
