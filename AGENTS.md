@@ -14,7 +14,7 @@
 - Run `npm run check` for Prettier, ESLint, TypeScript, and unit tests. Use `node:test` for tests in `packages/*/test/`.
 - Run `npm run build:bundle` with Elixir 1.20.4 and Erlang/OTP 29 to cook the Popcorn runtime, then run `npm run test:integration`. The integration suite skips when the bundle is missing. Elixir unit tests run in Popcorn too: run `npm run build:bundle:test`, then `npm run test:elixir`. Prolog unit tests run in SWI-Prolog Wasm as part of `npm test`; don't run either language's tests natively. Use `examples/elixir/fib` for manual CLI checks.
 - For Elixir changes, run `mix format --check-formatted` from `packages/runtime-popcorn/elixir` after fetching Mix dependencies.
-- For entrypoint changes (`crates/init`, in the Cargo workspace at the repository root), use the toolchain pinned in `rust-toolchain.toml`. From the repository root, run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`.
+- For entrypoint changes (`packages/init`, in the Cargo workspace at the repository root), use the toolchain pinned in `rust-toolchain.toml`. From the repository root, run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`.
 - For image changes, build with `docker build -t dp-wasm .` and run `DP_WASM_IMAGE=dp-wasm npm run test:image`. The smoke tests expect a Linux Docker host with cgroup v2 and AppArmor. See [CI](.github/workflows/ci.yml) for the full check matrix.
 
 ## Commits

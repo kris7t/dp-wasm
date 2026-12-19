@@ -1,8 +1,9 @@
 [workspace]
-members = ["crates/*"]
+# Other packages are npm workspaces.
+members = ["packages/init"]
 resolver = "3"
 
-# The container entrypoint (crates/init) ships as a small static binary.
+# The container entrypoint (packages/init) ships as a small static binary.
 [profile.release]
 opt-level = "s"
 lto = true

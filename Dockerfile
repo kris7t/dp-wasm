@@ -13,8 +13,8 @@
 FROM rust:1.99.1-alpine3.24 AS init
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY crates/init/Cargo.toml crates/init/Cargo.toml
-COPY crates/init/src crates/init/src
+COPY packages/init/Cargo.toml packages/init/Cargo.toml
+COPY packages/init/src packages/init/src
 RUN cargo build --release --locked
 
 # ---- Cook the Popcorn bundle (Popcorn 1.0.2 needs Elixir 1.20 on OTP 29) ----
@@ -33,7 +33,8 @@ RUN MIX_ENV=prod mix popcorn.cook --out-dir /src/bundle \
 FROM node:26.13.1-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
-COPY packages packages
+# The entrypoint's Rust sources (packages/init) are built in the init stage.
+COPY --exclude=init packages packages
 RUN npm ci && npm run build && npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----

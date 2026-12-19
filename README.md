@@ -127,7 +127,7 @@ npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with Str
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier
 (cd packages/runtime-popcorn/elixir && mix format)
-cargo test && cargo clippy -- -D warnings   # container entrypoint (crates/init)
+cargo test && cargo clippy -- -D warnings   # container entrypoint (packages/init)
 docker build -t dp-wasm . && DP_WASM_IMAGE=dp-wasm npm run test:image
 ```
 
