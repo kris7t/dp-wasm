@@ -105,8 +105,8 @@ prolog:called_by(Call, dp_swipl_grader, Module, Goals) :-
 
 transfer_options(student_call(_, Options), Options).
 transfer_options(student_call_ignoring(_, Options, _), Options).
-transfer_options(fetch(_, _, Options), Options).
-transfer_options(fetch_ignoring(_, _, Options, _), Options).
+transfer_options(student_fetch(_, _, Options), Options).
+transfer_options(student_fetch_ignoring(_, _, Options, _), Options).
 
 handler_goal(Module, Action, Module:Action) :-
     nonvar(Action),

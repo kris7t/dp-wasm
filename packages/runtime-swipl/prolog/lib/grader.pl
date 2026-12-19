@@ -1,7 +1,7 @@
 :- module(grader, [register_test/3]).
 
 :- reexport(grader_bridge,
-            [student_call/1, student_call/2, fetch/2, fetch/3, detach/2, rethrow_student/1]).
+            [student_call/1, student_call/2, student_fetch/2, student_fetch/3, detach/2, rethrow_student/1]).
 :- reexport(grader_verdict,
             [finish_test/1, pass/0, fail_test/0, fail_test/1, score/1, score/2,
              require/1, require/2]).
@@ -34,10 +34,10 @@ transfer_goal(student_call(Goal), Goal, Expanded, Caller, Anonymous) :-
 transfer_goal(student_call(Goal, Options), Goal,
               dp_swipl_grader:student_call_ignoring(Goal, Caller:Options, Anonymous),
               Caller, Anonymous).
-transfer_goal(fetch(Handle, Pattern), Pattern, Expanded, Caller, Anonymous) :-
-    transfer_goal(fetch(Handle, Pattern, []), Pattern, Expanded, Caller, Anonymous).
-transfer_goal(fetch(Handle, Pattern, Options), Pattern,
-              dp_swipl_grader:fetch_ignoring(Handle, Pattern, Caller:Options, Anonymous),
+transfer_goal(student_fetch(Handle, Pattern), Pattern, Expanded, Caller, Anonymous) :-
+    transfer_goal(student_fetch(Handle, Pattern, []), Pattern, Expanded, Caller, Anonymous).
+transfer_goal(student_fetch(Handle, Pattern, Options), Pattern,
+              dp_swipl_grader:student_fetch_ignoring(Handle, Pattern, Caller:Options, Anonymous),
               Caller, Anonymous).
 
 anonymous(Names, Var) :-

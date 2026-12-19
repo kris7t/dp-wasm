@@ -57,7 +57,7 @@ void describe("SWI-Prolog in sandbox host processes", () => {
           "                 max_score(2), required(true)]) :-",
           "    student_call((double(N, Answer), Pair = pair(Answer, Answer)),",
           "                 [handle(Pair), ignore(Answer)]),",
-          "    fetch(Pair, pair(Actual, _)).",
+          "    student_fetch(Pair, pair(Actual, _)).",
           "test(state(N), [forall(member(N, [1, 2])), true(Value == 1)]) :-",
           "    student_call(bump(Value)).",
           'test(work, [timeout("200ms"), feedback("Work failed.")]) :-',
@@ -200,7 +200,7 @@ void describe("SWI-Prolog in sandbox host processes", () => {
 
             test(fetch) :-
                 student_call(attributed(H), [handle(H)]),
-                fetch(H, _Value, [on_vm_failure(protocol_error, score(1, "Cannot fetch."))]).
+                student_fetch(H, _Value, [on_vm_failure(protocol_error, score(1, "Cannot fetch."))]).
 
             test(oversized) :-
                 student_call(deep(10000, _Deep), [on_vm_failure(protocol_error, too_deep)]).

@@ -340,7 +340,7 @@ Each runtime's student-side stub implements sessions, handles and shapes. Calls 
 | **Session** | Created when the submission is loaded into a test's VM. All calls in the test share the session's execution context. Held values expire when the VM is discarded or the next session starts, including with isolation `none`. In Elixir the session is a process that exits normally, so processes the submission linked to it live on. |
 | **Handle**  | A reference to a term kept in the student VM. Handles may appear anywhere in later call arguments and are valid only within their test. The stub resolves them through the session's table of kept values. Prolog handles track the bindings and constraints of the current grader branch.                                              |
 | **Shape**   | Says which parts of a result are transferred to the grader and which stay in the VM. It is applied inside the student VM, so kept parts are never serialized.                                                                                                                                                                           |
-| **Fetch**   | Elixir's `fetch(handle, shape)` transfers (part of) a kept value later. Prolog's [`fetch/2` and `fetch/3`](#fetching-and-matching-subterms) match a read-only pattern against a kept term in the student VM.                                                                                                                            |
+| **Fetch**   | Elixir's `student_fetch(handle, shape)` transfers (part of) a kept value later. Prolog's [`student_fetch/2` and `student_fetch/3`](#fetching-and-matching-subterms) match a read-only pattern against a kept term in the student VM.                                                                                                    |
 
 Elixir uses recursive shapes to transfer values. Prolog controls transfer through [call options](#calling-prolog-submissions).
 
@@ -369,9 +369,10 @@ A result that doesn't fit its shape (say, a 3-tuple for `{:value, :handle}`) is 
 
 [Writing assignments](assignments.md#elixir-graders) documents the `Grader` module for assignment authors. Implementation notes:
 
+- `use Grader` imports the public test and student-operation API along with `Grader.Assertions`. The script compiler manages test registration, and the imports are lexical in each module.
 - **Tests registered from functions:** the body of a `Grader.test` in a function is compiled into the grader script when the function runs, as if the function were a macro, so it can't call the function's own module: a local call in it is a compile error, rather than a call to a function of the grader script's that happens to have the same name.
 - **Compile-only modules are checked statically:** a run-time call into them is a compile error, but calls through `apply/3` with a computed module can't be detected.
-- **Test completion** awards full credit when the body completes. The runner discards the body's value, so a student value cannot become a verdict. Grading assertions, verdict helpers and unsuccessful `call!` or `fetch!` operations finish a test explicitly via the grader context. A test's compile-time `feedback:` option is stored in that context for its execution process and children. Assertion actions run only on failure, with a process-local diagnostic scope that is restored on unwind, so verdict helpers use the enclosing assertion's diagnostic.
+- **Test completion** awards full credit when the body completes. The runner discards the body's value, so a student value cannot become a verdict. Grading assertions, verdict helpers and unsuccessful `student_call!` or `student_fetch!` operations finish a test explicitly via the grader context. A test's compile-time `feedback:` option is stored in that context for its execution process and children. Assertion actions run only on failure, with a process-local diagnostic scope that is restored on unwind, so verdict helpers use the enclosing assertion's diagnostic.
 - **Durations** may be integer milliseconds, so results of OTP helpers such as `:timer.seconds(2)` work. [OTP timer conversions](https://www.erlang.org/doc/apps/stdlib/timer.html#seconds/1)
 
 ### Prolog (`library(grader)`)
@@ -559,7 +560,7 @@ aliased_answers(Answers) :-
     student_call(X = Y, [handle(X), handle(Y)]),
     findall(XValue-YValue,
             ( student_call((member(X, [1, 2]), XValue = X)),
-              fetch(Y, YValue)
+              student_fetch(Y, YValue)
             ),
             Answers),
     student_call((X == Y, var(Y))).
@@ -571,13 +572,13 @@ aliased_answers(Answers) :-
 
 ##### Fetching and matching subterms
 
-`grader:fetch(H, Pattern, Options)` is a read-only match against the term currently held by `H`. `grader:fetch(H, Pattern)` uses the default transfer options. The grader sends a bounded pattern with literal values, compound nodes, and capture slots keyed by pattern variable identity. The student stub walks the held term using structural access and equality checks. Matching leaves the term and its attributes intact. Only the grader's pattern variables receive bindings, from the decoded reply.
+`grader:student_fetch(H, Pattern, Options)` is a read-only match against the term currently held by `H`. `grader:student_fetch(H, Pattern)` uses the default transfer options. The grader sends a bounded pattern with literal values, compound nodes, and capture slots keyed by pattern variable identity. The student stub walks the held term using structural access and equality checks. Matching leaves the term and its attributes intact. Only the grader's pattern variables receive bindings, from the decoded reply.
 
 - Literals require the same value. Compound patterns require the same functor and arity, then match their arguments. List patterns match elements and the remaining tail. Dict patterns require the same keys, match their corresponding values and the tag, and use read-only lookup in the held dict. An unbound student variable, including an attributed one, can fill a capture slot or match `_`.
 - A free pattern variable captures the corresponding subterm. Repeated occurrences require the subterms to be identical as in `==/2`, including variable identity for unbound variables. For example, `pair(A, A)` matches a held `pair(X, X)` and fails for a held `pair(X, Y)` with distinct unbound variables.
 - On success, the stub projects captures by value or as live or detached handles according to the call options. The usual by-value restrictions and terminal transfer failures apply. A live subterm handle joins the original handle's group. A mismatch fails without publishing captures.
 
-For example, `fetch(H, pair(a, Tail), [handle(Tail)])` succeeds only if the held pair already has `a` as its first field. The stub uses a dedicated matching operation. It reads children into fresh scratch variables and compares them directly, so matching invokes neither student unification hooks nor attribute projection hooks. Unifying in the student VM with `student_call(H = Pattern, Options)` is the operation for intentionally refining a kept term. [SWI-Prolog term comparison](https://www.swi-prolog.org/pldoc/man?section=compare) · [SWI-Prolog argument access](https://www.swi-prolog.org/pldoc/man?predicate=arg%2F3)
+For example, `student_fetch(H, pair(a, Tail), [handle(Tail)])` succeeds only if the held pair already has `a` as its first field. The stub uses a dedicated matching operation. It reads children into fresh scratch variables and compares them directly, so matching invokes neither student unification hooks nor attribute projection hooks. Unifying in the student VM with `student_call(H = Pattern, Options)` is the operation for intentionally refining a kept term. [SWI-Prolog term comparison](https://www.swi-prolog.org/pldoc/man?section=compare) · [SWI-Prolog argument access](https://www.swi-prolog.org/pldoc/man?predicate=arg%2F3)
 
 A pattern in a student predicate argument participates in unification during the original call and can restrict its answers. Fetching a held result checks its shape after the call has produced an answer. A failed fetch can backtrack into that call and try a later answer. A test that must check every raw answer collects them before applying any pattern.
 
@@ -587,7 +588,7 @@ pair_in_call(Key, Tail) :-
 
 pair_from_answer(Key, Tail) :-
     student_call(make_pair(Whole), [handle(Whole)]),
-    fetch(Whole, pair(Key, Tail), [handle(Tail)]).
+    student_fetch(Whole, pair(Key, Tail), [handle(Tail)]).
 ```
 
 A transfer option selects a free variable in the goal or fetch pattern by its identity at call entry. Conflicting modes for the same variable are a grader error. In `pair(A, B)` with `[handle(B)]`, the second field is kept even if both fields later become `1`. A separate output for the whole pair has its own transfer mode. Returning that whole pair by value copies both fields. The fetch pattern above exposes only the desired outputs, one by value and one by handle. [SWI-Prolog term comparison and unification](https://www.swi-prolog.org/pldoc/man?section=compare)
@@ -629,8 +630,8 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - **The JS package targets browsers only** (`-sENVIRONMENT=worker`). Under Node it works with a shim of about 120 lines on top of `worker_threads`, which provides:
   - `globalThis.Worker` and, inside workers, `WorkerGlobalScope`, `self`, `name`, `location`, `onmessage` and `postMessage`;
   - message queuing until the worker module has finished evaluating, because browsers only deliver messages after that point;
-  - `fetch()` for `file:` URLs;
-  - a compiled module per `.wasm` file, shared by every worker in the process (`WebAssembly.instantiateStreaming` of a `fetch()` response).
+  - `student_fetch()` for `file:` URLs;
+  - a compiled module per `.wasm` file, shared by every worker in the process (`WebAssembly.instantiateStreaming` of a `student_fetch()` response).
 
   Node's `MessageEvent` loads undici on first use, which costs a worker thread about as much CPU as starting it, so the shim delivers its own message events.
 
@@ -675,7 +676,7 @@ The proof of concept ran Elixir submissions on Popcorn 1.0.2 (Elixir 1.20.4, OTP
 - **`binary_to_term(bin, [:safe])` only accepts atoms that already exist in the decoding VM.**
   - Student code is free to create atoms, so the student-side contract sends every atom as text and the grader restores only known ones (unknown ones become `Grader.UnknownAtom`).
 - **A pid from the student VM decodes as a local pid in the grader VM**, and a fun would call grader-side code. Such values stay in the student VM as handles instead.
-- **Funs from the grader must not be passed to the student.** An `erl_eval` closure would even work there (its code travels as data, and `:erl_eval` exists in both VMs), but the submission could read its code and captured variables, e.g. an expected answer. `Grader.call` rejects fun arguments.
+- **Funs from the grader must not be passed to the student.** An `erl_eval` closure would even work there (its code travels as data, and `:erl_eval` exists in both VMs), but the submission could read its code and captured variables, e.g. an expected answer. `Grader.student_call` rejects fun arguments.
 - **After any failed or timed-out call, discard the VM straight away.**
   - Otherwise the next request can reach a dying process.
   - Track pending requests per VM, so a dying predecessor can't fail requests that belong to its replacement.

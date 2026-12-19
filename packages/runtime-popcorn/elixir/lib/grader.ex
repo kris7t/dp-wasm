@@ -1,15 +1,14 @@
 defmodule Grader do
   @moduledoc """
   Grader API. A grader script runs in its own VM; the submission runs in
-  separate student VMs, one per test case. Use `call/2` and `fetch/2` to
-  transfer values and enumerate any streams they return within the test, or
-  `call!/2` and `fetch!/2` to fail the test unless they succeed.
+  separate student VMs, one per test case. Use `student_call/2` and
+  `student_fetch/2` to transfer values and enumerate streams within the test,
+  or `student_call!/2` and `student_fetch!/2` to fail the test unless they succeed.
 
-      import Grader.Assertions
-      require Grader
+      use Grader
 
-      Grader.test "fib(10)" do
-        assert 55 = Grader.call!(Solution.fib(10))
+      test "fib(10)" do
+        assert 55 = student_call!(Solution.fib(10))
       end
 
   All calls of a test run in one session in the test's student VM. A call's
@@ -28,6 +27,33 @@ defmodule Grader do
 
   alias DpPopcorn.GraderContext
   alias Grader.{Handle, Shape, Term}
+
+  @doc "Imports the test DSL, student operations and grading assertions."
+  defmacro __using__([]) do
+    quote do
+      import Grader,
+        only: [
+          test: 2,
+          test: 3,
+          student_call: 1,
+          student_call: 2,
+          student_call: 3,
+          student_call: 4,
+          student_call!: 1,
+          student_call!: 2,
+          student_call!: 3,
+          student_call!: 4,
+          student_fetch: 1,
+          student_fetch: 2,
+          student_fetch!: 1,
+          student_fetch!: 2,
+          finish_test: 1,
+          transfer_structs: 1
+        ]
+
+      import Grader.Assertions
+    end
+  end
 
   @type reason ::
           {:raise, exception :: String.t(), message :: String.t()}
@@ -62,8 +88,8 @@ defmodule Grader do
       for n <- [0, 1, 20] do
         expected = FibReference.fib(n)
 
-        Grader.test "fib(\#{n})" do
-          assert ^expected = Grader.call!(Solution.fib(n))
+        test "fib(\#{n})" do
+          assert ^expected = student_call!(Solution.fib(n))
         end
       end
 
@@ -77,15 +103,14 @@ defmodule Grader do
   from a compile-only file:
 
       defmodule FibTests do
-        import ExUnit.Assertions
-        require Grader
+        use Grader
 
         def test_all(inputs) do
           for n <- inputs do
             expected = FibReference.fib(n)
 
-            Grader.test "fib(\#{n})" do
-              assert ^expected = Grader.call!(Solution.fib(n))
+            test "fib(\#{n})" do
+              assert ^expected = student_call!(Solution.fib(n))
             end
           end
         end
@@ -119,11 +144,11 @@ defmodule Grader do
     * Any other exception, throw or exit in the body is a mistake of the
       grader's: the test scores zero and is reported as a grader error, with
       where in the grader it happened. So check what the student VM returns
-      with assertions: `call!/2` fails the test unless the call succeeds,
-      and `assert` checks the value, binding as well:
-      `assert {2, s} = Grader.call!(Solution.pop(s), return: {:value, :handle})`,
-      not a bare match, which would raise `MatchError` when a submission
-      returns something else.
+      with assertions: `student_call!/2` fails the test unless the call
+      succeeds, and `assert` checks the value, binding as well:
+      `assert {2, s} = student_call!(Solution.pop(s), return: {:value, :handle})`.
+      A bare match would raise `MatchError` when a submission returns
+      something else.
 
   ## Options
 
@@ -294,26 +319,26 @@ defmodule Grader do
   @doc """
   Calls `Module.function(args...)` in the test's student VM:
 
-      assert {:ok, 55} = Grader.call(Solution.fib(10))
-      assert {:ok, s} = Grader.call(Solution.push(s, 1), return: :handle)
+      assert {:ok, 55} = Grader.student_call(Solution.fib(10))
+      assert {:ok, s} = Grader.student_call(Solution.push(s, 1), return: :handle)
 
   The call is written as a remote call, but it isn't made in the grader: the
   module, the function and the arguments are evaluated here, and the call is
-  made in the student VM. It expands to `call/4` (`Grader.call(Solution,
+  made in the student VM. It expands to `student_call/4` (`Grader.student_call(Solution,
   :fib, [10])`), which also takes a computed function name; see it for the
   arguments, options and result.
   """
-  defmacro call(call, opts \\ []) do
+  defmacro student_call(call, opts \\ []) do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Grader.call(unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Grader.student_call(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Grader.call expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Grader.call/3 for a computed function)"
+              "Grader.student_call expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Grader.student_call/3 for a computed function)"
     end
   end
 
@@ -338,8 +363,8 @@ defmodule Grader do
   test fails the same way. The recorded VM failure takes precedence over
   any verdict the test awards.
   """
-  @spec call(module(), atom(), list(), keyword()) :: result()
-  def call(mod, fun, args, opts \\ [])
+  @spec student_call(module(), atom(), list(), keyword()) :: result()
+  def student_call(mod, fun, args, opts \\ [])
       when is_atom(mod) and is_atom(fun) and is_list(args) do
     {run, owner} = GraderContext.current!()
     opts = Keyword.validate!(opts, return: :value)
@@ -349,8 +374,8 @@ defmodule Grader do
   end
 
   @doc "Transfers (part of) a kept value, without running student code."
-  @spec fetch(Handle.t(), Shape.t()) :: result()
-  def fetch(%Handle{} = handle, shape \\ :value) do
+  @spec student_fetch(Handle.t(), Shape.t()) :: result()
+  def student_fetch(%Handle{} = handle, shape \\ :value) do
     {run, owner} = GraderContext.current!()
     Term.check_args!(handle, owner)
     shape = Shape.validate!(shape)
@@ -371,46 +396,46 @@ defmodule Grader do
   def transfer_structs(modules), do: Grader.Plan.transfer_structs(modules)
 
   @doc """
-  Like `call/2`, but returns the result's value, and finishes the test with
+  Like `student_call/2`, but returns the result's value, and finishes the test with
   zero credit unless the call succeeded, including from a child process
   belonging to the test:
 
-      count = Grader.call!(Solution.increment(pid))
+      count = Grader.student_call!(Solution.increment(pid))
 
   checks successful execution and binds the returned value. The default
   diagnostic says what the call did instead, e.g. "Solution.fib(-1)
   raised ArgumentError: negative". The test's fallback feedback takes
   precedence if specified. Assert on its value when the test needs to
-  check the answer as well as successful execution. Use `call/2` to
+  check the answer as well as successful execution. Use `student_call/2` to
   handle an unsuccessful call yourself.
   """
-  defmacro call!(call, opts \\ []) do
+  defmacro student_call!(call, opts \\ []) do
     case call do
       {{:., _, [mod, fun]}, _, args} when is_atom(fun) and is_list(args) ->
         quote do
-          Grader.call!(unquote(mod), unquote(fun), unquote(args), unquote(opts))
+          Grader.student_call!(unquote(mod), unquote(fun), unquote(args), unquote(opts))
         end
 
       _ ->
         raise ArgumentError,
-              "Grader.call! expects a remote call such as Solution.fib(10), got: " <>
-                "#{Macro.to_string(call)} (use Grader.call!/3 for a computed function)"
+              "Grader.student_call! expects a remote call such as Solution.fib(10), got: " <>
+                "#{Macro.to_string(call)} (use Grader.student_call!/3 for a computed function)"
     end
   end
 
-  @doc "Like `call/4`, but returns the result's value, or fails the test (see `call!/2`)."
-  @spec call!(module(), atom(), list(), keyword()) :: term()
-  def call!(mod, fun, args, opts \\ []) do
-    case call(mod, fun, args, opts) do
+  @doc "Like `student_call/4`, but returns the result's value, or fails the test (see `student_call!/2`)."
+  @spec student_call!(module(), atom(), list(), keyword()) :: term()
+  def student_call!(mod, fun, args, opts \\ []) do
+    case student_call(mod, fun, args, opts) do
       {:ok, value} -> value
       {:error, reason} -> fail_request(fn -> describe_call(mod, fun, args) end, reason)
     end
   end
 
-  @doc "Like `fetch/2`, but returns the value, or fails the test (see `call!/2`)."
-  @spec fetch!(Handle.t(), Shape.t()) :: term()
-  def fetch!(%Handle{} = handle, shape \\ :value) do
-    case fetch(handle, shape) do
+  @doc "Like `student_fetch/2`, but returns the value, or fails the test (see `student_call!/2`)."
+  @spec student_fetch!(Handle.t(), Shape.t()) :: term()
+  def student_fetch!(%Handle{} = handle, shape \\ :value) do
+    case student_fetch(handle, shape) do
       {:ok, value} -> value
       {:error, reason} -> fail_request(fn -> "fetching #{inspect(handle)}" end, reason)
     end

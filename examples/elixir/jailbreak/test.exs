@@ -1,6 +1,5 @@
-import Grader.Assertions
-require Grader
+use Grader
 
-Grader.test "Try me", max_score: 2, required: 2 do
-  if Grader.call!(Jailbreak.escape()), do: score(1, "Not quite"), else: fail()
+test "Try me", max_score: 2, required: 2 do
+  if student_call!(Jailbreak.escape()), do: score(1, "Not quite"), else: fail()
 end

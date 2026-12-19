@@ -1,5 +1,5 @@
 :- module(dp_swipl_grader,
-          [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2, rethrow_student/1,
+          [ student_call/1, student_call/2, student_fetch/2, student_fetch/3, detach/2, rethrow_student/1,
             start/1, start_result/1,
             body_status/2, flush_closes/0, drain_closes/1, first/1, resume/2, stop/0,
             student_exception_diagnostic/2 ]).
@@ -11,7 +11,7 @@
 :- use_module(grader_verdict, [action_verdict/2, finish_test/1, with_diagnostic/2]).
 
 :- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
-                  fetch(+, +, :), fetch_ignoring(+, +, :, +),
+                  student_fetch(+, +, :), student_fetch_ignoring(+, +, :, +),
                   with_vm_handler(0, +, +),
                   start(0), start_result(1), body_status(0, -).
 :- thread_local running_engine/1.
@@ -39,13 +39,13 @@ student_call_ignoring(Goal, QualifiedOptions, Ignored) :-
         ),
         Caller, VmHandler).
 
-fetch(Handle, Pattern) :-
-    fetch(Handle, Pattern, []).
+student_fetch(Handle, Pattern) :-
+    student_fetch(Handle, Pattern, []).
 
-fetch(Handle, Pattern, QualifiedOptions) :-
-    fetch_ignoring(Handle, Pattern, QualifiedOptions, []).
+student_fetch(Handle, Pattern, QualifiedOptions) :-
+    student_fetch_ignoring(Handle, Pattern, QualifiedOptions, []).
 
-fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
+student_fetch_ignoring(Handle, Pattern, QualifiedOptions, Ignored) :-
     handle_group(Handle, Slot, Group),
     Group = group(_, Snapshot, _),
     strip_module(QualifiedOptions, Caller, Options),

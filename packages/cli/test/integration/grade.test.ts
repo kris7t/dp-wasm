@@ -180,12 +180,12 @@ void describe(
             require Grader
 
             Grader.test "printing" do
-              {:ok, :ok} = Grader.call(Solution.print())
-              {:ok, :ok} = Grader.call(Solution.print())
+              {:ok, :ok} = Grader.student_call(Solution.print())
+              {:ok, :ok} = Grader.student_call(Solution.print())
             end
 
             Grader.test "overflow" do
-              {:error, :output_limit} = Grader.call(Solution.overflow())
+              {:error, :output_limit} = Grader.student_call(Solution.overflow())
             end
 
             Grader.test "quiet" do
@@ -225,7 +225,7 @@ void describe(
 
             Grader.test "fib" do
               {:error, {:raise, "UndefinedFunctionError", message}} =
-                Grader.call(Solution.fib(1))
+                Grader.student_call(Solution.fib(1))
 
               Grader.Assertions.fail(message)
             end
@@ -261,7 +261,7 @@ void describe(
         require Grader
 
         Grader.test "big" do
-          assert {:error, :protocol_error} = Grader.call(Solution.big())
+          assert {:error, :protocol_error} = Grader.student_call(Solution.big())
         end
         `,
       };
@@ -404,16 +404,15 @@ void describe(
         include: [],
         compileOnly: [reference],
         source: `
-        import ExUnit.Assertions
-        require Grader
+        use Grader
 
         IO.puts("planning")
 
         for n <- [1, 2, 3] do
           expected = Ref.double(n)
 
-          Grader.test "double(#{n})" do
-            assert {:ok, ^expected} = Grader.call(Solution.double(n))
+          test "double(#{n})" do
+            assert {:ok, ^expected} = student_call(Solution.double(n))
           end
         end
         `,
@@ -450,14 +449,16 @@ void describe(
         fileName: "lib/double_tests.ex",
         source: `
         defmodule DoubleTests do
+          use Grader
+
           defmacro test_all(name, inputs) do
             quote do
               for n <- unquote(inputs) do
                 expected = 2 * n
 
-                Grader.test "#{unquote(name)}(#{n})" do
-                  ExUnit.Assertions.assert {:ok, actual} = Grader.call(Solution.double(n))
-                  ExUnit.Assertions.assert actual == expected
+                test "#{unquote(name)}(#{n})" do
+                  assert {:ok, actual} = student_call(Solution.double(n))
+                  assert actual == expected
                 end
               end
             end
@@ -472,15 +473,14 @@ void describe(
         include: [macros],
         compileOnly: [],
         source: `
-        import ExUnit.Assertions
-        require Grader
+        use Grader
         require DoubleTests
 
         n = 5
         DoubleTests.test_all("double", [1, 2])
 
-        Grader.test "outer n" do
-          assert {:ok, 10} = Grader.call(Solution.double(n))
+        test "outer n" do
+          assert {:ok, 10} = student_call(Solution.double(n))
         end
         `,
       };
@@ -508,7 +508,7 @@ void describe(
       );
     });
 
-    void it("finishes a test with feedback when a call! or fetch! fails, including in children", async () => {
+    void it("finishes a test with feedback when a student_call! or student_fetch! fails, including in children", async () => {
       const grader = {
         kind: "source" as const,
         name: "bang",
@@ -516,55 +516,54 @@ void describe(
         include: [],
         compileOnly: [],
         source: `
-        import ExUnit.Assertions
-        require Grader
+        use Grader
 
-        Grader.test "returns the value" do
-          h = Grader.call!(Solution.pair(), return: {:value, :handle})
+        test "returns the value" do
+          h = student_call!(Solution.pair(), return: {:value, :handle})
           assert {1, handle} = h
-          assert Grader.fetch!(handle) == 2
+          assert student_fetch!(handle) == 2
         end
 
-        Grader.test "raises" do
-          assert :ok = Grader.call!(Solution.fail("bad input"))
+        test "raises" do
+          assert :ok = student_call!(Solution.fail("bad input"))
         end
 
-        Grader.test "throws" do
-          assert :ok = Grader.call!(Solution.toss())
+        test "throws" do
+          assert :ok = student_call!(Solution.toss())
         end
 
-        Grader.test "monitored child call" do
-          {pid, ref} = spawn_monitor(fn -> Grader.call!(Solution.toss()) end)
+        test "monitored child call" do
+          {pid, ref} = spawn_monitor(fn -> student_call!(Solution.toss()) end)
           receive do
             {:DOWN, ^ref, :process, ^pid, _} -> :ok
           end
         end
 
-        Grader.test "linked child call", feedback: "Child call failed." do
-          Task.async(fn -> Grader.call!(Solution, :fail, ["bad input"]) end)
+        test "linked child call", feedback: "Child call failed." do
+          Task.async(fn -> student_call!(Solution, :fail, ["bad input"]) end)
           |> Task.await(:infinity)
         end
 
-        Grader.test "monitored child fetch" do
-          handle = Grader.call!(Solution.pair(), return: :handle)
-          {pid, ref} = spawn_monitor(fn -> Grader.fetch!(handle, [:value]) end)
+        test "monitored child fetch" do
+          handle = student_call!(Solution.pair(), return: :handle)
+          {pid, ref} = spawn_monitor(fn -> student_fetch!(handle, [:value]) end)
           receive do
             {:DOWN, ^ref, :process, ^pid, _} -> :ok
           end
         end
 
-        Grader.test "silent fetch", feedback: nil do
-          handle = Grader.call!(Solution.pair(), return: :handle)
-          Grader.fetch!(handle, [:value])
+        test "silent fetch", feedback: nil do
+          handle = student_call!(Solution.pair(), return: :handle)
+          student_fetch!(handle, [:value])
         end
 
-        Grader.test "invalid shape", feedback: "Fallback" do
-          handle = Grader.call!(Solution.pair(), return: :handle)
-          Grader.fetch!(handle, :bad_shape)
+        test "invalid shape", feedback: "Fallback" do
+          handle = student_call!(Solution.pair(), return: :handle)
+          student_fetch!(handle, :bad_shape)
         end
 
-        Grader.test "child timeout", timeout: "200ms", feedback: "Too slow." do
-          Task.async(fn -> Grader.call!(Solution.hang()) end)
+        test "child timeout", timeout: "200ms", feedback: "Too slow." do
+          Task.async(fn -> student_call!(Solution.hang()) end)
           |> Task.await(:infinity)
         end
         `,
@@ -611,24 +610,23 @@ void describe(
     });
 
     void it("defines tests in a compile-only function, as if it were a macro", async () => {
-      // The body compiles into the script with the function's alias, local
-      // import and module attribute; the module itself stays compile-only.
+      // The body compiles into the script with the function's imports
+      // and module attribute; the module itself stays compile-only.
       const tests = {
         fileName: "lib/double_tests.ex",
         source: `
         defmodule DoubleTests do
-          require Grader
+          use Grader
           @factor 2
 
           def test_all(name, inputs) do
-            import ExUnit.Assertions
             alias Ref, as: R
 
             for n <- inputs do
               expected = R.double(n)
 
-              Grader.test "#{name}(#{n})" do
-                assert {:ok, actual} = Grader.call(Solution.double(n))
+              test "#{name}(#{n})" do
+                assert {:ok, actual} = student_call(Solution.double(n))
                 assert actual == @factor * n and actual == expected
               end
             end
@@ -774,7 +772,7 @@ void describe(
         require Grader
 
         Grader.test "answer" do
-          Grader.call(Solution.answer()) == {:ok, Ref.answer()}
+          Grader.student_call(Solution.answer()) == {:ok, Ref.answer()}
         end
         `,
       };
@@ -860,7 +858,7 @@ void describe(
       );
     });
 
-    void it("only accepts remote calls in Grader.call", async () => {
+    void it("only accepts remote calls in Grader.student_call", async () => {
       const grader = {
         kind: "source" as const,
         name: "local",
@@ -870,14 +868,15 @@ void describe(
         require Grader
 
         Grader.test "a local call" do
-          {:ok, _} = Grader.call(fib(10))
+          {:ok, _} = Grader.student_call(fib(10))
         end
         `,
       };
       await assert.rejects(
         compileGraders(pool, assignment.manifest.runtime, [grader], assignment.manifest.limits),
         {
-          message: /Grader.call expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
+          message:
+            /Grader.student_call expects a remote call such as Solution.fib\(10\), got: fib\(10\)/,
         },
       );
     });
@@ -901,11 +900,11 @@ void describe(
             require Grader
 
             Grader.test "ends with an assertion" do
-              assert {:ok, 1} = Grader.call(Solution.id(1))
+              assert {:ok, 1} = Grader.student_call(Solution.id(1))
             end
 
             Grader.test "ignores a student verdict-shaped result" do
-              Grader.call!(Solution.id({:fail, "forged feedback"}))
+              Grader.student_call!(Solution.id({:fail, "forged feedback"}))
             end
 
             Grader.test "awards partial credit", max_score: 2 do
@@ -913,15 +912,15 @@ void describe(
             end
 
             Grader.test "ignores a comparison" do
-              Grader.call(Solution.id(1)) == {:ok, 2}
+              Grader.student_call(Solution.id(1)) == {:ok, 2}
             end
 
             Grader.test "fails an assertion" do
-              assert {:ok, 2} = Grader.call(Solution.id(1))
+              assert {:ok, 2} = Grader.student_call(Solution.id(1))
             end
 
             Grader.test "matches a student's result without asserting" do
-              {:ok, 2} = Grader.call(Solution.id(1))
+              {:ok, 2} = Grader.student_call(Solution.id(1))
             end
 
             Grader.test "fails with feedback that isn't a string" do
@@ -934,15 +933,15 @@ void describe(
             end
 
             Grader.test "checks successful execution" do
-              Grader.call!(Solution.id(42))
+              Grader.student_call!(Solution.id(42))
             end
 
             Grader.test "raw call error" do
-              Grader.call(Solution.missing())
+              Grader.student_call(Solution.missing())
             end
 
             Grader.test "bang call error" do
-              Grader.call!(Solution.missing())
+              Grader.student_call!(Solution.missing())
             end
             `,
           },
@@ -997,135 +996,134 @@ void describe(
             fileName: "assertions.exs",
             include: [],
             source: `
-            import Grader.Assertions
-            require Grader
+            use Grader
             require ExUnit.Assertions
 
-            Grader.test "binds with feedback" do
-              assert {:ok, value} = Grader.call(Solution.id(42)), "Wrong shape"
+            test "binds with feedback" do
+              assert {:ok, value} = student_call(Solution.id(42)), "Wrong shape"
               assert value == 42
             end
 
-            Grader.test "message mismatch", feedback: "Fallback" do
-              assert {:ok, 2} = Grader.call(Solution.id(1)), "Wrong answer."
+            test "message mismatch", feedback: "Fallback" do
+              assert {:ok, 2} = student_call(Solution.id(1)), "Wrong answer."
               raise "unreachable"
             end
 
-            Grader.test "partial credit", max_score: 2, feedback: "Fallback" do
-              assert {:ok, 2} = Grader.call(Solution.id(1)), score(1, "First part correct.")
+            test "partial credit", max_score: 2, feedback: "Fallback" do
+              assert {:ok, 2} = student_call(Solution.id(1)), score(1, "First part correct.")
               raise "unreachable"
             end
 
-            Grader.test "partial credit diagnostic", max_score: 2 do
-              assert {:ok, 2} = Grader.call(Solution.id(1)), score(1)
+            test "partial credit diagnostic", max_score: 2 do
+              assert {:ok, 2} = student_call(Solution.id(1)), score(1)
             end
 
-            Grader.test "silent", feedback: "Fallback" do
-              refute match?({:ok, _}, Grader.call(Solution.id(42))), fail(nil)
+            test "silent", feedback: "Fallback" do
+              refute match?({:ok, _}, student_call(Solution.id(42))), fail(nil)
             end
 
-            Grader.test "receive binds" do
+            test "receive binds" do
               send(self(), {:answer, 42})
               assert_received {:answer, value}, "No answer"
               assert value == 42
             end
 
-            Grader.test "receive failure", max_score: 2 do
+            test "receive failure", max_score: 2 do
               assert_receive :answer, 0, score(1, "No message.")
             end
 
-            Grader.test "assert_raise action", max_score: 2 do
+            test "assert_raise action", max_score: 2 do
               assert_raise ArgumentError, fn -> :ok end, score(1, "No exception.")
             end
 
-            Grader.test "linked child verdict", max_score: 2, feedback: "Task failed." do
+            test "linked child verdict", max_score: 2, feedback: "Task failed." do
               Task.async(fn -> assert false, score(1) end)
               |> Task.await(:infinity)
               raise "unreachable"
             end
 
-            Grader.test "unlinked child verdict" do
+            test "unlinked child verdict" do
               spawn(fn -> assert false, "Child failed." end)
               receive do
                 :unreachable -> :ok
               end
             end
 
-            Grader.test "nested assertion" do
+            test "nested assertion" do
               assert ExUnit.Assertions.assert(false), {:score, 1, "Wrong feedback"}
             end
 
-            Grader.test "grader error", feedback: "Fallback" do
+            test "grader error", feedback: "Fallback" do
               assert raise("grader bug"), {:score, 1}
             end
 
-            Grader.test "early verdict", max_score: 2 do
-              Grader.finish_test({:score, 1, "Done."})
+            test "early verdict", max_score: 2 do
+              finish_test({:score, 1, "Done."})
               raise "unreachable"
             end
 
-            Grader.test "full score feedback", max_score: 2, feedback: "Fallback" do
+            test "full score feedback", max_score: 2, feedback: "Fallback" do
               assert false, {:score, 2, "Full credit."}
             end
 
-            Grader.test "student timeout", timeout: "200ms", max_score: 2, feedback: "Fallback" do
-              assert {:ok, _} = Grader.call(Solution.hang()), {:score, 1, "Too slow."}
+            test "student timeout", timeout: "200ms", max_score: 2, feedback: "Fallback" do
+              assert {:ok, _} = student_call(Solution.hang()), {:score, 1, "Too slow."}
             end
 
-            Grader.test "next test", feedback: "Fallback" do
-              assert {:ok, 42} = Grader.call(Solution.id(42))
+            test "next test", feedback: "Fallback" do
+              assert {:ok, 42} = student_call(Solution.id(42))
             end
 
-            Grader.test "silent partial credit", max_score: 2, feedback: "Fallback" do
+            test "silent partial credit", max_score: 2, feedback: "Fallback" do
               assert false, score(1, nil)
             end
 
-            Grader.test "assertion fallback", feedback: "Default feedback." do
+            test "assertion fallback", feedback: "Default feedback." do
               assert false
             end
 
-            Grader.test "no default diagnostic", feedback: nil do
+            test "no default diagnostic", feedback: nil do
               assert false
             end
 
-            Grader.test "score fallback", max_score: 2, feedback: "Partial credit." do
+            test "score fallback", max_score: 2, feedback: "Partial credit." do
               score(1)
             end
 
-            Grader.test "rounded full score", max_score: 2, feedback: "Fallback" do
+            test "rounded full score", max_score: 2, feedback: "Fallback" do
               score(1.9999999)
             end
 
-            Grader.test "pass helper", feedback: "Fallback" do
+            test "pass helper", feedback: "Fallback" do
               pass()
               raise "unreachable"
             end
 
-            Grader.test "failure helper", feedback: "Failed." do
+            test "failure helper", feedback: "Failed." do
               fail()
               raise "unreachable"
             end
 
-            Grader.test "timeout fallback", timeout: "200ms", feedback: "Timed out." do
-              Grader.call(Solution.hang())
+            test "timeout fallback", timeout: "200ms", feedback: "Timed out." do
+              student_call(Solution.hang())
             end
 
-            Grader.test "delta diagnostic", max_score: 2 do
+            test "delta diagnostic", max_score: 2 do
               assert_in_delta 1, 2, 0.1, score(1)
             end
 
-            Grader.test "exception message diagnostic", max_score: 2 do
+            test "exception message diagnostic", max_score: 2 do
               assert_raise ArgumentError, "expected", fn -> raise ArgumentError, "other" end, score(1)
             end
 
-            Grader.test "successful actions are skipped" do
+            test "successful actions are skipped" do
               assert_in_delta 1, 1, 0.1, fail("Unexpected failure.")
               refute_in_delta 1, 2, 0.1, fail("Unexpected failure.")
               assert_raise ArgumentError, fn -> raise ArgumentError end, fail("Unexpected failure.")
               assert_raise ArgumentError, "expected", fn -> raise ArgumentError, "expected" end, fail("Unexpected failure.")
             end
 
-            Grader.test "diagnostic scope is restored", max_score: 2 do
+            test "diagnostic scope is restored", max_score: 2 do
               try do
                 assert false, score(1)
               catch
@@ -1134,23 +1132,23 @@ void describe(
               score(1)
             end
 
-            Grader.test "failure action diagnostic" do
+            test "failure action diagnostic" do
               assert false, fail()
             end
 
-            Grader.test "huge positive score", max_score: 2, feedback: "Fallback" do
+            test "huge positive score", max_score: 2, feedback: "Fallback" do
               score(Integer.pow(10, 400), "Full credit.")
             end
 
-            Grader.test "huge negative score", max_score: 2, feedback: "Fallback" do
+            test "huge negative score", max_score: 2, feedback: "Fallback" do
               score(-Integer.pow(10, 400))
             end
 
-            Grader.test "largest test maximum", max_score: 1000000 do
+            test "largest test maximum", max_score: 1000000 do
               score(Integer.pow(10, 400))
             end
 
-            Grader.test "large finite float", max_score: 2 do
+            test "large finite float", max_score: 2 do
               score(1.0e300)
             end
             `,
@@ -1252,8 +1250,8 @@ void describe(
             defmodule Helpers do
               require Grader
 
-              def keep(value), do: Grader.call!(Solution.id(value), return: :handle)
-              def read(handle), do: Grader.fetch!(handle)
+              def keep(value), do: Grader.student_call!(Solution.id(value), return: :handle)
+              def read(handle), do: Grader.student_fetch!(handle)
             end
 
             import ExUnit.Assertions
@@ -1276,7 +1274,7 @@ void describe(
                 Process.sleep(:infinity)
               end)
               assert_receive {:ready, supervisor}, 1000
-              stream = Grader.call!(Solution.id([1, 2]), return: {:stream, :value})
+              stream = Grader.student_call!(Solution.id([1, 2]), return: {:stream, :value})
               :persistent_term.put(:previous_test, {supervisor, child, Helpers.keep(:old), stream})
             end
 
@@ -1423,11 +1421,11 @@ void describe(
         require Grader
 
         Grader.test "leaves state behind" do
-          assert :ok = Grader.call!(Solution.leave())
+          assert :ok = Grader.student_call!(Solution.leave())
         end
 
         Grader.test "looks for it" do
-          assert ${expected} = Grader.call!(Solution.found())
+          assert ${expected} = Grader.student_call!(Solution.found())
         end
         `,
       });
@@ -1488,11 +1486,11 @@ void describe(
             require Grader
 
             Grader.test "starts an application" do
-              assert :ok = Grader.call!(Solution.start())
+              assert :ok = Grader.student_call!(Solution.start())
             end
 
             Grader.test "runs in a fresh VM" do
-              refute Grader.call!(Solution.running())
+              refute Grader.student_call!(Solution.running())
             end
             `,
           },
@@ -1522,7 +1520,7 @@ void describe(
         { length: 6 },
         (_, i) => `
         Grader.test "round ${String(i + 1)}" do
-          assert 3_000_000 = Grader.call!(Solution.build(3_000_000))
+          assert 3_000_000 = Grader.student_call!(Solution.build(3_000_000))
         end
         `,
       );
@@ -1555,11 +1553,11 @@ void describe(
         require Grader
 
         Grader.test "zero-point gate", max_score: 0, required: true do
-          assert {:ok, 2} = Grader.call(Solution.id(1))
+          assert {:ok, 2} = Grader.student_call(Solution.id(1))
         end
 
         Grader.test "zero-point pass", max_score: 0 do
-          assert {:ok, 1} = Grader.call(Solution.id(1))
+          assert {:ok, 1} = Grader.student_call(Solution.id(1))
         end
 
         Grader.test "partial is enough", max_score: 4, required: 2 do
@@ -1744,7 +1742,7 @@ void describe(
 
                   defmacro assert_id(x) do
                     quote do
-                      assert unquote(x) == Grader.call!(Solution.id(unquote(x)))
+                      assert unquote(x) == Grader.student_call!(Solution.id(unquote(x)))
                     end
                   end
                 end
@@ -1758,11 +1756,11 @@ void describe(
             require Imports
 
             Grader.test "aliased" do
-              A.assert 1 == Grader.call!(Solution.id(1))
+              A.assert 1 == Grader.student_call!(Solution.id(1))
             end
 
             Grader.test "piped" do
-              Grader.call!(Solution.id(1)) |> A.assert()
+              Grader.student_call!(Solution.id(1)) |> A.assert()
             end
 
             Grader.test "in a helper" do
@@ -1770,17 +1768,17 @@ void describe(
             end
 
             Grader.test "in a helper that imports" do
-              Imports.assert_true(1 == Grader.call!(Solution.id(1)))
+              Imports.assert_true(1 == Grader.student_call!(Solution.id(1)))
             end
 
             Grader.test "imported in the body" do
               import ExUnit.Assertions
-              assert 1 == Grader.call!(Solution.id(1))
+              assert 1 == Grader.student_call!(Solution.id(1))
             end
 
             Grader.test "aliased in the body" do
               require ExUnit.Assertions, as: B
-              B.assert 1 == Grader.call!(Solution.id(1))
+              B.assert 1 == Grader.student_call!(Solution.id(1))
             end
             `,
           },
@@ -1815,7 +1813,7 @@ void describe(
 
             Grader.test "a fun in the arguments" do
               secret = 42
-              {:ok, _} = Grader.call(Solution.id(%{check: fn x -> x == secret end}))
+              {:ok, _} = Grader.student_call(Solution.id(%{check: fn x -> x == secret end}))
             end
             `,
           },
@@ -1876,33 +1874,32 @@ void describe(
               },
             ],
             source: `
-            import ExUnit.Assertions
-            require Grader
+            use Grader
 
-            Grader.transfer_structs([Point])
+            transfer_structs([Point])
 
-            Grader.test "structs" do
-              assert {:ok, set} = Grader.call(Solution.set())
+            test "structs" do
+              assert {:ok, set} = student_call(Solution.set())
               assert set == MapSet.new([1, 2])
-              assert {:ok, 2} == Grader.call(Solution.size(set))
-              assert {:ok, ~D[2026-12-05]} == Grader.call(Solution.date())
-              assert {:ok, 1..3//1} == Grader.call(Solution.range())
+              assert {:ok, 2} == student_call(Solution.size(set))
+              assert {:ok, ~D[2026-12-05]} == student_call(Solution.date())
+              assert {:ok, 1..3//1} == student_call(Solution.range())
 
               assert {:ok, %{~D[2026-12-05] => 1}} ==
-                       Grader.call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
+                       student_call(Solution.by_date(), return: %{~D[2026-12-05] => :value})
 
-              assert {:ok, %Point{x: 1, y: 2}} == Grader.call(Solution.point())
+              assert {:ok, %Point{x: 1, y: 2}} == student_call(Solution.point())
               assert {:ok, %{__struct__: %Grader.UnknownAtom{}} = state} =
-                       Grader.call(Solution.state())
+                       student_call(Solution.state())
 
               refute is_struct(state)
               assert inspect(state.__struct__) == "#Grader.UnknownAtom<Solution.State>"
             end
 
             for fun <- [:bad_range, :line, :bad_point, :exception] do
-              Grader.test Atom.to_string(fun) do
-                assert {:error, :protocol_error} = Grader.call(Solution, fun, [])
-                assert {:error, :protocol_error} = Grader.call(Solution.point())
+              test Atom.to_string(fun) do
+                assert {:error, :protocol_error} = student_call(Solution, fun, [])
+                assert {:error, :protocol_error} = student_call(Solution.point())
                 Grader.Assertions.fail("Cannot transfer the value.")
               end
             end
@@ -2046,34 +2043,34 @@ void describe(
             require Grader
 
             Grader.test "valid reply" do
-              assert {:ok, :ok} = Grader.call(Solution.install())
-              assert {:ok, [:ok, %Grader.Handle{id: 1}]} = Grader.call(Solution.fine())
+              assert {:ok, :ok} = Grader.student_call(Solution.install())
+              assert {:ok, [:ok, %Grader.Handle{id: 1}]} = Grader.student_call(Solution.fine())
 
               # A key that wouldn't arrive back as it was sent.
               assert_raise ArgumentError, ~r/invalid shape/, fn ->
-                Grader.call(Solution.fine(), return: %{make_ref() => :value})
+                Grader.student_call(Solution.fine(), return: %{make_ref() => :value})
               end
             end
 
             for fun <- ~w(${forged.join(" ")})a do
               Grader.test "#{fun}" do
-                assert {:ok, :ok} = Grader.call(Solution.install())
-                assert {:error, :protocol_error} = Grader.call(Solution, fun, [])
+                assert {:ok, :ok} = Grader.student_call(Solution.install())
+                assert {:error, :protocol_error} = Grader.student_call(Solution, fun, [])
                 # The student VM is gone.
-                assert {:error, :protocol_error} = Grader.call(Solution.fine())
+                assert {:error, :protocol_error} = Grader.student_call(Solution.fine())
                 Grader.Assertions.fail("rejected")
               end
             end
 
             Grader.test "too_deep" do
-              assert {:ok, :ok} = Grader.call(Solution.install())
-              assert {:error, :protocol_error} = Grader.call(Solution.too_deep())
+              assert {:ok, :ok} = Grader.student_call(Solution.install())
+              assert {:error, :protocol_error} = Grader.student_call(Solution.too_deep())
               Grader.Assertions.fail("rejected")
             end
 
             Grader.test "stream item" do
-              assert {:ok, :ok} = Grader.call(Solution.install())
-              assert {:ok, items} = Grader.call(Solution.stream(), return: {:stream, :value})
+              assert {:ok, :ok} = Grader.student_call(Solution.install())
+              assert {:ok, items} = Grader.student_call(Solution.stream(), return: {:stream, :value})
               error = assert_raise Grader.StreamError, fn -> Enum.to_list(items) end
               assert error.reason == :protocol_error
               Grader.Assertions.fail("rejected")
@@ -2141,29 +2138,28 @@ void describe(
             fileName: "lazy.exs",
             include: [],
             source: `
-            import ExUnit.Assertions
-            require Grader
+            use Grader
 
-            Grader.test "lazy enumeration" do
-              {:ok, handle} = Grader.call(Solution.items(), return: :handle)
-              {:ok, %{items: items}} = Grader.fetch(handle, %{items: {:stream, {:value, :handle}}})
-              assert {:ok, {0, 0}} = Grader.call(Solution.counts())
+            test "lazy enumeration" do
+              {:ok, handle} = student_call(Solution.items(), return: :handle)
+              {:ok, %{items: items}} = student_fetch(handle, %{items: {:stream, {:value, :handle}}})
+              assert {:ok, {0, 0}} = student_call(Solution.counts())
 
               assert [{0, kept}] = Enum.take(items, 1)
-              assert {:ok, {:kept, 0}} = Grader.fetch(kept)
-              assert {:ok, {1, 1}} = Grader.call(Solution.counts())
+              assert {:ok, {:kept, 0}} = student_fetch(kept)
+              assert {:ok, {1, 1}} = student_call(Solution.counts())
 
               assert Enum.map(items, &elem(&1, 0)) == [0, 1, 2]
-              assert {:ok, {4, 2}} = Grader.call(Solution.counts())
+              assert {:ok, {4, 2}} = student_call(Solution.counts())
 
-              {:ok, %{items: invalid}} = Grader.fetch(handle, %{items: {:stream, [:value]}})
+              {:ok, %{items: invalid}} = student_fetch(handle, %{items: {:stream, [:value]}})
               error = assert_raise Grader.StreamError, fn -> Enum.to_list(invalid) end
               assert {:shape_mismatch, _} = error.reason
-              assert {:ok, {5, 3}} = Grader.call(Solution.counts())
+              assert {:ok, {5, 3}} = student_call(Solution.counts())
             end
 
-            Grader.test "student budget", timeout: "850ms" do
-              {:ok, items} = Grader.call(Solution.slow_items(), return: {:stream, :value})
+            test "student budget", timeout: "850ms" do
+              {:ok, items} = student_call(Solution.slow_items(), return: {:stream, :value})
               Process.sleep(950)
               assert Enum.take(items, 1) == [1]
               error = assert_raise Grader.StreamError, fn -> Enum.take(items, 1) end
@@ -2171,12 +2167,12 @@ void describe(
               Grader.Assertions.fail("observed cumulative stream timeout")
             end
 
-            Grader.test "stalled grader", grader_timeout: "1.5s" do
+            test "stalled grader", grader_timeout: "1.5s" do
               IO.puts("grader started")
               Process.sleep(:infinity)
             end
 
-            Grader.test "after a stalled grader" do
+            test "after a stalled grader" do
               :ok
             end
             `,

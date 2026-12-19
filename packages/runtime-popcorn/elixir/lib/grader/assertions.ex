@@ -2,7 +2,7 @@ defmodule Grader.Assertions do
   @moduledoc """
   ExUnit-style assertions for grader scripts.
 
-  Import this module in place of `ExUnit.Assertions`. Assertions support
+  `use Grader` imports this module. Assertions support
   the usual message argument and additionally accept a grader verdict, such
   as `{:score, 1, "The first part is correct."}` or `{:fail, nil}`.
   The action may also call a verdict helper, for example `score(1)`.
@@ -11,7 +11,7 @@ defmodule Grader.Assertions do
   Successful matching assertions bind variables in the caller's scope,
   including assertions with a message or verdict.
 
-      assert {:ok, answer} = Grader.call(Solution.solve(input)), "No answer"
+      assert {:ok, answer} = Grader.student_call(Solution.solve(input)), "No answer"
       assert answer == expected, score(1, "Incorrect answer")
 
   Within a test, a failed assertion finishes the test with the chosen

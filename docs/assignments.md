@@ -106,35 +106,38 @@ helper and Landlock (see the [README](../README.md#sandboxing-outside-docker)).
 ## Elixir graders
 
 ```elixir
-import Grader.Assertions
-require Grader
+use Grader
 
 # The top level runs once, when the grader is compiled; test bodies run for
 # each submission, with the values of the variables they use captured.
 for n <- [0, 1, 20] do
   expected = FibReference.fib(n) # a compile-only reference solution
 
-  Grader.test "fib(#{n})" do
-    assert ^expected = Grader.call!(Solution.fib(n))
+  test "fib(#{n})" do
+    assert ^expected = student_call!(Solution.fib(n))
   end
 end
 
-Grader.test "stack keeps its state", max_score: 2, timeout: "500ms" do
-  # call! fails the test unless the call succeeds.
-  s = Grader.call!(Solution.new_stack(), return: :handle)
-  s = Grader.call!(Solution.push(s, 1), return: :handle)
-  s = Grader.call!(Solution.push(s, 2), return: :handle)
+test "stack keeps its state", max_score: 2, timeout: "500ms" do
+  # student_call! fails the test unless the call succeeds.
+  s = student_call!(Solution.new_stack(), return: :handle)
+  s = student_call!(Solution.push(s, 1), return: :handle)
+  s = student_call!(Solution.push(s, 2), return: :handle)
   # Keep the second element of the result in the student VM.
-  assert {2, _s} = Grader.call!(Solution.pop(s), return: {:value, :handle})
+  assert {2, _s} = student_call!(Solution.pop(s), return: {:value, :handle})
 end
 
-Grader.test "naturals is a lazy stream" do
-  naturals = Grader.call!(Solution.naturals(), return: {:stream, :value})
+test "naturals is a lazy stream" do
+  naturals = student_call!(Solution.naturals(), return: {:stream, :value})
   assert Enum.take(naturals, 3) == [0, 1, 2]
 end
 ```
 
 ### Scripts and tests
+
+`use Grader` imports the test macro, student operations, struct registration,
+and grading assertions and verdict helpers. The same setup works in
+included modules and compile-only test generators.
 
 A grader script is a module body. Its top level runs once, when the grader is
 compiled, without a submission: it can compute test inputs and expected
@@ -143,7 +146,7 @@ student VM. Compile-only modules aren't part of the compiled grader, so a
 public grader contains the expected answers its tests need but not the
 reference solution; a run-time call into them is a compile error.
 
-`Grader.test name, opts do body end` registers a test. It works in loops
+`test name, opts do body end` registers a test. It works in loops
 and other top-level expressions, and in macros and functions the top level
 calls, e.g. from a compile-only file. The body runs for each submission, with
 the variables it uses captured at registration; these and the options must be
@@ -161,19 +164,19 @@ Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
 
 ### Calling the submission
 
-- **`Grader.call(Solution.fun(args), opts)`** calls the submission in the
+- **`student_call(Solution.fun(args), opts)`** calls the submission in the
   test's student VM and returns `{:ok, value}` or `{:error, reason}`.
-  `Grader.call(mod, fun, args, opts)` takes a computed function. Arguments
+  `student_call(mod, fun, args, opts)` takes a computed function. Arguments
   are data and handles of the same test; funs are rejected, because the
   submission could read their code and captured variables.
 - **`return:`** is the result's shape (below), `:value` by default.
-- **`Grader.fetch(handle, shape)`** transfers a kept value later, without
+- **`student_fetch(handle, shape)`** transfers a kept value later, without
   running student code.
-- **`Grader.call!` and `Grader.fetch!`** return the value, or finish the test
+- **`student_call!` and `student_fetch!`** return the value, or finish the test
   with zero credit, including from a child process belonging to the test.
   They use the test's fallback feedback or a diagnostic describing the
   operation, e.g. `Solution.fib(-1) raised ArgumentError: negative`.
-  Use `call` or `fetch` to handle the tagged result yourself.
+  Use `student_call` or `student_fetch` to handle the tagged result yourself.
 
 The error reason is one of `{:raise, "ArgumentError", message}`,
 `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`,
@@ -226,7 +229,7 @@ Values transferred as data are decoded safely:
 - Pids, references, ports and funs become handles.
 - Structs are restored only for `MapSet`, `Range`, `Date`, `Time`,
   `NaiveDateTime` and `DateTime` (ISO calendar) with valid fields, and for
-  structs the grader script lists with `Grader.transfer_structs/1`, and only
+  structs the grader script lists with `transfer_structs/1`, and only
   with exactly their keys. Other structs of known modules and structs with
   invalid fields cause a terminal `:protocol_error`. Structs whose modules
   the grader doesn't know arrive as plain maps.
@@ -234,7 +237,7 @@ Values transferred as data are decoded safely:
   deep; a larger one fails the call with `:protocol_error`, with a detail
   that says so.
 
-`Grader.transfer_structs([Point])` at the top level of a grader script lets
+`transfer_structs([Point])` at the top level of a grader script lets
 transferred values contain `%Point{}`, defined in the grader script or an
 included file. Only the keys are checked: the fields hold whatever the
 submission put in them, and the grader VM runs the struct's protocol
@@ -247,14 +250,14 @@ A test that completes normally earns full credit. Its last expression's
 value is discarded. A failed assertion or a failing student stream scores
 zero by default.
 
-Import `Grader.Assertions` for the ExUnit-style assertion API with grading
+The ExUnit-style assertions imported by `use Grader` support grading
 actions. The usual one-argument assertions and refutations work as in
 ExUnit. Match assertions with a message or verdict also preserve bindings.
 For example:
 
 ```elixir
-Grader.test "solve and validate", max_score: 2 do
-  assert {:ok, solution} = Grader.call(Solution.solve(input)), "Could not solve."
+test "solve and validate", max_score: 2 do
+  assert {:ok, solution} = student_call(Solution.solve(input)), "Could not solve."
   assert valid_structure?(solution), score(1, "Invalid structure.")
   assert solution == expected
 end
@@ -274,11 +277,11 @@ remains available.
 
 `pass()`, `fail()`, `fail(feedback)`, `score(points)` and
 `score(points, feedback)` from `Grader.Assertions` finish the test
-immediately. `Grader.finish_test(verdict)` accepts the terms `:pass`,
+immediately. `finish_test(verdict)` accepts the terms `:pass`,
 `:fail`, `{:fail, feedback}`, `{:score, points}` and
 `{:score, points, feedback}` directly. Grading assertions, unsuccessful
-`call!` and `fetch!` operations, and early verdicts also finish the test
-from child processes belonging to it. The first verdict received by the
+`student_call!` and `student_fetch!` operations, and early verdicts also
+finish the test from child processes belonging to it. The first verdict received by the
 runner decides the test, and the runner stops the test's execution process
 when a child finishes it.
 Terminal student VM failures keep their recorded status and zero score.
@@ -310,11 +313,11 @@ score of zero. The test's detail says where in the grader it happened.
 `dp-grade` flags grader errors for review.
 
 So check what the student VM returns with assertions:
-`assert 55 = Grader.call!(Solution.fib(10))`. A bare match would raise
+`assert 55 = student_call!(Solution.fib(10))`. A bare match would raise
 `MatchError` when a submission returns something else, which reads as a
-mistake in the grader. A test that only calls `Grader.call!` checks
+mistake in the grader. A test that only calls `student_call!` checks
 successful execution. Use an assertion or a branch on the tagged result
-from `Grader.call` and `Grader.fetch` to check the returned answer.
+from `student_call` and `student_fetch` to check the returned answer.
 
 Award marks only for behaviour the grader observes through calls, never for
 what the student VM claims about the submission.
@@ -474,7 +477,7 @@ an unsupported, oversized or malformed reply, the host stops it and records
 a timeout or crash with zero credit. The grader can still provide feedback
 within its own time budget.
 
-Both `student_call/2` and `fetch/3` accept `on_vm_failure(Reason, Action)`
+Both `student_call/2` and `student_fetch/3` accept `on_vm_failure(Reason, Action)`
 with the same action syntax as `on_exception`. The reason is one of
 `timeout`, `crashed`, `output_limit` or `protocol_error`.
 `on_vm_failure(Action)` handles any of these reasons. Without a matching
@@ -510,14 +513,15 @@ handle these exceptions.
 
 Use `handle(Variable)` in `student_call/2` to keep a term in the student VM.
 This lets you query and refine a term with CLP(FD) constraints across calls.
-`fetch(Handle, Pattern)` matches the held term and binds the pattern variables.
-Use `fetch/3` with `handle(Variable)` to keep a matching subterm. Bare `_`
+`student_fetch(Handle, Pattern)` matches the held term and binds the pattern
+variables. Use `student_fetch/3` with `handle(Variable)` to keep a matching
+subterm. Bare `_`
 in a source-written call matches without transferring a value.
 
 ```prolog
 test(first_field, [true(Key == k)]) :-
     student_call(make_pair(Pair), [handle(Pair)]),
-    fetch(Pair, pair(Key, _)).
+    student_fetch(Pair, pair(Key, _)).
 ```
 
 Handles follow refinements on the current grader branch. Backtracking

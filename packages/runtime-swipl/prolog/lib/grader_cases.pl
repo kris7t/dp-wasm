@@ -48,7 +48,7 @@ renamed_import(as(_, _)).
 
 import_grader(Module) :-
     maplist(Module:import,
-            [grader:student_call/1, grader:student_call/2, grader:fetch/2, grader:fetch/3,
+            [grader:student_call/1, grader:student_call/2, grader:student_fetch/2, grader:student_fetch/3,
              grader:detach/2, grader:rethrow_student/1, grader:finish_test/1, grader:pass/0,
              grader:fail_test/0, grader:fail_test/1, grader:score/1, grader:score/2,
              grader:require/1, grader:require/2]).
