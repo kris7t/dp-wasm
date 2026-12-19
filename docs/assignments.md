@@ -373,6 +373,13 @@ goal runs as written and gives the result of the requirement. For example,
 `require(find_key(Pair, Key), Key = fallback)` binds the default key if
 `find_key/2` fails.
 
+A bare `score(Points)` or `fail_test` called during a failure action
+inherits the diagnostic of the failed check, including through a helper
+predicate. Explicit feedback, including `none`, takes precedence, followed
+by the test's `feedback(...)` option. Nested failure actions use the
+innermost diagnostic. When an action returns a solution, subsequent
+goals run with the enclosing diagnostic again.
+
 ```prolog
 test(pair, [max_score(2)]) :-
     student_call(make_pair(Pair)),
@@ -402,13 +409,14 @@ goal. Use `[fail]` to test for that outcome.
 Both `student_call/2` and `fetch/3` accept these options for exceptions
 returned by the operation, including term transfer errors.
 
-| Option                               | Effect                                                         |
-| ------------------------------------ | -------------------------------------------------------------- |
-| `on_exception("Invalid slot.")`      | Finish with zero and the supplied feedback.                    |
-| `on_exception(fail)`                 | Finish with zero and use the test's fallback feedback, if set. |
-| `on_exception(fail(none))`           | Finish with zero and omit feedback.                            |
-| `on_exception(score(1, "Feedback"))` | Finish with one point and the supplied feedback.               |
-| `on_exception(pass)`                 | Finish with full credit.                                       |
+| Option                               | Effect                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `on_exception("Invalid slot.")`      | Finish with zero and the supplied feedback.                                  |
+| `on_exception(fail)`                 | Finish with zero and use fallback feedback or the exception diagnostic.      |
+| `on_exception(fail(none))`           | Finish with zero and omit feedback.                                          |
+| `on_exception(score(1))`             | Finish with one point and use fallback feedback or the exception diagnostic. |
+| `on_exception(score(1, "Feedback"))` | Finish with one point and the supplied feedback.                             |
+| `on_exception(pass)`                 | Finish with full credit.                                                     |
 
 `on_exception(Action)` is shorthand for `on_exception(_, Action)`. Both
 forms accept a verdict, a feedback string, or a grader goal. A string acts
@@ -426,8 +434,10 @@ test(reject_invalid_slot, []) :-
 
 Use `on_exception(Exception, handle_error(Exception))` to give a grader
 helper the entire exception. The success or failure of a handler goal becomes
-the call's result. If the handler raises its own uncaught exception, the test
-reports a grader error. A handler can explicitly forward the original
+the call's result. A `fail_test` or `score(Points)` verdict from the handler
+or a helper it calls inherits the student exception's diagnostic, with the
+same feedback precedence as `require/2`. An uncaught exception raised by the
+handler produces a grader error. A handler can explicitly forward the original
 exception with `rethrow_student(Exception)` to retain student attribution.
 Direct `catch/3` also works. Catch specific exceptions so errors from your
 own checks can reach the grader. A catch-all can intercept both grader errors

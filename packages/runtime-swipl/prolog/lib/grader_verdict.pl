@@ -2,12 +2,13 @@
           [ finish_test/1, pass/0, fail_test/0, fail_test/1,
             score/1, score/2, require/1, require/2,
             with_verdict_context/2, test_exit/4, explicit_verdict/4,
-            feedback_value/2, action_verdict/2 ]).
+            feedback_value/2, action_verdict/2, with_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io, [term_preview/2]).
 
-:- meta_predicate require(0), require(0, :), with_verdict_context(+, 0).
+:- meta_predicate require(0), require(0, :), with_verdict_context(+, 0),
+                  with_diagnostic(+, 0).
 
 pass :- finish_test(pass).
 fail_test :- finish_test(fail).
@@ -21,12 +22,14 @@ require(Goal) :-
 require(Goal, QualifiedAction) :-
     (   call(Goal)
     *-> true
-    ;   action_verdict(QualifiedAction, Verdict)
-    ->  strip_module(Goal, _, Check),
+    ;   strip_module(Goal, _, Check),
         term_preview(Check, Text),
         format(string(Diagnostic), 'The check ~s failed.', [Text]),
-        finish_test(Verdict, Diagnostic)
-    ;   call(QualifiedAction)
+        with_diagnostic(Diagnostic,
+            (   action_verdict(QualifiedAction, Verdict)
+            ->  finish_test(Verdict)
+            ;   call(QualifiedAction)
+            ))
     ).
 
 action_verdict(QualifiedAction, Verdict) :-
@@ -39,12 +42,28 @@ action_verdict(QualifiedAction, Verdict) :-
         Verdict = Action
     ).
 
-finish_test(Term) :-
-    finish_test(Term, @(null)).
+% Restore the enclosing diagnostic on each successful answer. Backtracking
+% into the action undoes that restoration, and unwinding the entire action
+% (on failure or exception) undoes the installation as well.
+with_diagnostic(Diagnostic, Goal) :-
+    current_diagnostic(Previous),
+    b_setval(dp_swipl_diagnostic, Diagnostic),
+    call(Goal),
+    b_setval(dp_swipl_diagnostic, Previous).
 
-finish_test(Term, Diagnostic) :-
+current_diagnostic(Diagnostic) :-
+    (   nb_current(dp_swipl_diagnostic, Diagnostic)
+    ->  true
+    ;   Diagnostic = @(null)
+    ).
+
+finish_test(Term) :-
     (   nb_current(dp_swipl_verdict_context, context(Token, Max))
     ->  explicit_verdict(Term, Max, Verdict, Feedback),
+        (   Feedback == @(null), Verdict \== ["pass"]
+        ->  current_diagnostic(Diagnostic)
+        ;   Diagnostic = @(null)
+        ),
         throw('$dp_swipl_finished'(Token, Verdict, Feedback, Diagnostic))
     ;   throw(error(permission_error(finish, test, Term), _))
     ).

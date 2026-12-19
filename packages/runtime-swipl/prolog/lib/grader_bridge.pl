@@ -1,13 +1,14 @@
 :- module(dp_swipl_grader,
           [ student_call/1, student_call/2, fetch/2, fetch/3, detach/2, rethrow_student/1,
             start/1, start_result/1,
-            body_status/2, flush_closes/0, drain_closes/1, first/1, resume/2, stop/0 ]).
+            body_status/2, flush_closes/0, drain_closes/1, first/1, resume/2, stop/0,
+            student_exception_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles).
-:- use_module(grader_verdict, [action_verdict/2, finish_test/1]).
+:- use_module(grader_verdict, [action_verdict/2, finish_test/1, with_diagnostic/2]).
 
 :- meta_predicate student_call(+, :), student_call_ignoring(+, :, +),
                   fetch(+, +, :), fetch_ignoring(+, +, :, +),
@@ -159,9 +160,14 @@ terminal_answer(Reply, Id, Selected, Groups, Module, Handler) :-
 
 handle_exception(Handler, Module, Exception) :-
     (   matching_handler(Handler, Exception, Goal)
-    ->  call(Module:Goal)
+    ->  student_exception_diagnostic(Exception, Diagnostic),
+        with_diagnostic(Diagnostic, Module:Goal)
     ;   throw_student(Exception)
     ).
+
+student_exception_diagnostic(Exception, Diagnostic) :-
+    term_preview(Exception, Text),
+    format(string(Diagnostic), 'The student call threw ~s.', [Text]).
 
 matching_handler(handler(Pattern, Goal), Reason, Goal) :-
     subsumes_term(Pattern, Reason),

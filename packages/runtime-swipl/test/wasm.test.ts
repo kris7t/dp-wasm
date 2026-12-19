@@ -431,7 +431,7 @@ void describe("SWI-Prolog Wasm", () => {
       ],
       [
         "test(exception_fail, [fail]) :- student_call(raises, [on_exception(fail)]).",
-        verdict({ kind: "fail" }),
+        failureVerdict({ kind: "fail" }, "The student call threw dp_test_exception(3)."),
       ],
       ...[
         'on_exception("Invalid input.")',
@@ -487,6 +487,22 @@ void describe("SWI-Prolog Wasm", () => {
         verdict({ kind: "score", score: 1 }, "Partial credit"),
       ],
       [
+        "test(exception_score_diagnostic, [max_score(2)]) :- student_call(raises, [on_exception(score(1))]).",
+        failureVerdict({ kind: "score", score: 1 }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        "test(exception_helper_diagnostic, [max_score(2)]) :- student_call(raises, [on_exception(award_partial_credit)]).",
+        failureVerdict({ kind: "score", score: 1 }, "The student call threw dp_test_exception(3)."),
+      ],
+      [
+        'test(exception_helper_fallback, [max_score(2), feedback("Fallback")]) :- student_call(raises, [on_exception(award_partial_credit)]).',
+        failureVerdict({ kind: "score", score: 1 }, "Fallback"),
+      ],
+      [
+        "test(exception_action_scope, [max_score(2)]) :- student_call(raises, [on_exception(true)]), score(1).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
         "test(handler_goal, [true(Result == recovered)]) :- student_call(raises, [on_exception(Result = recovered)]).",
         verdict({ kind: "pass" }),
       ],
@@ -513,6 +529,50 @@ void describe("SWI-Prolog Wasm", () => {
       [
         'test(require_score, [max_score(2)]) :- require(pair(a, 2) = pair(b, 2), score(1, "Second field matches")), throw(unreachable).',
         verdict({ kind: "score", score: 1 }, "Second field matches"),
+      ],
+      [
+        "test(require_helper_diagnostic, [max_score(2)]) :- require(a = b, award_partial_credit).",
+        failureVerdict({ kind: "score", score: 1 }, "The check a=b failed."),
+      ],
+      [
+        "test(require_helper_suppressed, [max_score(2), feedback(none)]) :- require(a = b, award_partial_credit).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
+        'test(require_helper_override, [max_score(2), feedback("Fallback")]) :- require(a = b, (true, score(1, "Explicit"))).',
+        verdict({ kind: "score", score: 1 }, "Explicit"),
+      ],
+      [
+        "test(require_nested_diagnostic, [max_score(2)]) :- require(a = b, require(c = d, award_partial_credit)).",
+        failureVerdict({ kind: "score", score: 1 }, "The check c=d failed."),
+      ],
+      [
+        "test(require_nested_scope, [max_score(2)]) :- require(a = b, (require(c = d, true), award_partial_credit)).",
+        failureVerdict({ kind: "score", score: 1 }, "The check a=b failed."),
+      ],
+      [
+        "test(require_scope_return, [max_score(2)]) :- once(require(a = b, member(_, [1,2]))), score(1).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
+        "test(require_scope_redo, [max_score(2)]) :- require(a = b, (member(N, [1,2]), (N == 2 -> award_partial_credit ; true))), N == 2.",
+        failureVerdict({ kind: "score", score: 1 }, "The check a=b failed."),
+      ],
+      [
+        "test(require_scope_failure, [max_score(2)]) :- (require(a = b, false) ; score(1)).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
+        "test(require_scope_exception, [max_score(2)]) :- catch(require(a = b, throw(recovery_error)), recovery_error, true), score(1).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
+        "test(require_scope_caught_verdict, [max_score(2)]) :- catch(require(a = b, award_partial_credit), _, true), score(1).",
+        verdict({ kind: "score", score: 1 }),
+      ],
+      [
+        "test(exception_nested_diagnostic, [max_score(2)]) :- student_call(raises, [on_exception(require(a = b, award_partial_credit))]).",
+        failureVerdict({ kind: "score", score: 1 }, "The check a=b failed."),
       ],
       [
         "test(require_fail, [fail]) :- require(fail), throw(unreachable).",
@@ -577,6 +637,7 @@ void describe("SWI-Prolog Wasm", () => {
       "read_answer(X) :- student_call(one(X)).",
       "expected_answer(42).",
       "recover(N, dp_test_exception(N)).",
+      "award_partial_credit :- score(1).",
       "twice(Goal) :- call(Goal), call(Goal).",
       "path(X,Y) :- edge(X,Y).",
       "path(X,Y) :- path(X,Z), edge(Z,Y).",

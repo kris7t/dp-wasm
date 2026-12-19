@@ -3,7 +3,8 @@
 :- use_module(library(error), [must_be/2]).
 :- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
 :- use_module(grader, []).
-:- use_module(grader_bridge, [body_status/2, drain_closes/1, flush_closes/0, start_result/1]).
+:- use_module(grader_bridge, [body_status/2, drain_closes/1, flush_closes/0, start_result/1,
+                              student_exception_diagnostic/2]).
 :- use_module(grader_compiler, [checked_load/1]).
 :- use_module(grader_verdict,
               [with_verdict_context/2, test_exit/4, explicit_verdict/4, feedback_value/2]).
@@ -100,9 +101,8 @@ grader_failure(Error, Site, ["grader_error", Detail], @(null), @(null)) :-
     source_error(Site, Text, Detail).
 
 student_failure(Error, Feedback, Fallback, Diagnostic) :-
-    term_preview(Error, Text),
-    fallback_feedback(Feedback, Fallback),
-    format(string(Diagnostic), 'The student call threw ~s.', [Text]).
+    student_exception_diagnostic(Error, Diagnostic),
+    fallback_feedback(Feedback, Fallback).
 
 source_error(source(File, Line), Text, Detail) :-
     !,
