@@ -11,9 +11,9 @@ import {
   payloadBytes,
   testHost,
   verdict,
-} from "./wasm-fixtures.ts";
+} from "./vm-harness.ts";
 
-void describe("SWI-Prolog Wasm failure handling", () => {
+void describe("SWI-Prolog failure handling", () => {
   void it("handles terminal VM failures separately from student exceptions", async () => {
     const { grader, student } = await bridgeInstances();
     const studentReply = (payload: Uint8Array): CallReply => ({

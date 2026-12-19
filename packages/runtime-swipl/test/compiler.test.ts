@@ -15,9 +15,9 @@ import {
   runtime,
   testHost,
   verdict,
-} from "./wasm-fixtures.ts";
+} from "./vm-harness.ts";
 
-void describe("SWI-Prolog Wasm grader compilation", () => {
+void describe("SWI-Prolog grader compilation", () => {
   void it("compiles a grader and checks its captured CLP(FD) oracle data in another instance", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];

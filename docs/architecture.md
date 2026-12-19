@@ -268,9 +268,9 @@ The [session tests](../packages/runtime-popcorn/elixir/test/session_test.exs) ru
 
 ### Prolog transfer properties
 
-The [bridge tests](../packages/runtime-swipl/test/bridge.test.ts) script requests and replies to check snapshot widths, fetch binding counts and cursor cleanup. The [Wasm bridge tests](../packages/runtime-swipl/test/wasm-bridge.test.ts) exercise term transfer, handles and cursors against the student and grader VMs.
+The [bridge tests](../packages/runtime-swipl/test/bridge.test.ts) script requests and replies to check snapshot widths, fetch binding counts and cursor cleanup. The [term transfer tests](../packages/runtime-swipl/test/transfer.test.ts) exercise term transfer, handles and cursors against the student and grader VMs.
 
-The [runtime tests](../packages/runtime-swipl/test/wasm.test.ts) rebuild both support libraries under different clocks and file enumeration orders, compare them byte for byte with the build outputs and inspect the QLF source tables. The [compiler tests](../packages/runtime-swipl/test/wasm-compiler.test.ts) load split grader artifacts into fresh VMs. Separate suites cover [expectations and feedback](../packages/runtime-swipl/test/wasm-expectations.test.ts) and [VM failures](../packages/runtime-swipl/test/wasm-failures.test.ts).
+The [runtime tests](../packages/runtime-swipl/test/wasm.test.ts) rebuild both support libraries under different clocks and file enumeration orders, compare them byte for byte with the build outputs and inspect the QLF source tables. The [compiler tests](../packages/runtime-swipl/test/compiler.test.ts) load split grader artifacts into fresh VMs. Separate suites cover [expectations and feedback](../packages/runtime-swipl/test/expectations.test.ts) and [VM failures](../packages/runtime-swipl/test/failures.test.ts).
 
 The [worker tests](../packages/runtime-swipl/test/worker.test.ts) run real RPC handlers with the pinned Wasm. They check reproducibility across clocks, module reuse across scripts, compile-time dependencies and the combined grader size limit. They compile, validate and execute generated graders in three separate VMs. Each case has distinct feedback so the test detects a wrong case index even when labels repeat. Student worker tests exercise artifact size limits, malformed headers and UTF-8 output across VM reuse.
 

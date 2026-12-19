@@ -16,9 +16,9 @@ import {
   payloadBytes,
   runtime,
   testHost,
-} from "./wasm-fixtures.ts";
+} from "./vm-harness.ts";
 
-void describe("SWI-Prolog Wasm student calls and term transfer", () => {
+void describe("SWI-Prolog student calls and term transfer", () => {
   void it("preserves student choice points, cut cleanup, and binding identity", async () => {
     const { grader, student, callStudent } = await bridgeInstances();
 

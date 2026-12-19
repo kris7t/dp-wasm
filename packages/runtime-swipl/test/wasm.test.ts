@@ -6,15 +6,7 @@ import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 import { SwiplWasm } from "@dp-wasm/runtime-swipl";
 import { cookRuntime } from "../src/qlf.ts";
-import {
-  assertQlfSources,
-  bootOptions,
-  data,
-  loader,
-  MiB,
-  runtime,
-  wasm,
-} from "./wasm-fixtures.ts";
+import { assertQlfSources, bootOptions, data, loader, MiB, runtime, wasm } from "./vm-harness.ts";
 
 const page = 64 * 1024;
 

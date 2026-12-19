@@ -10,7 +10,7 @@ import {
   payloadBytes,
   testHost,
   verdict,
-} from "./wasm-fixtures.ts";
+} from "./vm-harness.ts";
 
 type Expectation = [source: string, expected: EndTestRequest | RegExp, rejection?: string];
 
@@ -420,7 +420,7 @@ const scoresAndFeedback: Expectation[] = [
   ],
 ];
 
-void describe("SWI-Prolog Wasm expectations and feedback", () => {
+void describe("SWI-Prolog expectations and feedback", () => {
   void it("evaluates compiled expectations and reports feedback through GraderHost", async () => {
     const { grader, student } = await bridgeInstances();
     // Compile one script so related cases can test state carried across calls.
