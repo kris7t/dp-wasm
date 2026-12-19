@@ -110,6 +110,7 @@ function model(actions: readonly Action[]) {
   let failure: "protocol_error" | "crashed" | undefined;
   let calls = 0;
   let result: Pick<TestResult, "status" | "score"> | undefined;
+  let feedback: string | undefined;
   const losses: HostLosses = {};
   const replies: (boolean | string)[] = [];
   for (const action of actions) {
@@ -137,6 +138,7 @@ function model(actions: readonly Action[]) {
         if (!open) break;
         result =
           action === "pass" ? { status: "passed", score: 2 } : { status: "failed", score: 0.5 };
+        feedback = action === "partial" ? "Explicit" : failure ? "Fallback" : undefined;
         phase = "ended";
         break;
       case "close":
@@ -153,6 +155,7 @@ function model(actions: readonly Action[]) {
     replies,
     result: {
       calls,
+      feedback,
       ...(failure ? { status: "crashed", score: 0 } : (result ?? { status: "error", score: 0 })),
     },
     conclusion: phase === "host_failed" ? { kind: "host_lost", losses } : { kind: "recorded" },
@@ -181,7 +184,15 @@ async function checkRace(clock: Clock, events: readonly { action: Action; at: nu
       case "partial": {
         const outcome: TestOutcome =
           action === "pass" ? { kind: "pass" } : { kind: "score", score: 0.5 };
-        return (await end(host, id, outcome)).ok;
+        return (
+          await host.endTest({
+            type: "endTest",
+            testId: id,
+            outcome,
+            failureFeedback: "Fallback",
+            ...(action === "partial" ? { feedback: "Explicit" } : {}),
+          })
+        ).ok;
       }
       case "close":
         await host.close("closed");
@@ -211,9 +222,13 @@ async function checkRace(clock: Clock, events: readonly { action: Action; at: nu
   assert.equal(tests.length, 1, trace);
   const [record] = tests;
   assert.ok(record);
-  const { calls, score, status, grader, name, maxScore, required } = record;
+  const { calls, score, status, feedback, grader, name, maxScore, required } = record;
   assert.deepEqual({ grader, name, maxScore, required }, { grader: "g", ...planned }, trace);
-  assert.deepEqual({ replies, result: { calls, score, status }, conclusion }, model(order), trace);
+  assert.deepEqual(
+    { replies, result: { calls, score, status, feedback }, conclusion },
+    model(order),
+    trace,
+  );
   return order;
 }
 
@@ -311,7 +326,12 @@ void describe("grading at a deadline", () => {
               const id = await begin(host, index);
               if (testTimeoutMs === 5) await call(host, id, "delay:5");
               else await runtime.delay(5);
-              await end(host, id);
+              await host.endTest({
+                type: "endTest",
+                testId: id,
+                outcome: { kind: "pass" },
+                failureFeedback: "Too slow",
+              });
             },
           },
           {
@@ -329,6 +349,7 @@ void describe("grading at a deadline", () => {
       assert.ok(runs.length >= 2);
       for (const result of runs) {
         const expired = jobTimeoutMs === 5;
+        assert.equal(result.tests[0]?.feedback, status === "timeout" ? "Too slow" : undefined);
         assert.deepEqual(
           result.tests.map((t) => [t.name, t.status, t.score]),
           [

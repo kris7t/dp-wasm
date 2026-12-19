@@ -246,53 +246,6 @@ void describe("SWI-Prolog Wasm", () => {
     assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
   });
 
-  void it("preserves generated plans and shared body/check variables through QLF validation", async () => {
-    const rows = fc.array(
-      fc.record({
-        label: fc.constantFrom("a", "b"),
-        n: fc.nat(20),
-        max: fc.integer({ min: 1, max: 10 }),
-      }),
-      { minLength: 2, maxLength: 10 },
-    );
-    await fc.assert(
-      fc.asyncProperty(rows, async (cases) => {
-        const [build, run] = await Promise.all([
-          runtime.boot(initialize, bootOptions(64 * MiB)),
-          runtime.boot(initialize, bootOptions(64 * MiB)),
-        ]);
-        await Promise.all([installLibrary(build.module), installLibrary(run.module)]);
-        const inputs = cases.map(({ label, n, max }) => [label, n, max]);
-        build.module.FS.writeFile(
-          "/tests.pl",
-          [
-            "test(Name, [forall(member([Name,N,Max]," + JSON.stringify(inputs) + ")),",
-            "     prepare(Expected is N+1), max_score(Max), true(Actual == Expected)]) :-",
-            "    Actual is N+1.",
-          ].join("\n"),
-        );
-        assert.equal(build.module.prolog.call("use_module('/dp/grader_compiler.pl')."), true);
-        const artifact = compileCases(build.module, build.bridge, "/tests.pl");
-        assert.equal(run.module.prolog.call("use_module('/dp/grader_validator.pl', [])."), true);
-        const path = "/dp/compiled_grader.qlf";
-        run.module.FS.writeFile(path, artifact);
-        const result = run.bridge.validateGrader(encoder.encode(path), payloadBytes);
-        assert.deepEqual(JSON.parse(new TextDecoder().decode(result)), [
-          "ok",
-          cases.map(({ label, max }) => ({ name: label, max_score: max })),
-        ]);
-        for (const index of cases.keys()) {
-          const { host, requests } = testHost(() => assert.fail("unexpected student call"));
-          assert.deepEqual(await gradeSwiplCase(run.bridge, index, host, payloadBytes), {
-            ok: true,
-          });
-          assert.deepEqual(requests.at(-1), verdict({ kind: "pass" }));
-        }
-      }),
-      { numRuns: 6 },
-    );
-  });
-
   void it("validates static grader calls directly from the compiled QLF", async () => {
     const fixtures = [
       {

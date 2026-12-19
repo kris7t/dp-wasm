@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { messagePortChannel, RpcPeer, type Clock } from "@dp-wasm/core";
+import { messagePortChannel, RpcPeer, type Clock, type GraderHost, type Vm } from "@dp-wasm/core";
 import { SwiplRuntime } from "@dp-wasm/runtime-swipl";
 import { explore, simulate } from "../../core/test/simulation.ts";
 
@@ -39,15 +39,24 @@ const tick = (clock: Clock) => new Promise<void>((resolve) => clock.after(1, res
 async function withWorkers<T>(
   clock: Clock,
   run: (runtime: SwiplRuntime, workers: EventTarget[], stopped: Worker[]) => Promise<T>,
-  validation = plan,
+  options: {
+    validation?: typeof plan;
+    boot?: () => Promise<null>;
+    failStop?: boolean;
+    delayAssets?: boolean;
+  } = {},
 ) {
   const workers: EventTarget[] = [];
   const stopped: Worker[] = [];
+  const terminated: EventTarget[] = [];
   class SimulatedWorker extends EventTarget {
-    postMessage(port: MessagePort) {
+    constructor() {
+      super();
       workers.push(this);
+    }
+    postMessage(port: MessagePort) {
       const peer = new RpcPeer(messagePortChannel(port), { maxIncomingRequests: 1 });
-      peer.handle("boot", () => null);
+      peer.handle("boot", options.boot ?? (() => null));
       peer.handle("load", () => ({ ok: true }));
       peer.handle("recycle", () => null);
       peer.handle("call", async (input) => {
@@ -61,22 +70,31 @@ async function withWorkers<T>(
       peer.handle("validateGrader", async (input) => {
         assert.deepEqual(input, artifact);
         await tick(clock);
-        return { ok: true, tests: validation };
+        return { ok: true, tests: options.validation ?? plan };
+      });
+      peer.handle("runGrader", async (params) => {
+        assert.ok(params && typeof params === "object" && "test" in params);
+        const reply = await peer.request("grader", { type: "beginTest", index: params.test });
+        assert.deepEqual(reply, { ok: true, testId: String(params.test) });
+        return { ok: true };
       });
     }
     terminate() {
-      /* workerStopped models the asynchronous termination. */
+      terminated.push(this);
     }
   }
   const runtime = new SwiplRuntime({
     clock,
     workerUrl: new URL("file:///worker.ts"),
-    loadAssets: () =>
-      Promise.resolve({ wasm: new Uint8Array(), data: new Uint8Array(), library: [] }),
+    async loadAssets() {
+      if (options.delayAssets) await tick(clock);
+      return { wasm: new Uint8Array(), data: new Uint8Array(), library: [] };
+    },
     async workerStopped(worker) {
       assert.ok(!stopped.includes(worker));
       await tick(clock);
       stopped.push(worker);
+      if (options.failStop) throw new Error("teardown failed");
     },
   });
   const original = ["Worker", "MessageChannel"].map(
@@ -84,7 +102,10 @@ async function withWorkers<T>(
   );
   Object.assign(globalThis, { Worker: SimulatedWorker, MessageChannel: Channel });
   try {
-    return await run(runtime, workers, stopped);
+    const result = await run(runtime, workers, stopped);
+    assert.equal(terminated.length, workers.length);
+    for (const worker of workers) assert.ok(terminated.includes(worker));
+    return result;
   } finally {
     for (const [key, descriptor] of original) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -93,7 +114,12 @@ async function withWorkers<T>(
   }
 }
 
-function boot(runtime: SwiplRuntime, role: "student" | "grader" = "grader") {
+function boot(
+  runtime: SwiplRuntime,
+  role: "student" | "grader" = "grader",
+  adopt = (vm: Vm) => vm,
+  signal = new AbortController().signal,
+) {
   return runtime.boot(
     {
       role,
@@ -102,7 +128,7 @@ function boot(runtime: SwiplRuntime, role: "student" | "grader" = "grader") {
       payloadBytes: 100,
       artifactBytes: 100,
     },
-    { signal: new AbortController().signal, adopt: (vm) => vm },
+    { signal, adopt },
   );
 }
 
@@ -208,8 +234,163 @@ void describe("SWI-Prolog grader worker handoff", () => {
           await vm.exited;
           assert.equal(clock.pendingTimers, 0);
         },
-        plan.toReversed(),
+        { validation: plan.toReversed() },
       ),
     );
+  });
+});
+
+void describe("SWI-Prolog worker failures", () => {
+  void it("starts no worker when cancellation wins the race with asset loading", async () => {
+    const runs = await explore((clock) =>
+      withWorkers(
+        clock,
+        async (runtime, workers, stopped) => {
+          const owner = new AbortController();
+          const cancelled = new Error("cancelled");
+          let adopted: Vm | undefined;
+          const pending = boot(
+            runtime,
+            "student",
+            (vm) => {
+              adopted = vm;
+              return vm;
+            },
+            owner.signal,
+          );
+          await tick(clock);
+          owner.abort(cancelled);
+          adopted?.dispose();
+          if (adopted) {
+            assert.equal(await pending, adopted);
+            assert.equal((await adopted.exited).reason, "disposed");
+          } else {
+            await assert.rejects(pending, cancelled);
+          }
+          assert.equal(workers.length, adopted ? 1 : 0);
+          assert.deepEqual(stopped, workers);
+          assert.equal(clock.pendingTimers, 0);
+          return workers.length;
+        },
+        { delayAssets: true },
+      ),
+    );
+    assert.deepEqual(new Set(runs), new Set([0, 1]));
+  });
+
+  void it("settles an adopted VM once when disposal races a failed boot", async () => {
+    const runs = await explore((clock) =>
+      withWorkers(
+        clock,
+        async (runtime, workers, stopped) => {
+          let adopted: Vm | undefined;
+          await assert.rejects(
+            boot(runtime, "student", (vm) => {
+              adopted = vm;
+              clock.after(1, () => {
+                vm.dispose();
+              });
+              return vm;
+            }),
+          );
+          assert.ok(adopted);
+          const exit = await adopted.exited;
+          assert.equal(workers.length, 1);
+          assert.deepEqual(stopped, workers);
+          assert.equal(clock.pendingTimers, 0);
+          return exit.reason;
+        },
+        {
+          async boot() {
+            await tick(clock);
+            throw new Error("boot failed");
+          },
+        },
+      ),
+    );
+    assert.deepEqual(new Set(runs), new Set(["disposed", "crashed"]));
+  });
+
+  void it("reports unconfirmed teardown even when the compilation deadline fires first", async () => {
+    for (const deadline of [2, 10]) {
+      await explore((clock) =>
+        withWorkers(
+          clock,
+          async (runtime, workers, stopped) => {
+            const vm = await boot(runtime);
+            const result = await vm.compileGrader(code, deadline);
+            assert.ok(!result.ok);
+            const exit = await vm.exited;
+            assert.equal(exit.reason, "unconfirmed");
+            assert.match(exit.detail ?? "", /teardown failed/);
+            assert.equal(workers.length, 1, "no verifier after failed teardown");
+            assert.deepEqual(stopped, workers);
+            assert.equal(clock.pendingTimers, 0);
+          },
+          { failStop: true },
+        ),
+      );
+    }
+  });
+});
+
+void describe("SWI-Prolog grader requests", () => {
+  void it("keeps each host with its run when a late reply races termination after reuse", async () => {
+    for (const deadline of [1, 5]) {
+      const runs = await explore((clock) =>
+        withWorkers(clock, async (runtime, workers, stopped) => {
+          const vm = await boot(runtime);
+          const calls: number[][] = [[], []];
+          const events: string[] = [];
+          function host(index: number): GraderHost {
+            return {
+              async beginTest(request) {
+                calls[index]?.push(request.index);
+                if (index === 1) {
+                  await tick(clock);
+                  events.push("reply");
+                }
+                return { ok: true, testId: String(index) };
+              },
+              call: () => assert.fail("unexpected call"),
+              endTest: () => assert.fail("unexpected endTest"),
+              rejectReply: () => assert.fail("unexpected rejectReply"),
+            };
+          }
+          assert.deepEqual(await vm.runGrader(artifact, 0, host(0), 10), {
+            ok: true,
+            value: { ok: true },
+          });
+          assert.ok((await vm.recycle(false, 10)).ok);
+          const pending = vm.runGrader(artifact, 1, host(1), deadline);
+          clock.after(1, () => {
+            events.push("disposed");
+            vm.dispose();
+          });
+          clock.after(1, () => {
+            events.push("crashed");
+            workers[0]?.dispatchEvent(new Event("messageerror"));
+          });
+          const result = await pending;
+          const exit = await vm.exited;
+          assert.deepEqual(calls, [[0], [1]]);
+          assert.equal(result.ok, deadline > 1 && events[0] === "reply");
+          if (deadline > 1 || exit.reason !== "timeout") {
+            assert.equal(
+              exit.reason,
+              events.find((e) => e !== "reply"),
+            );
+          }
+          if (!result.ok) {
+            assert.equal(result.failure.kind, exit.reason === "timeout" ? "timeout" : "crashed");
+          }
+          assert.deepEqual(stopped, workers);
+          assert.equal(clock.pendingTimers, 0);
+          return exit.reason;
+        }),
+      );
+      const reasons = deadline === 1 ? ["crashed", "disposed", "timeout"] : ["crashed", "disposed"];
+      assert.deepEqual(new Set(runs), new Set(reasons));
+    }
   });
 });
