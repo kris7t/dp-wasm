@@ -9,5 +9,5 @@
     "types": ["node"]
   },
   "include": [".", "../../core/test/simulation.ts"],
-  "references": [{ "path": ".." }]
+  "references": [{ "path": ".." }, { "path": "../../node" }]
 }

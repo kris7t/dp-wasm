@@ -44,7 +44,7 @@ function maxMemory(bytes: number): string {
  * Emscripten's `mmap`, which never gives back a block that was once shrunk:
  * a VM that runs tests one after another runs out of its linear memory.
  */
-const EMULATOR_ARGS = ["-S", "1", "-SDcpu", "1", "-SDio", "1", "-Mea", "min"];
+export const EMULATOR_ARGS = ["-S", "1", "-SDcpu", "1", "-SDio", "1", "-Mea", "min"];
 
 /** Bridge timeouts are a backstop only; the host enforces deadlines by disposing. */
 const BRIDGE_SLACK_MS = 5_000;

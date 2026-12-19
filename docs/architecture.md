@@ -262,9 +262,11 @@ Enumeration covers the scripted events and ties until the scenario returns. Nati
 
 ### Elixir transfer properties
 
+The ExUnit files in [`elixir/test/`](../packages/runtime-popcorn/elixir/test/) run in a Popcorn VM. `npm run build:bundle:test` cooks a test bundle with `MIX_ENV=test`, which adds StreamData and `DpPopcorn.TestRunner` (from `elixir/test/support/`) to the runtime; the [runner](../packages/runtime-popcorn/test/elixir/exunit.test.ts) (`npm run test:elixir`) sends it the test files to compile and run. The production bundle, which the integration tests use, leaves both out.
+
 The [transfer tests](../packages/runtime-popcorn/elixir/test/transfer_test.exs) use StreamData to generate native Elixir terms and check the student encoder against the grader decoder. They cover shape projections, handle ownership, marker tuples and malformed replies. Boundary tests exercise both sides of the depth and term-count limits, including ETF's compact encoding for byte lists.
 
-The [session tests](../packages/runtime-popcorn/elixir/test/session_test.exs) run the student session on the native BEAM. They interleave two cursors over one source, check which items the source produces and when it closes, and fetch values kept by handle. The Wasm integration tests cover the Popcorn bridge and grader-side stream wrapper. To reproduce a property failure, run `mix test --seed N` in `packages/runtime-popcorn/elixir` with the seed printed by ExUnit.
+The [session tests](../packages/runtime-popcorn/elixir/test/session_test.exs) run the student session directly, without the host's bridge. They interleave two cursors over one source, check which items the source produces and when it closes, and fetch values kept by handle. The Wasm integration tests cover the Popcorn bridge and grader-side stream wrapper. To reproduce a property failure, set `EXUNIT_SEED=N` to the seed ExUnit printed when running `npm run test:elixir`.
 
 ### Prolog transfer properties
 
@@ -274,11 +276,13 @@ The [runtime tests](../packages/runtime-swipl/test/wasm.test.ts) rebuild both su
 
 The [worker tests](../packages/runtime-swipl/test/worker.test.ts) run real RPC handlers with the pinned Wasm. They check reproducibility across clocks, module reuse across scripts, compile-time dependencies and the combined grader size limit. They compile, validate and execute generated graders in three separate VMs. Each case has distinct feedback so the test detects a wrong case index even when labels repeat. Student worker tests exercise artifact size limits, malformed headers and UTF-8 output across VM reuse.
 
-The native [transfer tests](../packages/runtime-swipl/prolog/test/transfer.pl) use SWI-Prolog's `library(random_terms)` to generate terms with shared variables and subterms. They check round trips through the JSON bridge, escaping of reserved functors, handling of unknown names, malformed messages and read-only pattern matching on constrained variables.
+The PlUnit suites in [`prolog/test/`](../packages/runtime-swipl/prolog/test/) run on the pinned Wasm engine: the [runner](../packages/runtime-swipl/test/plunit.test.ts) loads them and the support libraries from source into a fresh VM per suite, as part of `npm test`.
+
+The PlUnit [transfer tests](../packages/runtime-swipl/prolog/test/transfer.pl) use SWI-Prolog's `library(random_terms)` to generate terms with shared variables and subterms. They check round trips through the JSON bridge, escaping of reserved functors, handling of unknown names, malformed messages and read-only pattern matching on constrained variables.
 
 The [session tests](../packages/runtime-swipl/prolog/test/session.pl) run both ends of a grader call with random combinations of transfer modes. They also interleave two student engines, cut one early and check each read and cleanup. Saved answers must remain available until session teardown. Separate snapshots must preserve variable sharing and constraints within each copy.
 
-PlUnit runs 100 trials per property. To replay a failure reported as `trial(N)`, set `DP_PROLOG_SEED=N` when running the [native tests](../README.md#development).
+PlUnit runs 100 trials per property. To replay a failure reported as `trial(N)`, set `DP_PROLOG_SEED=N` when running `npm test`.
 
 ### Container image
 
@@ -331,10 +335,10 @@ npm workspaces, TypeScript 6, ESLint (flat config, typescript-eslint `strictType
 | ------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/model`                      | agnostic    | zod schemas for the core's input and output: assignment manifest, results, exact scores                                               |
 | `packages/core`                       | agnostic    | VM and adapter interfaces, grader protocol, job runner (test-case state machine, deadlines), local provider, RPC and remote providers |
-| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Grader` grader library) and the cooked runtime bundle (`bundle/`, built)      |
+| `packages/runtime-popcorn`            | agnostic    | Adapter, plus `elixir/` (Mix project: student stub and `Grader` grader library) and the cooked bundles (`bundle/`, `bundle-test/`)    |
 | `packages/node`                       | Node        | `worker_threads` Web Worker shim, sandbox host processes and their pool, assignment loading                                           |
 | `packages/cli`                        | Node        | Batch grading: `dp-grade examples/elixir/fib examples/elixir/fib/submissions -o results.json`                                         |
-| `packages/runtime-swipl`              | agnostic    | SWI-Prolog worker adapter, Prolog grader compiler (`prolog/lib/`), and native tests (`prolog/test/`)                                  |
+| `packages/runtime-swipl`              | agnostic    | SWI-Prolog worker adapter, Prolog grader compiler (`prolog/lib/`), and PlUnit suites run in Wasm (`prolog/test/`)                     |
 | `packages/server`, `packages/browser` | later       | REST API and in-browser host                                                                                                          |
 
 - **Providers compose.** A `VmProvider` hands out VMs. `LocalVmProvider` boots them in the current realm from adapters; `serveVmProvider` and `RemoteVmProvider` connect one across any message channel (pipes to a host process now; a `MessagePort` to a worker in the browser later); `ProcessPool` gives each job (`forJob()`) host processes of its own, each serving a `LocalVmProvider`: one per role, or one per VM for the roles the job asks for (`ProcessScope`). A provider's VMs load artifacts compiled by its own VMs; a remote provider keeps them on the serving side, unless it exports them (`exportArtifacts`, for processes that serve a single VM), and any VM of the runtime loads exported bytes.

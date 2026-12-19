@@ -11,6 +11,7 @@ export default defineConfig(
     "**/node_modules/",
     // Cooked Popcorn bundle and Elixir build outputs.
     "packages/runtime-popcorn/bundle/",
+    "packages/runtime-popcorn/bundle-test/",
     "packages/*/elixir/_build/",
     "packages/*/elixir/deps/",
   ]),

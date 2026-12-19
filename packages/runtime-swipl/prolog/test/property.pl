@@ -2,12 +2,11 @@
 
 :- use_module(library(random)).
 
-% PlUnit includes the bound forall generator in each failure report.
+% PlUnit includes the bound forall generator in each failure report. The
+% runner sets the dp_prolog_seed flag to replay one trial.
 trial(Seed) :-
-    (   getenv('DP_PROLOG_SEED', Text)
-    ->  ( atom_number(Text, Seed), integer(Seed) -> true
-        ; domain_error(integer_seed, Text)
-        )
+    (   current_prolog_flag(dp_prolog_seed, Seed)
+    ->  true
     ;   between(1, 100, _),
         random_between(1, 2147483647, Seed)
     ),

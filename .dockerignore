@@ -2,6 +2,7 @@
 **/dist
 **/*.tsbuildinfo
 packages/runtime-popcorn/bundle
+packages/runtime-popcorn/bundle-test
 packages/runtime-popcorn/elixir/_build
 packages/runtime-popcorn/elixir/deps
 .git

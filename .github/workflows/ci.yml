@@ -50,17 +50,16 @@ jobs:
             packages/runtime-popcorn/elixir/deps
             packages/runtime-popcorn/elixir/_build
           key: mix-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
-      - name: Check Elixir formatting and transfer properties
+      - name: Check Elixir formatting
         working-directory: packages/runtime-popcorn/elixir
-        run: mix deps.get && mix format --check-formatted && mix test
-      - name: Native Prolog compiler and property tests
-        run: |
-          docker run --rm -v "$PWD:/work:ro" -w /work --entrypoint swipl swipl:11.0.0 \
-            -q -f none -p library=packages/runtime-swipl/prolog/lib \
-            -s packages/runtime-swipl/prolog/test/all.pl -g run_tests -t halt
+        run: mix deps.get && mix format --check-formatted
       - run: npm ci
+      # Integration tests use the production bundle; the ExUnit files run in
+      # a separate test bundle that adds StreamData and the test runner.
       - run: npm run build:bundle
       - run: npm run test:integration
+      - run: npm run build:bundle:test
+      - run: npm run test:elixir
 
   init:
     name: Container entrypoint

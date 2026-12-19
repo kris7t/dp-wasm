@@ -9,13 +9,22 @@ defmodule DpPopcorn.MixProject do
       version: "0.1.0",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps()
     ]
   end
 
   def application do
-    [mod: {DpPopcorn.Application, []}]
+    [mod: {application(Mix.env()), []}]
   end
+
+  # The test bundle (`npm run build:bundle:test`) also runs ExUnit files in
+  # the VM; the production bundle leaves test/support and StreamData out.
+  defp application(:test), do: DpPopcorn.TestApplication
+  defp application(_env), do: DpPopcorn.Application
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_env), do: ["lib"]
 
   defp deps do
     [

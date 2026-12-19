@@ -16,7 +16,8 @@
     "bundle"
   ],
   "scripts": {
-    "build:bundle": "cd elixir && mix deps.get && MIX_ENV=prod mix popcorn.cook --out-dir ../bundle"
+    "build:bundle": "cd elixir && mix deps.get && MIX_ENV=prod mix popcorn.cook --out-dir ../bundle",
+    "build:bundle:test": "cd elixir && mix deps.get && MIX_ENV=test mix popcorn.cook --out-dir ../bundle-test"
   },
   "dependencies": {
     "@dp-wasm/core": "0.0.0",
