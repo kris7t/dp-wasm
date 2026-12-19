@@ -4,7 +4,6 @@ import * as fc from "fast-check";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 import { callSwiplStudent, gradeSwiplCase, runSwiplGrader } from "@dp-wasm/runtime-swipl";
-import { handleGoal } from "./generators.ts";
 import {
   bootOptions,
   bridgeInstances,
@@ -284,14 +283,6 @@ void describe("SWI-Prolog student calls and term transfer", () => {
         name,
       );
     }
-  });
-
-  void it("keeps live and detached handles consistent with a variable-sharing model", async () => {
-    const run = await goalRunner();
-    await fc.assert(
-      fc.asyncProperty(handleGoal, (goal) => run(goal)),
-      { numRuns: 50 },
-    );
   });
 
   void it("enumerates the same answers and choice points as local member/2", async () => {

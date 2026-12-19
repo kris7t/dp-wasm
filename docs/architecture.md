@@ -280,7 +280,7 @@ The PlUnit suites in [`prolog/test/`](../packages/runtime-swipl/prolog/test/) ru
 
 The PlUnit [transfer tests](../packages/runtime-swipl/prolog/test/transfer.pl) use SWI-Prolog's `library(random_terms)` to generate terms with shared variables and subterms, plus integers beyond 64 bits, extreme and negative-zero floats, rationals and Unicode text. They check round trips through the JSON bridge, escaping of reserved functors, handling of unknown names, malformed messages and read-only pattern matching on constrained variables.
 
-The [session tests](../packages/runtime-swipl/prolog/test/session.pl) interleave two student engines, cut one early and check each read and cleanup. Saved answers must remain available until session teardown. Separate snapshots must preserve variable sharing and constraints within each copy.
+The [session tests](../packages/runtime-swipl/prolog/test/session.pl) run both ends of a grader call in one engine, passing only JSON messages between them. Random merges, bindings, cuts, branches, fetches and detached copies must keep the handles consistent with a model of variable identity that knows nothing of snapshots or slot offsets. The tests also interleave two student engines, cut one early and check each read and cleanup. Saved answers must remain available until session teardown. Separate snapshots must preserve variable sharing and constraints within each copy.
 
 PlUnit runs 100 trials per property. To replay a failure reported as `trial(N)`, set `DP_PROLOG_SEED=N` when running `npm test`.
 
