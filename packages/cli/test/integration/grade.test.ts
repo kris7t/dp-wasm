@@ -508,7 +508,7 @@ void describe(
       );
     });
 
-    void it("fails a test with feedback when a call! does not succeed", async () => {
+    void it("finishes a test with feedback when a call! or fetch! fails, including in children", async () => {
       const grader = {
         kind: "source" as const,
         name: "bang",
@@ -532,6 +532,41 @@ void describe(
         Grader.test "throws" do
           assert :ok = Grader.call!(Solution.toss())
         end
+
+        Grader.test "monitored child call" do
+          {pid, ref} = spawn_monitor(fn -> Grader.call!(Solution.toss()) end)
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _} -> :ok
+          end
+        end
+
+        Grader.test "linked child call", feedback: "Child call failed." do
+          Task.async(fn -> Grader.call!(Solution, :fail, ["bad input"]) end)
+          |> Task.await(:infinity)
+        end
+
+        Grader.test "monitored child fetch" do
+          handle = Grader.call!(Solution.pair(), return: :handle)
+          {pid, ref} = spawn_monitor(fn -> Grader.fetch!(handle, [:value]) end)
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _} -> :ok
+          end
+        end
+
+        Grader.test "silent fetch", feedback: nil do
+          handle = Grader.call!(Solution.pair(), return: :handle)
+          Grader.fetch!(handle, [:value])
+        end
+
+        Grader.test "invalid shape", feedback: "Fallback" do
+          handle = Grader.call!(Solution.pair(), return: :handle)
+          Grader.fetch!(handle, :bad_shape)
+        end
+
+        Grader.test "child timeout", timeout: "200ms", feedback: "Too slow." do
+          Task.async(fn -> Grader.call!(Solution.hang()) end)
+          |> Task.await(:infinity)
+        end
         `,
       };
       const [compiled] = await compileGraders(
@@ -548,6 +583,7 @@ void describe(
           def pair, do: {1, 2}
           def fail(arg), do: raise(ArgumentError, "no " <> arg)
           def toss, do: throw(:up)
+          def hang, do: hang()
         end
         `,
       );
@@ -559,8 +595,19 @@ void describe(
           ["returns the value", "passed", undefined],
           ["raises", "failed", 'Solution.fail("bad input") raised ArgumentError: no bad input'],
           ["throws", "failed", "Solution.toss() threw :up"],
+          ["monitored child call", "failed", "Solution.toss() threw :up"],
+          ["linked child call", "failed", "Child call failed."],
+          [
+            "monitored child fetch",
+            "failed",
+            "fetching #Grader.Handle<1> returned {1, 2}, which doesn't have the shape the test expects",
+          ],
+          ["silent fetch", "failed", undefined],
+          ["invalid shape", "grader_error", undefined],
+          ["child timeout", "timeout", "Too slow."],
         ],
       );
+      assert.match(result.tests[7]?.detail ?? "", /invalid shape: :bad_shape/);
     });
 
     void it("defines tests in a compile-only function, as if it were a macro", async () => {

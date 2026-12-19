@@ -373,15 +373,18 @@ defmodule Grader do
   def transfer_structs(modules), do: Grader.Plan.transfer_structs(modules)
 
   @doc """
-  Like `call/2`, but returns the result's value, and fails the test (as a
-  failed assertion) unless the call succeeded:
+  Like `call/2`, but returns the result's value, and finishes the test with
+  zero credit unless the call succeeded, including from a child process
+  belonging to the test:
 
       count = Grader.call!(Solution.increment(pid))
 
-  is `assert {:ok, count} = Grader.call(Solution.increment(pid))`, with
-  feedback that says what the call did instead, e.g. "Solution.fib(-1)
-  raised ArgumentError: negative". Assert on its value when the test
-  needs to check the answer as well as successful execution.
+  checks successful execution and binds the returned value. The default
+  diagnostic says what the call did instead, e.g. "Solution.fib(-1)
+  raised ArgumentError: negative". The test's fallback feedback takes
+  precedence if specified. Assert on its value when the test needs to
+  check the answer as well as successful execution. Use `call/2` to
+  handle an unsuccessful call yourself.
   """
   defmacro call!(call, opts \\ []) do
     case call do
@@ -402,7 +405,7 @@ defmodule Grader do
   def call!(mod, fun, args, opts \\ []) do
     case call(mod, fun, args, opts) do
       {:ok, value} -> value
-      {:error, reason} -> fail!(describe_call(mod, fun, args), reason)
+      {:error, reason} -> fail_request(fn -> describe_call(mod, fun, args) end, reason)
     end
   end
 
@@ -411,7 +414,7 @@ defmodule Grader do
   def fetch!(%Handle{} = handle, shape \\ :value) do
     case fetch(handle, shape) do
       {:ok, value} -> value
-      {:error, reason} -> fail!("fetching #{inspect(handle)}", reason)
+      {:error, reason} -> fail_request(fn -> "fetching #{inspect(handle)}" end, reason)
     end
   end
 
@@ -420,8 +423,8 @@ defmodule Grader do
     "#{inspect(mod)}.#{fun}(#{args})"
   end
 
-  defp fail!(what, reason) do
-    raise ExUnit.AssertionError, message: "#{what} #{describe_error(reason)}"
+  defp fail_request(what, reason) do
+    finish(:fail, fn -> String.trim("#{what.()} #{describe_error(reason)}") end)
   end
 
   defp describe_error({:raise, exception, ""}), do: "raised #{exception}"

@@ -169,9 +169,11 @@ Durations may also be integer milliseconds, e.g. `:timer.seconds(2)`.
 - **`return:`** is the result's shape (below), `:value` by default.
 - **`Grader.fetch(handle, shape)`** transfers a kept value later, without
   running student code.
-- **`Grader.call!` and `Grader.fetch!`** return the value, or fail the test
-  like a failed assertion, with feedback that describes the call and what it
-  did instead (e.g. `Solution.fib(-1) raised ArgumentError: negative`).
+- **`Grader.call!` and `Grader.fetch!`** return the value, or finish the test
+  with zero credit, including from a child process belonging to the test.
+  They use the test's fallback feedback or a diagnostic describing the
+  operation, e.g. `Solution.fib(-1) raised ArgumentError: negative`.
+  Use `call` or `fetch` to handle the tagged result yourself.
 
 The error reason is one of `{:raise, "ArgumentError", message}`,
 `{:throw, text}`, `{:exit, text}`, `{:shape_mismatch, preview}`,
@@ -275,10 +277,11 @@ remains available.
 `score(points, feedback)` from `Grader.Assertions` finish the test
 immediately. `Grader.finish_test(verdict)` accepts the terms `:pass`,
 `:fail`, `{:fail, feedback}`, `{:score, points}` and
-`{:score, points, feedback}` directly. A grading assertion or early verdict in a child process
-belonging to the test also finishes the test. The first verdict received
-by the runner decides the test, and the runner stops the test's execution
-process when a child finishes it.
+`{:score, points, feedback}` directly. Grading assertions, unsuccessful
+`call!` and `fetch!` operations, and early verdicts also finish the test
+from child processes belonging to it. The first verdict received by the
+runner decides the test, and the runner stops the test's execution process
+when a child finishes it.
 Terminal student VM failures keep their recorded status and zero score.
 An early verdict in the test's execution process unwinds it via a throw,
 so its `after` blocks run and a catch-all handler can intercept it.
