@@ -2,6 +2,7 @@ import * as z from "zod";
 
 import { MAX_TEXT } from "./bounds.ts";
 import { truncate } from "./deadline.ts";
+import { messageBytes } from "./message-bytes.ts";
 
 /**
  * A bidirectional message pipe: a `MessagePort`, or a stream between Node
@@ -48,7 +49,9 @@ export interface RpcPeerOptions {
   maxIncomingRequests: number;
   /**
    * Called before the peer closes because the other end broke the protocol:
-   * it requested a method this peer doesn't handle, or too many at once.
+   * it sent an invalid message, a reply to no request of this peer's or an
+   * event it doesn't handle, requested a method it doesn't handle, or too
+   * many at once.
    */
   onViolation?: (reason: string) => void;
 }
@@ -56,10 +59,13 @@ export interface RpcPeerOptions {
 /**
  * Request/response and events over a {@link Channel}, in both directions.
  * Incoming messages are validated; parameters and results are validated by
- * the handlers and callers, which know their schemas. A request for a method
- * without a handler, or over `maxIncomingRequests`, closes the peer: neither
- * comes from a well-behaved other end, and answering each would let it make
- * this peer queue replies without bound.
+ * the handlers and callers, which know their schemas. Anything a
+ * well-behaved other end doesn't send closes the peer: an invalid message, a
+ * reply to no request of this peer's, an event without a handler, a request
+ * for a method without one, or over `maxIncomingRequests`. So the other end
+ * has nothing to send but replies it owes and requests it may make: it can't
+ * make this peer queue replies without bound, nor flood it with messages
+ * that a channel without backpressure (a `MessagePort`) would queue.
  */
 export class RpcPeer {
   readonly #channel: Channel;
@@ -69,6 +75,8 @@ export class RpcPeer {
     number,
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
   >();
+  /** Requests aborted before their reply came, which may still come. */
+  readonly #abandoned = new Set<number>();
   readonly #closeHandlers: (() => void)[] = [];
   readonly #maxIncomingRequests: number;
   readonly #onViolation: ((reason: string) => void) | undefined;
@@ -104,7 +112,9 @@ export class RpcPeer {
     this.#pending.set(id, { resolve, reject });
     if (signal !== undefined) {
       const abort = () => {
-        if (this.#pending.delete(id)) reject(signal.reason);
+        if (!this.#pending.delete(id)) return;
+        this.#abandoned.add(id);
+        reject(signal.reason);
       };
       signal.addEventListener("abort", abort, { once: true });
       const unsubscribe = () => {
@@ -153,8 +163,12 @@ export class RpcPeer {
   }
 
   #receive(raw: unknown): void {
+    if (this.#closed) return;
     const parsed = Message.safeParse(raw);
-    if (!parsed.success) return; // Ignore garbage; callers time out.
+    if (!parsed.success) {
+      this.#violate("an invalid message");
+      return;
+    }
     const message = parsed.data;
     switch (message.t) {
       case "req": {
@@ -170,14 +184,21 @@ export class RpcPeer {
       }
       case "res": {
         const pending = this.#pending.get(message.id);
+        if (pending === undefined) {
+          if (!this.#abandoned.delete(message.id)) this.#violate("a reply to no request");
+          break;
+        }
         this.#pending.delete(message.id);
-        if (message.ok) pending?.resolve(message.result);
-        else pending?.reject(new Error(message.error));
+        if (message.ok) pending.resolve(message.result);
+        else pending.reject(new Error(message.error));
         break;
       }
-      case "evt":
-        this.#eventHandlers.get(message.name)?.(message.params);
+      case "evt": {
+        const handler = this.#eventHandlers.get(message.name);
+        if (handler === undefined) this.#violate("an unknown event");
+        else handler(message.params);
         break;
+      }
     }
   }
 
@@ -207,6 +228,7 @@ export class RpcPeer {
     this.#closed = true;
     for (const { reject } of this.#pending.values()) reject(new RpcClosedError("channel closed"));
     this.#pending.clear();
+    this.#abandoned.clear();
   }
 
   /** The channel is closed. */
@@ -218,32 +240,136 @@ export class RpcPeer {
   }
 }
 
-/** A {@link Channel} over a `MessagePort` (browsers, workers, and tests). */
-export function messagePortChannel(port: MessagePort): Channel {
+export interface MessagePortChannelOptions {
+  /**
+   * Larger incoming messages, measured as they would be in JSON (see
+   * {@link messageBytes}), close the channel, and so do messages that aren't
+   * JSON values with `Uint8Array`s or that transfer ports. A `MessagePort`
+   * delivers each message before anyone can see it, so this bounds only what
+   * this end keeps and goes on to read. Unbounded by default.
+   */
+  maxMessageBytes?: number;
+  /**
+   * Bytes of outgoing messages that may wait unacknowledged behind the
+   * oldest one: sending more closes the channel, because the other end isn't
+   * reading (e.g. so that replies to its requests pile up). The other end's
+   * channel acknowledges each message once it has handed it on, so this
+   * only holds as long as its code is the channel's. Unbounded by default.
+   */
+  maxQueuedBytes?: number;
+  /**
+   * Called before the channel closes because of an invalid or oversized
+   * message, or because the other end doesn't read.
+   */
+  onInvalid?: (reason: string) => void;
+}
+
+/** What a {@link messagePortChannel} sends: a message, or how many it has handed on. */
+const PortMessage = z.union([
+  z.strictObject({ m: z.unknown() }),
+  z.strictObject({ ack: z.int().nonnegative() }),
+]);
+
+/** How long a channel waits to acknowledge messages together. */
+const ACK_DELAY_MS = 0;
+
+/**
+ * A {@link Channel} over a `MessagePort` whose other end is one too. Each
+ * end acknowledges the messages it handed on, so that the other can bound
+ * what waits for it (see {@link MessagePortChannelOptions}).
+ */
+export function messagePortChannel(
+  port: MessagePort,
+  options: MessagePortChannelOptions = {},
+): Channel {
+  const { maxMessageBytes = Infinity, maxQueuedBytes = Infinity, onInvalid } = options;
   const closeHandlers: (() => void)[] = [];
   let closed = false;
   const fireClose = () => {
     if (closed) return;
     closed = true;
+    port.close();
     for (const handler of closeHandlers) handler();
+  };
+  const invalid = (reason: string) => {
+    if (closed) return;
+    onInvalid?.(reason);
+    fireClose();
   };
   // `close` events on ports are not universally supported; closing locally
   // notifies only this side.
   port.addEventListener("close", fireClose);
+  port.addEventListener("messageerror", () => {
+    invalid("an unreadable message");
+  });
+
+  // Sizes of the messages sent and not acknowledged yet, oldest first, and their sum.
+  const queued: number[] = [];
+  let queuedBytes = 0;
+  let acknowledged = 0;
+  let sent = 0;
+  const acknowledge = (count: number) => {
+    if (count < acknowledged || count > sent) {
+      invalid("an acknowledgement of messages it wasn't sent");
+      return;
+    }
+    for (; acknowledged < count; acknowledged++) queuedBytes -= queued.shift() ?? 0;
+  };
+
+  let received = 0;
+  let acking = false;
+  const ack = () => {
+    acking = false;
+    if (!closed) port.postMessage({ ack: received });
+  };
+
   return {
     send: (message) => {
-      port.postMessage(message);
+      if (closed) throw new Error("channel closed");
+      if (maxQueuedBytes !== Infinity) {
+        const bytes = messageBytes(message, Infinity);
+        const oldest = queued[0];
+        if (oldest !== undefined && queuedBytes - oldest + bytes > maxQueuedBytes) {
+          invalid("the other end is not reading its messages");
+          throw new Error("channel closed");
+        }
+        queued.push(bytes);
+        queuedBytes += bytes;
+      }
+      sent++;
+      port.postMessage({ m: message });
     },
     onMessage: (handler) => {
       port.addEventListener("message", (event) => {
-        handler(event.data);
+        if (closed) return;
+        const parsed = PortMessage.safeParse(event.data);
+        if (!parsed.success) {
+          invalid("an invalid message");
+          return;
+        }
+        if ("ack" in parsed.data) {
+          if (maxQueuedBytes !== Infinity) acknowledge(parsed.data.ack);
+          return;
+        }
+        const { m: message } = parsed.data;
+        if (
+          maxMessageBytes !== Infinity &&
+          (event.ports.length > 0 || messageBytes(message, maxMessageBytes) > maxMessageBytes)
+        ) {
+          invalid(`a message over ${String(maxMessageBytes)} bytes, or of other than JSON values`);
+          return;
+        }
+        received++;
+        handler(message);
+        // Together with the others handed on before it goes out.
+        if (!acking) {
+          acking = true;
+          setTimeout(ack, ACK_DELAY_MS);
+        }
       });
       port.start();
     },
     onClose: (handler) => closeHandlers.push(handler),
-    close: () => {
-      port.close();
-      fireClose();
-    },
+    close: fireClose,
   };
 }

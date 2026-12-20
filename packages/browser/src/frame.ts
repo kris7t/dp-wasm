@@ -6,7 +6,13 @@
  * `host.ts`), with opaque origins of their own, loaded from the bootstrap
  * URLs the page gives, if any.
  */
-import { compiledGrader, messagePortChannel, RpcPeer, runJob } from "@dp-wasm/core";
+import {
+  compiledGrader,
+  maxMessageBytes,
+  messagePortChannel,
+  RpcPeer,
+  runJob,
+} from "@dp-wasm/core";
 
 import { HostFrames } from "./host-frames.ts";
 import { Connect, FRAME_READY, GRADE, GradeParams } from "./protocol.ts";
@@ -23,20 +29,26 @@ export function serveFrame(): void {
     const [port] = event.ports;
     if (!connect.success || port === undefined) return;
     removeEventListener("message", onMessage);
-    const provider = new HostFrames({
-      files: sandbox().files,
-      bootstrap: connect.data.bootstrap ?? {},
-      log: (message) => {
-        console.warn(message);
-      },
-    });
     // The page is trusted; it sends one job at a time.
     const peer = new RpcPeer(messagePortChannel(port), { maxIncomingRequests: 1 });
-    peer.handle(GRADE, (params) => {
+    peer.handle(GRADE, async (params) => {
       const job = GradeParams.parse(params);
       const { graderArtifactBytes } = job.limits;
       const graders = job.graders.map((grader) => compiledGrader(grader, graderArtifactBytes));
-      return runJob(provider, { ...job, graders });
+      // Host frames for the job, which may send what its limits allow.
+      const provider = new HostFrames({
+        files: sandbox().files,
+        bootstrap: connect.data.bootstrap ?? {},
+        maxMessageBytes: maxMessageBytes(job.limits),
+        log: (message) => {
+          console.warn(message);
+        },
+      });
+      try {
+        return await runJob(provider, { ...job, graders });
+      } finally {
+        await provider.close();
+      }
     });
   };
   addEventListener("message", onMessage);

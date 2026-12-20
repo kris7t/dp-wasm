@@ -55,7 +55,8 @@ export { serveVmProvider } from "./remote/serve.ts";
 export { SourceFileSchema, VmOptionsSchema } from "./remote/wire.ts";
 export { messagePortChannel, RpcClosedError, RpcPeer } from "./rpc.ts";
 export { type FreeSlot, Slot } from "./slot.ts";
-export type { Channel, RpcPeerOptions } from "./rpc.ts";
+export type { Channel, MessagePortChannelOptions, RpcPeerOptions } from "./rpc.ts";
+export { messageBytes } from "./message-bytes.ts";
 export { memoryProblem } from "./runtime-info.ts";
 export type { RuntimeInfo } from "./runtime-info.ts";
 export {

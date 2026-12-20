@@ -308,9 +308,10 @@ void describe("the coordinator's end of a host process", () => {
     assert.equal((await live.exited).reason, "host_lost");
   });
 
-  void it("validates the reply for each VM operation and ignores a late correction", async () => {
+  void it("validates the reply for each VM operation, and is lost on a second one", async () => {
     const { channel, sent, deliver, close } = controlledChannel();
-    const client = new RemoteVmProvider(new RpcPeer(channel, UNLIMITED));
+    const peer = new RpcPeer(channel, UNLIMITED);
+    const client = new RemoteVmProvider(peer);
     const reply = (result: unknown) => {
       deliver({ t: "res", id: sent.at(-1)?.id, ok: true, result });
     };
@@ -348,13 +349,12 @@ void describe("the coordinator's end of a host process", () => {
     for (const [method, run, value] of bad) {
       const result = run();
       reply({ ok: true, value });
-      reply({ ok: false, failure: { kind: "timeout" } });
       assert.deepEqual(await result, {
         ok: false,
         failure: { kind: "protocol_error", detail: `invalid ${method} reply` },
       });
     }
-    // A previous run's late reply must not end the next run of the same VM.
+    // A second reply to a request answered already breaks the protocol.
     const first = grader.runGrader(bytes, 0, host, 1);
     const id = sent.at(-1)?.id;
     const success = { ok: true, value: { ok: true } };
@@ -362,8 +362,8 @@ void describe("the coordinator's end of a host process", () => {
     assert.deepEqual(await first, success);
     const second = grader.runGrader(bytes, 1, host, 1);
     deliver({ t: "res", id, ok: true, result: { ok: false, failure: { kind: "timeout" } } });
-    reply(success);
-    assert.deepEqual(await second, success);
+    assert.equal(peer.closed, true);
+    assert.equal((await second).ok, false);
     close();
   });
 

@@ -113,7 +113,7 @@ async function checkVmHistory(clock: Clock, references: readonly number[], id: n
 }
 
 void describe("sandbox protocol under determined", () => {
-  void it("settles each pending RPC from only its first matching response or disconnect", async () => {
+  void it("settles each pending RPC from its first matching response, or closes on any other", async () => {
     const runs = await explore(async (clock) => {
       const { peer, sent, reply, close } = connection();
       const ask = () =>
@@ -140,14 +140,18 @@ void describe("sandbox protocol under determined", () => {
         disconnect: close,
       });
       const results = await both;
-      assert.deepEqual(
-        results,
-        [
-          order.find((e) => ["first", "duplicate", "disconnect"].includes(e)),
-          order.find((e) => ["second", "disconnect"].includes(e)),
-        ],
-        order.join(", "),
-      );
+      // A reply to no pending request breaks the protocol, closing the peer.
+      const expected: (string | undefined)[] = [undefined, undefined];
+      for (const event of order) {
+        const slot = { first: 0, duplicate: 0, second: 1 }[event];
+        if (slot !== undefined && expected[slot] === undefined) {
+          expected[slot] = event;
+          continue;
+        }
+        for (const [i, result] of expected.entries()) expected[i] = result ?? "disconnect";
+        break;
+      }
+      assert.deepEqual(results, expected, order.join(", "));
       await assert.rejects(peer.request("call", null), RpcClosedError);
       assert.equal(sent.length, 2);
       return order;

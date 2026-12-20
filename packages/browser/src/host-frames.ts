@@ -7,6 +7,7 @@ import {
   HostedVm,
   type HostLosses,
   MAX_TEXT,
+  maxMessageBytes,
   messagePortChannel,
   type ProcessScope,
   RemoteVmProvider,
@@ -22,6 +23,7 @@ import {
   type VmProvider,
   type VmRole,
 } from "@dp-wasm/core";
+import { DEFAULT_LIMITS } from "@dp-wasm/model";
 
 import { bootstrapUrl } from "./bootstrap.ts";
 import { ENTRIES } from "./files.ts";
@@ -35,6 +37,13 @@ export interface HostFramesOptions {
   bootstrap?: Partial<Record<VmRole, string | undefined>>;
   /** Where the (hidden) host frames go; `document.body` by default. */
   container?: HTMLElement;
+  /**
+   * Largest message accepted from a host frame, per role, and twice that
+   * what may wait for one unacknowledged (see `MessagePortChannelOptions`);
+   * a host frame that sends more, or doesn't read, is lost. Defaults to what
+   * a host keeping to the default limits may send (see `maxMessageBytes`).
+   */
+  maxMessageBytes?: Record<VmRole, number>;
   /** How long a host frame may take to say it is ready; 30 s by default. */
   startTimeoutMs?: number;
   log?: (message: string) => void;
@@ -59,6 +68,7 @@ export class HostFrames implements VmProvider {
     this.#options = {
       container: document.body,
       bootstrap: {},
+      maxMessageBytes: maxMessageBytes(DEFAULT_LIMITS),
       startTimeoutMs: 30_000,
       log: () => undefined,
       clock: systemClock,
@@ -200,7 +210,15 @@ class HostFrame implements VmHost {
     const { port1, port2 } = new MessageChannel();
     // Only grader hosts may send requests: student VMs have nothing to ask.
     const grader = role === "grader";
-    this.#peer = new RpcPeer(messagePortChannel(port1), {
+    const maxBytes = options.maxMessageBytes[role];
+    const channel = messagePortChannel(port1, {
+      maxMessageBytes: maxBytes,
+      maxQueuedBytes: 2 * maxBytes,
+      onInvalid: (reason) => {
+        this.kill(reason);
+      },
+    });
+    this.#peer = new RpcPeer(channel, {
       maxIncomingRequests: grader ? MAX_GRADER_REQUESTS : 0,
       onViolation: (reason) => {
         this.kill(reason);
