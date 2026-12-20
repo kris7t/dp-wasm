@@ -50,6 +50,9 @@ const runtime: BrowserRuntime = {
     new SwiplRuntime({
       workerUrl: new URL(runtimeEntryUrl(SWIPL_WORKER)),
       loadAssets: assetLoader(sandbox),
+      workerBooted: (worker) => {
+        sandbox.seal(worker);
+      },
     }),
 };
 

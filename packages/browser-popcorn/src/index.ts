@@ -14,6 +14,9 @@ const runtime: BrowserRuntime = {
     new PopcornRuntime({
       bundleUrl: new URL(sandboxUrl(POPCORN_DIR)),
       importModule: (href) => sandbox.import(href),
+      workerBooted: (worker) => {
+        sandbox.seal(worker);
+      },
     }),
 };
 

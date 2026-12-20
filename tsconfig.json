@@ -47,6 +47,9 @@
       "path": "packages/browser/test"
     },
     {
+      "path": "packages/browser/test/browser"
+    },
+    {
       "path": "packages/browser-popcorn"
     },
     {

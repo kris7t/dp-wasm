@@ -4,7 +4,7 @@
  * own, whose entry module only starts a worker, the host worker, and hands
  * it the port the coordinator sent. The host worker runs the runtime
  * adapters, and its VMs' workers (Emscripten's pthreads too) are started
- * from it. So the adapters' glue, which handles everything a hostile VM
+ * from it, which it seals (see `sandbox.ts`). So the adapters' glue, which handles everything a hostile VM
  * sends, runs neither in the coordinator's realm nor in a window; the
  * coordinator reaches it only through `RemoteVmProvider`, and removing the
  * frame stops all of it.
@@ -27,7 +27,10 @@ import { type Sandbox, sandbox, sandboxUrl } from "./sandbox.ts";
  * `BrowserRuntimeBuild` in `build/vite-plugin.ts`).
  */
 export interface BrowserRuntime {
-  /** Creates the runtime's adapter in a host worker, which may make no requests. */
+  /**
+   * Creates the runtime's adapter in a host worker, which may make no
+   * requests. It seals each VM's worker once the VM has booted (`Sandbox.seal`).
+   */
   adapter(sandbox: Sandbox): RuntimeAdapter;
 }
 

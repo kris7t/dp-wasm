@@ -16,6 +16,15 @@
  * URLs of those modules, so that the runtimes' relative URLs (Popcorn's worker,
  * `otp/`, Emscripten's pthreads and `beam.wasm`) resolve to files given.
  *
+ * Workers are sealed as a host process's threads are in Node. Before
+ * anything else runs in a worker, the runtime removes the network, storage
+ * and GPU APIs and `URL.createObjectURL`. A frame's workers are host workers. A host worker's are its
+ * VMs' workers, which have no `Worker` of their own: theirs asks the host
+ * worker to start the worker, linked to the one that asked by a
+ * `MessageChannel`. The host worker stops a VM's workers with the VM's own,
+ * and starts no more for it once it is sealed (see `Sandbox.seal`); one that
+ * asks for one then stops the VM.
+ *
  * Plain JavaScript in a string: build tools would rewrite its dynamic
  * `import()`, and helpers they add wouldn't exist where it runs.
  */
@@ -41,6 +50,12 @@ export interface Sandbox {
   readonly files: SandboxFiles;
   /** Imports a module of the files given, by URL. */
   import(url: string): Promise<unknown>;
+  /**
+   * Refuses a VM's worker that this host worker started, and the workers
+   * started for it, any more workers from now on: one that asks for one
+   * stops them all, with an `error` event on `worker`.
+   */
+  seal(worker: Worker): void;
 }
 
 /** The runtime of the sandbox this code runs in. */
@@ -63,7 +78,9 @@ export const SANDBOX_FAILED = "dp-wasm:failed";
 /**
  * Called with its own source and `"frame"` in a `srcdoc` frame,
  * `"bootstrap"` in a frame loaded from a bootstrap document (see
- * `bootstrapDocument`), or `{ entry }` in a worker.
+ * `bootstrapDocument`), or `{ entry, kind }` in a worker: a host worker's
+ * (`"host"`, which a frame starts) or a VM's (`"vm"`, which a host worker
+ * starts).
  */
 const RUNTIME = String.raw`(runtime, mode) => {
   "use strict";
@@ -80,6 +97,8 @@ const RUNTIME = String.raw`(runtime, mode) => {
   // No requests: only the files given.
   globalThis.fetch = async (input) => new Response(file(resolve(input)));
 
+  // The runtime's own: workers have none (see below).
+  const createObjectURL = URL.createObjectURL.bind(URL);
   const modules = new Map();
   const imports = /(\bfrom\s*|\bimport\s*)(["'])(\.{1,2}\/[^"'\n]*)\2/g;
   const load = (url) => {
@@ -95,31 +114,147 @@ const RUNTIME = String.raw`(runtime, mode) => {
         source = source.replace(imports, (_, keyword, quote) => keyword + quote + loaded[next++] + quote);
         // Its virtual URL, not the blob: URL (import.meta is writable).
         source = "import.meta.url = " + JSON.stringify(url) + ";" + source;
-        return URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        return createObjectURL(new Blob([source], { type: "text/javascript" }));
       })();
       modules.set(url, module);
     }
     return module;
   };
   const importModule = async (url) => import(await load(resolve(url)));
+  // The trees of the VMs' workers a host worker started, by the VM's own worker.
+  const trees = new WeakMap();
   Object.defineProperty(globalThis, "__dpWasmSandbox", {
     value: Object.freeze({
       get files() {
         return files;
       },
       import: importModule,
+      seal: (worker) => {
+        const tree = trees.get(worker);
+        if (tree === undefined) throw new TypeError("not a VM's worker that this host worker started");
+        tree.seal();
+      },
     }),
   });
 
+  // A host worker's or a VM's worker: "host" or "vm".
+  const kind = typeof mode === "object" ? mode.kind : undefined;
+  const remove = (object, name) => {
+    for (let target = object; target !== null; target = Object.getPrototypeOf(target)) {
+      Reflect.deleteProperty(target, name);
+    }
+    if (name in object) throw new TypeError("can't remove " + name);
+  };
+  if (kind !== undefined) {
+    // Network and storage: what a worker loads are the files given, and it
+    // shares no storage or channels with other workers of its origin.
+    for (const name of ["XMLHttpRequest", "WebSocket", "WebSocketStream", "WebTransport", "EventSource",
+      "importScripts", "indexedDB", "caches", "BroadcastChannel", "SharedWorker"]) {
+      remove(globalThis, name);
+    }
+    for (const name of ["storage", "locks", "gpu", "ml"]) remove(navigator, name);
+    // GPU access, which nothing a VM runs needs.
+    remove(globalThis, "OffscreenCanvas");
+    // Script: CSP allows blob: scripts and no evaluating strings, so without
+    // blob: URLs of its own a worker imports only modules of the files given.
+    remove(URL, "createObjectURL");
+    // A VM's worker starts none itself (see below).
+    if (kind === "vm") remove(globalThis, "Worker");
+  }
+
   const NativeWorker = globalThis.Worker;
-  if (NativeWorker !== undefined) {
-    globalThis.Worker = class extends NativeWorker {
+  const nativePost = NativeWorker?.prototype.postMessage;
+  const nativeTerminate = NativeWorker?.prototype.terminate;
+  // A classic worker from a blob: URL that runs the runtime and then module
+  // entry, of the given kind.
+  const workerScript = (target, options, kind) => {
+    if (options?.type !== "module") throw new TypeError("the sandbox runs module workers only");
+    const entry = resolve(target);
+    file(entry);
+    const source = "(" + runtime + ")(" + JSON.stringify(runtime) + ", " + JSON.stringify({ entry, kind }) + ");";
+    return { entry, blob: createObjectURL(new Blob([source], { type: "text/javascript" })) };
+  };
+
+  // The workers of a VM: its own (root) and those started for it and for
+  // them, all by the host worker, each with a port to it (control) for
+  // asking. They aren't nested, so the tree stops a worker's with it.
+  const plant = (root, control, entry) => {
+    const base = new URL(".", entry).href;
+    let sealed = false;
+    const stop = (node) => {
+      if (node.stopped) return;
+      node.stopped = true;
+      nativeTerminate.call(node.worker);
+      node.port.close();
+      for (const child of node.children.values()) stop(child);
+    };
+    const top = { worker: root, port: control, children: new Map(), stopped: false };
+    const refuse = (reason) => {
+      if (top.stopped) return;
+      stop(top);
+      root.dispatchEvent(new ErrorEvent("error", { message: reason }));
+    };
+    const valid = (request) =>
+      typeof request === "object" && request !== null && Number.isSafeInteger(request.id) &&
+      (request.kind === "terminate" ||
+        (request.kind === "start" && typeof request.url === "string" && URL.parse(request.url)?.href === request.url &&
+          typeof request.name === "string" && request.link instanceof MessagePort));
+    const serve = (node) => {
+      node.port.onmessage = ({ data: request }) => {
+        if (node.stopped) return;
+        if (!valid(request)) {
+          refuse("a worker sent the host an invalid request");
+          return;
+        }
+        const { id } = request;
+        if (request.kind === "terminate") {
+          const child = node.children.get(id);
+          node.children.delete(id);
+          if (child !== undefined) stop(child);
+          return;
+        }
+        const { url, name, link } = request;
+        let problem;
+        if (sealed) problem = "a worker asked for a worker (" + url + ") after the VM booted";
+        else if (!url.startsWith(base) || !files.has(url)) problem = "a worker asked for a worker that isn't in its bundle (" + url + ")";
+        else if (node.children.has(id)) problem = "a worker reused a worker id";
+        if (problem !== undefined) {
+          link.close();
+          refuse(problem);
+          return;
+        }
+        const { blob } = workerScript(url, { type: "module" }, "vm");
+        const channel = new MessageChannel();
+        let worker;
+        try {
+          worker = new NativeWorker(blob, { name, type: "classic" });
+        } catch (error) {
+          link.close();
+          node.port.postMessage({ kind: "error", id, message: String(error) });
+          return;
+        } finally {
+          URL.revokeObjectURL(blob);
+        }
+        nativePost.call(worker, { dpWasmFiles: files, dpWasmHost: channel.port2, dpWasmCreator: link }, [channel.port2, link]);
+        const child = { worker, port: channel.port1, children: new Map(), stopped: false };
+        node.children.set(id, child);
+        serve(child);
+        worker.addEventListener("error", (event) => {
+          // Reported to its creator, not to the host worker's.
+          event.preventDefault();
+          if (!child.stopped) node.port.postMessage({ kind: "error", id, message: event.message || "the worker failed" });
+        });
+      };
+    };
+    serve(top);
+    return { seal: () => (sealed = true), stop: () => stop(top) };
+  };
+
+  if (kind === undefined && NativeWorker !== undefined) {
+    // A frame starts host workers.
+    globalThis.Worker = class Worker extends NativeWorker {
       constructor(target, options) {
-        if (options?.type !== "module") throw new TypeError("the sandbox runs module workers only");
-        const entry = resolve(target);
-        file(entry);
-        const source = "(" + runtime + ")(" + JSON.stringify(runtime) + ", " + JSON.stringify({ entry }) + ");";
-        const blob = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        const { blob } = workerScript(target, options, "host");
         try {
           super(blob, { ...options, type: "classic" });
         } finally {
@@ -127,6 +262,69 @@ const RUNTIME = String.raw`(runtime, mode) => {
         }
         super.postMessage({ dpWasmFiles: files });
       }
+    };
+  } else if (kind === "host" && NativeWorker !== undefined) {
+    // A host worker starts VMs' workers, and theirs for them (see plant).
+    globalThis.Worker = class Worker extends NativeWorker {
+      constructor(target, options) {
+        const { entry, blob } = workerScript(target, options, "vm");
+        try {
+          super(blob, { ...options, type: "classic" });
+        } finally {
+          URL.revokeObjectURL(blob);
+        }
+        const channel = new MessageChannel();
+        super.postMessage({ dpWasmFiles: files, dpWasmHost: channel.port2 }, [channel.port2]);
+        trees.set(this, plant(this, channel.port1, entry));
+      }
+
+      terminate() {
+        trees.get(this).stop();
+      }
+    };
+  }
+
+  // A VM's worker starts none itself: it asks the host worker over host, and
+  // talks to the worker over a port.
+  let host;
+  let onHost;
+  if (kind === "vm") {
+    let nextId = 0;
+    const failures = new Map();
+    globalThis.Worker = class Worker extends EventTarget {
+      onmessage = null;
+      onerror = null;
+      #id = nextId++;
+      #port;
+
+      constructor(target, options) {
+        super();
+        if (options?.type !== "module") throw new TypeError("the sandbox runs module workers only");
+        const url = resolve(target);
+        file(url);
+        const { port1, port2 } = new MessageChannel();
+        this.#port = port1;
+        this.addEventListener("message", (event) => this.onmessage?.(event));
+        this.addEventListener("error", (event) => this.onerror?.(event));
+        port1.onmessage = (event) => {
+          this.dispatchEvent(new MessageEvent("message", { data: event.data, ports: [...event.ports] }));
+        };
+        failures.set(this.#id, (message) => this.dispatchEvent(new ErrorEvent("error", { message })));
+        // Messages posted before the worker starts wait in the port.
+        host.postMessage({ kind: "start", id: this.#id, url, name: String(options.name ?? ""), link: port2 }, [port2]);
+      }
+
+      postMessage(message, transfer) {
+        this.#port.postMessage(message, transfer);
+      }
+
+      terminate() {
+        if (failures.delete(this.#id)) host.postMessage({ kind: "terminate", id: this.#id });
+        this.#port.close();
+      }
+    };
+    onHost = ({ data }) => {
+      if (data?.kind === "error") failures.get(data.id)?.(data.message);
     };
   }
 
@@ -193,8 +391,26 @@ const RUNTIME = String.raw`(runtime, mode) => {
       queue.push(event);
       return;
     }
-    if (!(event.data?.dpWasmFiles instanceof Map)) throw new TypeError("expected the sandbox's files");
-    files = event.data.dpWasmFiles;
+    const { dpWasmFiles, dpWasmHost, dpWasmCreator } = event.data ?? {};
+    if (!(dpWasmFiles instanceof Map)) throw new TypeError("expected the sandbox's files");
+    files = dpWasmFiles;
+    if (kind === "vm") {
+      if (!(dpWasmHost instanceof MessagePort)) throw new TypeError("expected the host worker's port");
+      host = dpWasmHost;
+      host.onmessage = onHost;
+      // One that another VM's worker asked for talks to that over a port:
+      // what it posts goes there, and what comes from there is its messages.
+      if (dpWasmCreator instanceof MessagePort) {
+        Object.defineProperty(globalThis, "postMessage", {
+          configurable: true,
+          writable: true,
+          value: (message, transfer) => dpWasmCreator.postMessage(message, transfer),
+        });
+        dpWasmCreator.onmessage = (event) => {
+          dispatchEvent(new MessageEvent("message", { data: event.data, ports: [...event.ports] }));
+        };
+      }
+    }
     importModule(mode.entry).then(release, (error) => {
       release();
       // Reported to the worker's owner as an error event.

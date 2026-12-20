@@ -1,0 +1,14 @@
+{
+  // The runner's own browser tests, run in the browser by Vitest; its config
+  // and these helpers, which each runtime's tests share, run in Node.
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node", "vitest/browser"]
+  },
+  "include": [".", "../../vitest.config.ts"],
+  "references": [{ "path": "../.." }, { "path": "../../build" }, { "path": "../../../model" }]
+}
