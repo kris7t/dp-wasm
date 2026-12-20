@@ -3,7 +3,8 @@
  * origin is opaque, so that what escapes a VM into JavaScript has none of
  * the page's: its cookies, storage, or same-origin access to its server; nor
  * may it make any request. The VMs run in host frames inside it (see
- * `host.ts`), with opaque origins of their own.
+ * `host.ts`), with opaque origins of their own, loaded from the bootstrap
+ * URLs the page gives, if any.
  */
 import { compiledGrader, messagePortChannel, RpcPeer, runJob } from "@dp-wasm/core";
 
@@ -16,18 +17,19 @@ import { sandbox } from "./sandbox.ts";
  * it sends over the port it answers with, one at a time.
  */
 export function serveFrame(): void {
-  const provider = new HostFrames({
-    files: sandbox().files,
-    log: (message) => {
-      console.warn(message);
-    },
-  });
-
   const onMessage = (event: MessageEvent) => {
-    if (event.source !== window.parent || !Connect.safeParse(event.data).success) return;
+    if (event.source !== window.parent) return;
+    const connect = Connect.safeParse(event.data);
     const [port] = event.ports;
-    if (port === undefined) return;
+    if (!connect.success || port === undefined) return;
     removeEventListener("message", onMessage);
+    const provider = new HostFrames({
+      files: sandbox().files,
+      bootstrap: connect.data.bootstrap ?? {},
+      log: (message) => {
+        console.warn(message);
+      },
+    });
     // The page is trusted; it sends one job at a time.
     const peer = new RpcPeer(messagePortChannel(port), { maxIncomingRequests: 1 });
     peer.handle(GRADE, (params) => {

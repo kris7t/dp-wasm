@@ -107,6 +107,11 @@ export interface WatchedHostFrames {
 // Strings, not functions: Vitest's transform rewrites a function's dynamic
 // `import()` before Playwright would send it.
 const probe = (origin: string) => `(async (origin) => {
+  // A frame from a bootstrap URL has its policy once its parent answers.
+  const policy = () => document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+  for (let tries = 0; policy() === null && tries < 250; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   let parentDocument;
   try {
     parentDocument = "readable (" + typeof window.parent.document + ")";
@@ -132,7 +137,7 @@ const probe = (origin: string) => `(async (origin) => {
       request.open("GET", origin + "/", false);
       request.send();
     }),
-    csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null,
+    csp: policy()?.content ?? null,
   };
 })(${JSON.stringify(origin)})`;
 

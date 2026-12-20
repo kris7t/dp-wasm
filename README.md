@@ -162,6 +162,35 @@ The submission runs in sandboxed frames with opaque origins that can make no
 requests. Its results come from the student's browser: show them, but don't
 count them towards grades.
 
+By default, the frames are `srcdoc` documents, which share a renderer process.
+For stronger isolation, they can load the sandbox files' `bootstrap.html` from
+other sites instead. Browsers that isolate sites then run each in a process of
+its own, so a VM that crashes or exhausts its process takes down only its host
+frame, and the runner grades the job again:
+
+```ts
+const grader = await BrowserGrader.open({
+  sandbox,
+  bootstrap: {
+    coordinator: "https://{id}.dp-coordinator.example/bootstrap.html",
+    student: "https://{id}.dp-students.example/bootstrap.html",
+    grader: "https://{id}.dp-graders.example/bootstrap.html",
+  },
+});
+```
+
+`{id}` is a fresh random label for each frame; a role without a URL keeps
+`srcdoc` frames. Serve `bootstrap.html` there with `Content-Type: text/html`,
+`Cross-Origin-Embedder-Policy: require-corp` and
+`Cross-Origin-Resource-Policy: cross-origin`, and update it with the sandbox
+files: the runner refuses a bootstrap document of another version. It needs no
+CSP of its own: the frame installs one once the runner gives it its files. If
+the page has a CSP, its `frame-src` must allow the coordinator's URLs (and, for
+a `srcdoc` coordinator's frame, which inherits the page's policy, the host
+frames'). Chromium gives each origin a process of its own here, and Firefox
+each registrable domain, so host frames of one role share a process there;
+WebKit doesn't isolate frames.
+
 ## Development
 
 Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir

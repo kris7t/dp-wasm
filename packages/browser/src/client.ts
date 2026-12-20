@@ -4,6 +4,7 @@
 import { type CompiledGraderData, type JobSpec, messagePortChannel, RpcPeer } from "@dp-wasm/core";
 import { type Isolation, JobResult } from "@dp-wasm/model";
 
+import { bootstrapSource, BootstrapUrls, bootstrapUrl } from "./bootstrap.ts";
 import { ENTRIES, type SandboxAssets } from "./files.ts";
 import type { GradingPackage } from "./grading-package.ts";
 import { CONNECT, FrameReady, GRADE, SandboxFailed } from "./protocol.ts";
@@ -12,6 +13,12 @@ import { sandboxUrl, startSandboxFrame } from "./sandbox.ts";
 export interface BrowserGraderOptions {
   /** The files the sandboxes are given, from `loadSandboxAssets`. */
   sandbox: SandboxAssets;
+  /**
+   * Where the frames load the bootstrap document from (see `bootstrap.ts`),
+   * so that they run in processes of their own: the coordinator's frame, and
+   * the host frames of each role. Frames without are `srcdoc`s.
+   */
+  bootstrap?: BootstrapUrls;
   /** Where the (hidden) frame goes; `document.body` by default. */
   container?: HTMLElement;
   /** How long the frame may take to start; 30 s by default. */
@@ -28,8 +35,8 @@ export interface BrowserGraderOptions {
  * and that of the VMs' frames and workers, is opaque, and which may make no
  * request. Its VMs need `SharedArrayBuffer`, so the page must be cross-origin
  * isolated (COOP `same-origin`, COEP `require-corp`); the frame is allowed
- * to be too. The frames inherit the page's CSP too, which must allow what
- * theirs does (see `sandboxDocument`).
+ * to be too. A `srcdoc` frame inherits the page's CSP, which must allow
+ * what its own does (see `sandboxDocument`), and the frames it loads.
  *
  * Results come from code the student controls: show them, but don't trust
  * them. Their shape is checked.
@@ -56,6 +63,14 @@ export class BrowserGrader {
   }
 
   static async open(options: BrowserGraderOptions): Promise<BrowserGrader> {
+    const { coordinator, ...hosts } = BootstrapUrls.parse(options.bootstrap ?? {});
+    const frameSrc = [
+      ...new Set(
+        Object.values(hosts)
+          .filter((pattern) => pattern !== undefined)
+          .map(bootstrapSource),
+      ),
+    ];
     let frame: HTMLIFrameElement | undefined;
     const { promise: ready, resolve, reject } = Promise.withResolvers<undefined>();
     const onMessage = (event: MessageEvent) => {
@@ -74,6 +89,13 @@ export class BrowserGrader {
         options.sandbox.files,
         sandboxUrl(ENTRIES.coordinator),
         options.container ?? document.body,
+        {
+          ...(coordinator !== undefined && { url: bootstrapUrl(coordinator) }),
+          frameSrc,
+          onFailed: (detail) => {
+            reject(new Error(`the grader's frame failed: ${detail}`));
+          },
+        },
       );
       await ready;
     } catch (error) {
@@ -87,7 +109,7 @@ export class BrowserGrader {
     const { port1, port2 } = new MessageChannel();
     // `*`: the frame's origin is opaque; this is the window that just said
     // it was ready.
-    frame.contentWindow?.postMessage({ type: CONNECT }, "*", [port2]);
+    frame.contentWindow?.postMessage({ type: CONNECT, bootstrap: hosts }, "*", [port2]);
     const peer = new RpcPeer(messagePortChannel(port1), { maxIncomingRequests: 0 });
     return new BrowserGrader(frame, peer, options.sandbox.runtimes, options.slackMs ?? 10_000);
   }

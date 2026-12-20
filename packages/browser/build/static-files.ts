@@ -11,6 +11,8 @@ import { brotliCompress, constants, gzip } from "node:zlib";
 
 import type { CompiledGraderData } from "@dp-wasm/core";
 import {
+  BOOTSTRAP_PATH,
+  bootstrapDocument,
   type FileRef,
   GRADING_PACKAGE_FORMAT,
   type GradingPackage,
@@ -69,6 +71,17 @@ export const ISOLATION_HEADERS: Readonly<Record<string, string>> = Object.freeze
   "Cross-Origin-Embedder-Policy": "require-corp",
 });
 
+/**
+ * What the bootstrap document must be sent with at bootstrap URLs (see
+ * `src/bootstrap.ts`), so that a cross-origin isolated page may embed it,
+ * and the frame is isolated too. It needs no CSP: it installs its own.
+ */
+export const BOOTSTRAP_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  "Content-Type": "text/html; charset=utf-8",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+  "Cross-Origin-Resource-Policy": "cross-origin",
+});
+
 /** The bytes' SHA-256 digest, as Subresource Integrity writes it. */
 export function integrity(bytes: Uint8Array): string {
   return `sha256-${createHash("sha256").update(bytes).digest("base64")}`;
@@ -102,6 +115,11 @@ export class StaticFiles {
     return { url, integrity: integrity(bytes), size: bytes.byteLength };
   }
 
+  /** Adds `bytes` as the file at `path`, outside `files/`, which isn't named by its content. */
+  put(path: string, bytes: Uint8Array): void {
+    this.#files.set(path, bytes);
+  }
+
   get(url: string): Uint8Array | undefined {
     return this.#files.get(url);
   }
@@ -119,13 +137,15 @@ export interface StaticDirectory<M> {
 
 /**
  * The sandbox files as a static directory: `files` by path in the sandbox,
- * and the runtimes among them, each with the paths of its files.
+ * and the runtimes among them, each with the paths of its files; and the
+ * bootstrap document, for bootstrap URLs.
  */
 export function sandboxDirectory(
   files: ReadonlyMap<string, SandboxFile>,
   runtimes: readonly { id: string; paths: readonly string[] }[],
 ): StaticDirectory<SandboxManifest> {
   const stored = new StaticFiles();
+  stored.put(BOOTSTRAP_PATH, new TextEncoder().encode(bootstrapDocument()));
   const manifest: SandboxManifest = {
     format: SANDBOX_FORMAT,
     runtimes: runtimes.map(({ id, paths }) => ({

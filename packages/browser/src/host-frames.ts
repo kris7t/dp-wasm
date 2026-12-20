@@ -23,6 +23,7 @@ import {
   type VmRole,
 } from "@dp-wasm/core";
 
+import { bootstrapUrl } from "./bootstrap.ts";
 import { ENTRIES } from "./files.ts";
 import { HOST_CONNECT, HostFailed, HostReady, SandboxFailed } from "./protocol.ts";
 import { type SandboxFiles, sandboxUrl, startSandboxFrame } from "./sandbox.ts";
@@ -30,6 +31,8 @@ import { type SandboxFiles, sandboxUrl, startSandboxFrame } from "./sandbox.ts";
 export interface HostFramesOptions {
   /** The files the host frames are given (see `sandbox.ts`). */
   files: SandboxFiles;
+  /** The bootstrap URL patterns of each role's host frames (see `bootstrap.ts`); `srcdoc`s without. */
+  bootstrap?: Partial<Record<VmRole, string | undefined>>;
   /** Where the (hidden) host frames go; `document.body` by default. */
   container?: HTMLElement;
   /** How long a host frame may take to say it is ready; 30 s by default. */
@@ -55,6 +58,7 @@ export class HostFrames implements VmProvider {
   constructor(options: HostFramesOptions) {
     this.#options = {
       container: document.body,
+      bootstrap: {},
       startTimeoutMs: 30_000,
       log: () => undefined,
       clock: systemClock,
@@ -230,7 +234,13 @@ class HostFrame implements VmHost {
     this.#cancelTimer = options.clock.after(options.startTimeoutMs, () => {
       this.kill(`it didn't start within ${String(options.startTimeoutMs)} ms`);
     });
-    void startSandboxFrame(options.files, sandboxUrl(ENTRIES.hostFrame), options.container).then(
+    const pattern = options.bootstrap[role];
+    void startSandboxFrame(options.files, sandboxUrl(ENTRIES.hostFrame), options.container, {
+      ...(pattern !== undefined && { url: bootstrapUrl(pattern) }),
+      onFailed: (detail) => {
+        this.kill(`it couldn't start: ${detail}`);
+      },
+    }).then(
       (frame) => {
         if (this.#ended) {
           frame.remove();

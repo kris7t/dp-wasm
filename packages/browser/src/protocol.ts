@@ -9,13 +9,18 @@
 import { CompiledGraderData, JobSpec } from "@dp-wasm/core";
 import * as z from "zod";
 
+import { BootstrapUrls } from "./bootstrap.ts";
 import { SANDBOX_FAILED } from "./sandbox.ts";
 
 export const FRAME_READY = "dp-wasm:frame-ready";
 export const CONNECT = "dp-wasm:connect";
 
 export const FrameReady = z.strictObject({ type: z.literal(FRAME_READY) });
-export const Connect = z.strictObject({ type: z.literal(CONNECT) });
+/** With the bootstrap URL patterns of the host frames, if any (see `bootstrap.ts`). */
+export const Connect = z.strictObject({
+  type: z.literal(CONNECT),
+  bootstrap: BootstrapUrls.omit({ coordinator: true }).optional(),
+});
 
 /**
  * The same handshake between the coordinator's frame and a host frame (see

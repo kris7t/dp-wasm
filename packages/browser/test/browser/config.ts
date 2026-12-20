@@ -13,7 +13,12 @@ import { defaultClientConditions } from "vite";
 import type { BrowserCommand } from "vitest/node";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 
-import { type BrowserRuntimeBuild, ISOLATION_HEADERS } from "@dp-wasm/browser/build";
+import { bootstrapDocument } from "@dp-wasm/browser";
+import {
+  BOOTSTRAP_HEADERS,
+  type BrowserRuntimeBuild,
+  ISOLATION_HEADERS,
+} from "@dp-wasm/browser/build";
 import { sandboxFilesPlugin } from "@dp-wasm/browser/build/vite";
 import * as runnerCommands from "./commands.ts";
 import { servePackages } from "./packages.ts";
@@ -36,6 +41,12 @@ export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions
         configureServer(server) {
           server.middlewares.use("/test-packages/", (req, res, next) => {
             servePackages(req, res, next).catch(next);
+          });
+          // A bootstrap document of another version of the runner.
+          server.middlewares.use("/stale-bootstrap.html", (_req, res) => {
+            for (const [name, value] of Object.entries(BOOTSTRAP_HEADERS))
+              res.setHeader(name, value);
+            res.end(bootstrapDocument().replaceAll("const ORIGIN = ", "const ORIGIN  = "));
           });
         },
       },
