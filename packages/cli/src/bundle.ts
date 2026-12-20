@@ -58,11 +58,15 @@ export async function writeBundle(
   graders: readonly CompiledGrader[],
   isolation: Isolation,
 ): Promise<void> {
-  await writeGradingPackage(dir, {
-    runtime: { id: runtime.id, fingerprint: await runtimeFingerprint(runtime) },
-    submission: manifest.submission,
-    limits: manifest.limits,
-    isolation,
-    graders: graders.map(compiledGraderData),
-  });
+  await writeGradingPackage(
+    dir,
+    {
+      runtime: { id: runtime.id, fingerprint: await runtimeFingerprint(runtime) },
+      submission: manifest.submission,
+      limits: manifest.limits,
+      isolation,
+      graders: graders.map(compiledGraderData),
+    },
+    runtime.graderFiles,
+  );
 }

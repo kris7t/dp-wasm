@@ -11,10 +11,12 @@ defmodule DpPopcorn.Server do
     * `["compileGrader", source, file, include, compile_only]` (grader VM),
       with files as `[file, source]` pairs: compiles the compile-only files
       (left out of the artifact), the included files in order, then the
-      grader script, whose top level runs then and registers its tests, into
-      an artifact (the modules' binaries)
-    * `["grade", artifact, index, run]` (grader VM): loads a compiled grader
-      (unless this VM already has it) and runs its test number `index`, in
+      grader script, whose top level runs then and registers its tests: the
+      artifact is the script's module's BEAM binary, and the other modules'
+      are separate (`modules`), so that graders compiled from the same files
+      share them, byte for byte
+    * `["grade", artifact, modules, index, run]` (grader VM): loads a compiled
+      grader (unless this VM already has it) and runs its test number `index`, in
       the order of the plan `compileGrader` returns. Grader events carry `run`
       to identify the invocation.
     * `["reset"]`: undoes what the tests since the last reset left behind
@@ -66,8 +68,8 @@ defmodule DpPopcorn.Server do
   def handle_call(["compileGrader", source, file, include, compile_only], from, state),
     do: async(from, fn -> compile_grader(source, file, include, compile_only) end, state)
 
-  def handle_call(["grade", artifact, index, run], from, state) do
-    case load_grader(artifact) do
+  def handle_call(["grade", artifact, modules, index, run], from, state) do
+    case load_grader(artifact, modules) do
       :ok ->
         # After the grader loads, so that it stays loaded.
         {leader, scope} = Reset.test_leader(state.scope || Reset.scope())
@@ -117,8 +119,16 @@ defmodule DpPopcorn.Server do
       {:ok, modules} ->
         # The tests the script registered, for the host to run one by one.
         tests = apply(DpGrader.Script, :__tests__, [])
-        artifact = modules |> :erlang.term_to_binary() |> Base.encode64()
-        %{ok: true, artifact: artifact, tests: tests}
+
+        {[{DpGrader.Script, script}], others} =
+          Enum.split_with(modules, &(elem(&1, 0) == DpGrader.Script))
+
+        %{
+          ok: true,
+          artifact: Base.encode64(script),
+          modules: for({_, binary} <- others, do: Base.encode64(binary)),
+          tests: tests
+        }
 
       {:invalid, errors} ->
         %{ok: false, error: Enum.map_join(errors, "\n", &validation_message(&1, diagnostics))}
@@ -284,18 +294,20 @@ defmodule DpPopcorn.Server do
   end
 
   # Once per VM: the tests of a grader share its VM, one after another.
-  defp load_grader(artifact) do
-    hash = :erlang.md5(artifact)
+  defp load_grader(artifact, modules) do
+    hash = :erlang.md5(:erlang.term_to_binary([artifact | modules]))
 
     if :persistent_term.get(@loaded_grader, nil) != hash do
-      # From the host, built from the assignment's code alone: trusted.
-      modules = artifact |> Base.decode64!() |> :erlang.binary_to_term()
+      # From the host, built from the assignment's code alone: trusted. The
+      # script's module last, after the modules it uses.
+      loaded =
+        for base64 <- modules ++ [artifact] do
+          binary = Base.decode64!(base64)
+          {:ok, {mod, []}} = :beam_lib.chunks(binary, [])
+          {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", binary)
+          mod
+        end
 
-      for {mod, binary} <- modules do
-        {:module, ^mod} = :code.load_binary(mod, ~c"#{mod}", binary)
-      end
-
-      loaded = for {mod, _} <- modules, do: mod
       # Defined by the artifact, so not known when this module is compiled.
       Grader.Term.allow_structs(apply(DpGrader.Script, :__structs__, []))
       Grader.Plan.loaded(loaded)

@@ -36,6 +36,14 @@ export interface BrowserRuntimeBuild {
   /** A module specifier, resolved from this package with the `source` condition. */
   module: string;
   files(): Promise<Iterable<[path: string, file: SandboxFile]>>;
+  /** The extensions of its compiled graders' files in grading packages. */
+  graderFiles: GraderFileTypes;
+}
+
+/** The extensions of a runtime's compiled graders' files, e.g. `.beam`. */
+export interface GraderFileTypes {
+  artifact: string;
+  module: string;
 }
 
 /** Media types by extension, for runtimes listing their files. */
@@ -137,6 +145,7 @@ function sandboxFile(files: ReadonlyMap<string, SandboxFile>, path: string): San
 /** A grading package as a static directory (see `src/grading-package.ts`). */
 export function gradingPackageDirectory(
   assignment: GradingPackage,
+  types: GraderFileTypes,
 ): StaticDirectory<GradingPackageManifest> {
   const stored = new StaticFiles();
   const manifest: GradingPackageManifest = {
@@ -148,8 +157,8 @@ export function gradingPackageDirectory(
     graders: assignment.graders.map(
       ({ name, artifact, modules, tests, minScore }: CompiledGraderData) => ({
         name,
-        artifact: stored.add(artifact, ".bin"),
-        ...(modules && { modules: modules.map((module) => stored.add(module, ".bin")) }),
+        artifact: stored.add(artifact, types.artifact),
+        ...(modules && { modules: modules.map((module) => stored.add(module, types.module)) }),
         tests,
         ...(minScore && { minScore }),
       }),
@@ -159,8 +168,12 @@ export function gradingPackageDirectory(
 }
 
 /** Writes a grading package to `dir` (see {@link writeStaticDirectory}). */
-export async function writeGradingPackage(dir: string, assignment: GradingPackage): Promise<void> {
-  await writeStaticDirectory(dir, gradingPackageDirectory(assignment));
+export async function writeGradingPackage(
+  dir: string,
+  assignment: GradingPackage,
+  types: GraderFileTypes,
+): Promise<void> {
+  await writeStaticDirectory(dir, gradingPackageDirectory(assignment, types));
 }
 
 const gzipped = promisify(gzip);

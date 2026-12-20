@@ -208,20 +208,33 @@ export class PopcornVm implements Vm {
     const reply = await this.#run(runner.compileGrader(code), timeoutMs);
     if (!reply.ok) return reply;
     if (!reply.value.ok) return { ok: true, value: { ok: false, error: reply.value.error } };
-    const artifact = decodeBase64(reply.value.artifact, this.#artifactBytes);
-    switch (artifact.kind) {
-      case "too_large": {
-        const error = `the compiled grader exceeds ${String(this.#artifactBytes)} bytes`;
-        return { ok: true, value: { ok: false, error } };
+    // The limit is on the artifact and its modules together.
+    let budget = this.#artifactBytes;
+    const parts: Uint8Array[] = [];
+    for (const base64 of [reply.value.artifact, ...reply.value.modules]) {
+      const part = decodeBase64(base64, budget);
+      switch (part.kind) {
+        case "too_large": {
+          const error = `the compiled grader exceeds ${String(this.#artifactBytes)} bytes`;
+          return { ok: true, value: { ok: false, error } };
+        }
+        case "invalid":
+          return protocolError("invalid base64");
+        case "decoded":
+          budget -= part.bytes.byteLength;
+          parts.push(part.bytes);
       }
-      case "invalid":
-        return protocolError("invalid base64");
-      case "decoded":
-        return {
-          ok: true,
-          value: { ok: true, artifact: artifact.bytes, tests: reply.value.tests },
-        };
     }
+    const [artifact = new Uint8Array(), ...modules] = parts;
+    return {
+      ok: true,
+      value: {
+        ok: true,
+        artifact,
+        ...(modules.length > 0 && { modules }),
+        tests: reply.value.tests,
+      },
+    };
   }
 
   async runGrader(
@@ -229,6 +242,7 @@ export class PopcornVm implements Vm {
     test: number,
     host: GraderHost,
     timeoutMs: number,
+    modules: readonly Uint8Array[] = [],
   ): Promise<Outcome<GraderRun>> {
     const run = ++this.#graderRun;
     const handleEvent = graderEventHandler(host, run, this.#payloadBytes);
@@ -249,7 +263,7 @@ export class PopcornVm implements Vm {
       });
     });
     try {
-      return await this.#run(runner.grade(artifact, test, run), timeoutMs);
+      return await this.#run(runner.grade(artifact, modules, test, run), timeoutMs);
     } finally {
       active = false;
       unsubscribe();

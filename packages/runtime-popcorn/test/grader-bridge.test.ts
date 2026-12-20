@@ -43,7 +43,7 @@ void describe("graderEventHandler", () => {
       timeout: "500ms",
       grader_timeout: 2000,
     };
-    const plan = request.reply.parse({ ok: true, artifact: "", tests: [fields] });
+    const plan = request.reply.parse({ ok: true, artifact: "", modules: [], tests: [fields] });
     assert.ok(plan.ok);
     assert.deepEqual(plan.tests, [
       { name: "adds", maxScore: 2, required: 1, timeoutMs: 500, graderTimeoutMs: 2000 },

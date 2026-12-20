@@ -66,8 +66,8 @@ void describe("dp_runner replies", () => {
     }
     const tests = [...corrupt({ name: "t", max_score: 1 }, "extra")];
     for (data of [
-      ...corrupt({ ok: true, artifact: "", tests: [] }, "error"),
-      ...tests.map((test) => ({ ok: true, artifact: "", tests: [test] })),
+      ...corrupt({ ok: true, artifact: "", modules: [], tests: [] }, "error"),
+      ...tests.map((test) => ({ ok: true, artifact: "", modules: [], tests: [test] })),
     ]) {
       protocolError(await grader.vm.compileGrader(code, timeout), "unexpected compileGrader reply");
     }
@@ -97,7 +97,10 @@ void describe("dp_runner replies", () => {
               case "compile":
                 return Promise.resolve({ ok: true, data: { ok: true, artifact, diagnostics } });
               case "compileGrader":
-                return Promise.resolve({ ok: true, data: { ok: true, artifact, tests: [] } });
+                return Promise.resolve({
+                  ok: true,
+                  data: { ok: true, artifact, modules: [], tests: [] },
+                });
               case "load":
                 return Promise.resolve({ ok: true, data: { ok: true } });
               case "call":
@@ -134,6 +137,56 @@ void describe("dp_runner replies", () => {
     );
   });
 
+  void it("limits a grader's artifact and modules together, and loads both", async (t) => {
+    const { boot } = await recordingBundle(t);
+    const base64 = (text: string) => Buffer.from(text).toString("base64");
+    const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+    for (const [artifactBytes, fits] of [
+      [6, true],
+      [5, false],
+    ] as const) {
+      const grader = await boot({ role: "grader", artifactBytes });
+      const sent: unknown[] = [];
+      grader.popcorn.tryCall = (_server, request) => {
+        sent.push(request);
+        const reply = {
+          ok: true,
+          artifact: base64("abc"),
+          modules: [base64("de"), base64("f")],
+          tests: [],
+        };
+        return Promise.resolve({
+          ok: true,
+          data: (request as unknown[])[0] === "grade" ? { ok: true } : reply,
+        });
+      };
+      try {
+        const built = await grader.vm.compileGrader(code, timeout);
+        assert.ok(built.ok);
+        if (!fits) {
+          assert.ok(!built.value.ok);
+          assert.match(built.value.error, /exceeds 5 bytes/);
+          continue;
+        }
+        assert.deepEqual(built.value, {
+          ok: true,
+          artifact: bytes("abc"),
+          modules: [bytes("de"), bytes("f")],
+          tests: [],
+        });
+        const { artifact, modules } = built.value as {
+          artifact: Uint8Array;
+          modules: Uint8Array[];
+        };
+        assert.ok((await grader.vm.runGrader(artifact, 0, host, timeout, modules)).ok);
+        assert.deepEqual(sent.at(-1), ["grade", base64("abc"), [base64("de"), base64("f")], 0, 1]);
+      } finally {
+        grader.vm.dispose();
+        await grader.vm.exited;
+      }
+    }
+  });
+
   void it("rejects invalid base64 even when the forgiving decoder would recover bytes", async (t) => {
     const { vm, popcorn, grader } = await runners(t);
     popcorn.tryCall = () => Promise.resolve({ ok: true, data: { ok: true } });
@@ -143,7 +196,13 @@ void describe("dp_runner replies", () => {
         Promise.resolve({ ok: true, data: { ok: true, artifact, diagnostics: [] } });
       protocolError(await vm.compile("s", "s.ex", timeout), "invalid base64");
       grader.popcorn.tryCall = () =>
-        Promise.resolve({ ok: true, data: { ok: true, artifact, tests: [] } });
+        Promise.resolve({ ok: true, data: { ok: true, artifact, modules: [], tests: [] } });
+      protocolError(await grader.vm.compileGrader(code, timeout), "invalid base64");
+      grader.popcorn.tryCall = () =>
+        Promise.resolve({
+          ok: true,
+          data: { ok: true, artifact: "", modules: [artifact], tests: [] },
+        });
       protocolError(await grader.vm.compileGrader(code, timeout), "invalid base64");
       popcorn.tryCall = () => Promise.resolve({ ok: true, data: { payload: artifact } });
       protocolError(await vm.call(empty), "invalid base64");

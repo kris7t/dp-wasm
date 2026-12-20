@@ -47,7 +47,12 @@ const PlannedTestReply = z
     ...(test.grader_timeout === undefined ? {} : { graderTimeoutMs: test.grader_timeout }),
   }));
 const CompileGraderReply = z.union([
-  z.strictObject({ ok: z.literal(true), artifact: z.string(), tests: z.array(PlannedTestReply) }),
+  z.strictObject({
+    ok: z.literal(true),
+    artifact: z.string(),
+    modules: z.array(z.string()),
+    tests: z.array(PlannedTestReply),
+  }),
   FailureReply,
 ]);
 const ResetReply = z.strictObject({ ok: z.boolean() });
@@ -67,7 +72,10 @@ export function call(payload: Uint8Array) {
   return request(CallReply, "call", toBase64(payload));
 }
 
-/** Compiles a grader and returns its plan (grader VM); the artifact is base64. */
+/**
+ * Compiles a grader and returns its plan (grader VM): its artifact is the
+ * script's module's BEAM binary and its modules the other modules', base64.
+ */
 export function compileGrader(code: GraderCode) {
   return request(
     CompileGraderReply,
@@ -80,8 +88,13 @@ export function compileGrader(code: GraderCode) {
 }
 
 /** Runs test number `test` of a compiled grader (grader VM). */
-export function grade(artifact: Uint8Array, test: number, run: number) {
-  return request(StatusReply, "grade", toBase64(artifact), test, run);
+export function grade(
+  artifact: Uint8Array,
+  modules: readonly Uint8Array[],
+  test: number,
+  run: number,
+) {
+  return request(StatusReply, "grade", toBase64(artifact), modules.map(toBase64), test, run);
 }
 
 /** Undoes what the tests since the last reset left behind (see `DpPopcorn.Reset`). */

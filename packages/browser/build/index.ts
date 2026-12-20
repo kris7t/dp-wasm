@@ -1,6 +1,7 @@
 // Node, without Vite: writing grading packages and static directories.
 export {
   type BrowserRuntimeBuild,
+  type GraderFileTypes,
   gradingPackageDirectory,
   integrity,
   ISOLATION_HEADERS,

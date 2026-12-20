@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -72,12 +72,42 @@ void describe(
       }
     });
 
-    void it("leaves out the compile-only reference solution", async () => {
+    void it("stores each module as a BEAM file, but not the reference solution", async () => {
       const [grader] = manifest.graders;
       assert.ok(grader);
-      const artifact = await file(grader.artifact.url);
-      assert.ok(artifact.includes("FibChecks"));
-      assert.ok(!artifact.includes("FibReference"));
+      const refs = [grader.artifact, ...(grader.modules ?? [])];
+      assert.ok(refs.every((ref) => ref.url.endsWith(".beam")));
+      const files = await Promise.all(refs.map((ref) => file(ref.url)));
+      assert.ok(files.every((bytes) => bytes.subarray(0, 4).toString() === "FOR1"));
+      // The script's module, then the included file's.
+      assert.ok(files[0]?.includes("Elixir.DpGrader.Script"));
+      assert.deepEqual(
+        files.slice(1).map((bytes) => bytes.includes("Elixir.FibChecks")),
+        [true],
+      );
+      assert.ok(files.every((bytes) => !bytes.includes("FibReference")));
+    });
+
+    void it("stores a module the graders share once", async () => {
+      // The example, with its hidden grader made public: both include lib/fib_checks.ex.
+      const shared = join(dir, "shared");
+      await cp(example, shared, { recursive: true });
+      const assignment = JSON.parse(await readFile(join(shared, "assignment.json"), "utf8")) as {
+        graders: { visibility: string }[];
+      };
+      for (const grader of assignment.graders) grader.visibility = "public";
+      await writeFile(join(shared, "assignment.json"), JSON.stringify(assignment));
+      const out = join(dir, "shared-package");
+      await run(process.execPath, ["--conditions=source", main, shared, "--bundle", out]);
+      const both = GradingPackageManifest.parse(
+        JSON.parse(await readFile(join(out, "manifest.json"), "utf8")),
+      );
+      const [a, b] = both.graders;
+      assert.ok(a?.modules && b?.modules);
+      assert.deepEqual(a.modules, b.modules);
+      assert.notEqual(a.artifact.url, b.artifact.url);
+      const stored = (await readdir(join(out, "files"))).filter((name) => name.endsWith(".beam"));
+      assert.equal(stored.length, 2 + a.modules.length);
     });
 
     void it("grades with the bundled grader", async () => {

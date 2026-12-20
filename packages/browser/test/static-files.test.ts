@@ -20,8 +20,14 @@ import {
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const js = (text: string): SandboxFile => ({ type: "text/javascript", bytes: bytes(text) });
+const types = { artifact: ".art", module: ".mod" };
 const fingerprint = (files: [string, SandboxFile][]) =>
-  runtimeFingerprint({ id: "test", module: "test", files: () => Promise.resolve(files) });
+  runtimeFingerprint({
+    id: "test",
+    module: "test",
+    files: () => Promise.resolve(files),
+    graderFiles: types,
+  });
 
 void describe("static directories", () => {
   let dir: string;
@@ -34,27 +40,33 @@ void describe("static directories", () => {
 
   void it("store each grader file once, by content, and list it with its integrity", () => {
     const shared = bytes("shared module");
-    const { manifest, files } = gradingPackageDirectory({
-      runtime: { id: "test", fingerprint: integrity(bytes("runtime")) },
-      submission: { fileName: "solution.exs", maxBytes: 1000 },
-      limits: DEFAULT_LIMITS,
-      isolation: DEFAULT_ISOLATION,
-      graders: ["a", "b"].map((name) => ({
-        kind: "compiled",
-        name,
-        artifact: bytes(`artifact ${name}`),
-        modules: [shared],
-        tests: [{ name: "t", maxScore: 1 }],
-      })),
-    });
+    const { manifest, files } = gradingPackageDirectory(
+      {
+        runtime: { id: "test", fingerprint: integrity(bytes("runtime")) },
+        submission: { fileName: "solution.exs", maxBytes: 1000 },
+        limits: DEFAULT_LIMITS,
+        isolation: DEFAULT_ISOLATION,
+        graders: ["a", "b"].map((name) => ({
+          kind: "compiled",
+          name,
+          artifact: bytes(`artifact ${name}`),
+          modules: [shared],
+          tests: [{ name: "t", maxScore: 1 }],
+        })),
+      },
+      types,
+    );
     assert.deepEqual(GradingPackageManifest.parse(manifest), manifest);
     const [a, b] = manifest.graders;
     assert.equal(a?.modules?.[0]?.url, b?.modules?.[0]?.url);
     assert.notEqual(a?.artifact.url, b?.artifact.url);
     assert.equal([...files.entries()].length, 3);
-    for (const ref of [a?.artifact, a?.modules?.[0]]) {
+    for (const [ref, extension] of [
+      [a?.artifact, "art"],
+      [a?.modules?.[0], "mod"],
+    ] as const) {
       assert.ok(ref);
-      assert.match(ref.url, /^files\/[0-9a-f]{32}\.bin$/);
+      assert.match(ref.url, new RegExp(`^files/[0-9a-f]{32}\\.${extension}$`));
       const stored = files.get(ref.url);
       assert.ok(stored);
       assert.equal(ref.integrity, integrity(stored));
@@ -94,13 +106,16 @@ void describe("static directories", () => {
   void it("are written with compressed copies, and replace the one there before", async () => {
     const target = join(dir, "package");
     const write = async (text: string) => {
-      const { manifest, files } = gradingPackageDirectory({
-        runtime: { id: "test", fingerprint: integrity(bytes("runtime")) },
-        submission: { fileName: "solution.exs", maxBytes: 1000 },
-        limits: DEFAULT_LIMITS,
-        isolation: DEFAULT_ISOLATION,
-        graders: [{ kind: "compiled", name: "g", artifact: bytes(text.repeat(100)), tests: [] }],
-      });
+      const { manifest, files } = gradingPackageDirectory(
+        {
+          runtime: { id: "test", fingerprint: integrity(bytes("runtime")) },
+          submission: { fileName: "solution.exs", maxBytes: 1000 },
+          limits: DEFAULT_LIMITS,
+          isolation: DEFAULT_ISOLATION,
+          graders: [{ kind: "compiled", name: "g", artifact: bytes(text.repeat(100)), tests: [] }],
+        },
+        types,
+      );
       await writeStaticDirectory(target, { manifest, files });
       return manifest;
     };
