@@ -1,0 +1,11 @@
+{
+  // Browser-only package: DOM APIs, no Node types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["es2024", "dom", "dom.iterable"]
+  },
+  "include": ["src"],
+  "references": [{ "path": "../model" }, { "path": "../core" }]
+}

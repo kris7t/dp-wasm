@@ -9,6 +9,7 @@ import {
   HOST_EXITED,
   type ProcessScope,
   RemoteVmProvider,
+  type Teardown,
   RpcPeer,
   type VmRole,
 } from "@dp-wasm/core";
@@ -74,13 +75,6 @@ export interface HostSandbox {
 
 /** How long a killed host process may take to exit before its cgroup is killed. */
 const EXIT_WAIT_MS = 5_000;
-
-/**
- * How a host's teardown ended: `complete` once nothing of its process can
- * remain and all it held is released; otherwise, why that can't be told
- * (its process may still run, and its user is kept).
- */
-export type Teardown = { complete: true } | { complete: false; reason: string };
 
 /**
  * One sandbox host process, and everything acquired for it: its user, its

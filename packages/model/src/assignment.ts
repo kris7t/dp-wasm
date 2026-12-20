@@ -71,8 +71,25 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   graderArtifactBytes: 16 * MiB,
 });
 
-/** Manifest limits, normalized to milliseconds and bytes with defaults filled in. */
-export const Limits = z
+const positive = z.int().positive();
+
+/** {@link Limits} as a job holds them, in milliseconds and bytes. */
+export const Limits = z.strictObject({
+  compileTimeoutMs: positive,
+  loadTimeoutMs: positive,
+  testTimeoutMs: positive,
+  graderTimeoutMs: positive,
+  graderCompileTimeoutMs: positive,
+  jobTimeoutMs: positive,
+  memoryBytes: positive,
+  graderMemoryBytes: positive,
+  outputBytes: positive,
+  payloadBytes: positive,
+  graderArtifactBytes: positive,
+}) satisfies z.ZodType<Limits>;
+
+/** {@link Limits} as a manifest gives them, with units and defaults. */
+export const LimitsSetting = z
   .strictObject({
     compileTimeout: Timeout.default(DEFAULT_LIMITS.compileTimeoutMs),
     loadTimeout: Timeout.default(DEFAULT_LIMITS.loadTimeoutMs),
@@ -98,7 +115,8 @@ export const Limits = z
     outputBytes: limits.outputSize,
     payloadBytes: limits.payloadSize,
     graderArtifactBytes: limits.graderArtifactSize,
-  }));
+  }))
+  .pipe(Limits);
 
 /**
  * How the tests of a job are kept apart, for its student and its grader VMs
@@ -264,7 +282,7 @@ export const AssignmentManifest = z
         maxSize: byteSize.default(100_000),
       })
       .transform(({ fileName, maxSize }) => ({ fileName, maxBytes: maxSize })),
-    limits: Limits.default(Limits.parse({})),
+    limits: LimitsSetting.default(LimitsSetting.parse({})),
     isolation: Isolation.default(Isolation.parse({})),
     allGraders: AllGraders.default({ include: [], compileOnly: [] }),
     /** Run in order, each in grader VMs of its own. */

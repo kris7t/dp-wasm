@@ -29,11 +29,12 @@ export {
   TestOutcome,
 } from "./grader.ts";
 export type { GraderHost } from "./grader.ts";
+export { HostedVm, type Teardown, type VmHost, VM_STOP_MS } from "./hosted-vm.ts";
 export { compileGraders } from "./job/compile-graders.ts";
 export { runJob } from "./job/run.ts";
 export { checkPlan } from "./job/plan.ts";
 export type { Checked, Plan } from "./job/plan.ts";
-export type { CompiledGrader, Grader, GraderSource, JobSpec } from "./job/spec.ts";
+export { type CompiledGrader, type Grader, GraderSource, JobSpec } from "./job/spec.ts";
 export { plansOf, summarize } from "./job/verdict.ts";
 export type { GraderPlans, JobOutcome } from "./job/verdict.ts";
 export { vmOptions } from "./job/vm-options.ts";

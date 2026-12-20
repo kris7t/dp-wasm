@@ -1,0 +1,31 @@
+{
+  "name": "@dp-wasm/browser-popcorn",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Elixir on Popcorn in the in-browser runner",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "vite --config dev/vite.config.ts"
+  },
+  "dependencies": {
+    "@dp-wasm/browser": "0.0.0",
+    "@dp-wasm/runtime-popcorn": "0.0.0"
+  },
+  "devDependencies": {
+    "@dp-wasm/node": "0.0.0",
+    "@vitest/browser-playwright": "^5.1.2",
+    "playwright": "^1.66.1",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

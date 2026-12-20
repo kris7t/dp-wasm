@@ -1,9 +1,10 @@
 /**
  * What a job grades: the submission, its limits and the graders to run.
  */
-import type { Isolation, Limits, MinScore } from "@dp-wasm/model";
-import type * as z from "zod";
+import { Isolation, Limits, type MinScore } from "@dp-wasm/model";
+import * as z from "zod";
 
+import { SourceFileSchema } from "../remote/wire.ts";
 import type { GraderCode } from "../vm.ts";
 import type { Plan } from "./plan.ts";
 
@@ -35,6 +36,15 @@ export interface CompiledGrader {
   readonly plan: Plan;
 }
 
+export const GraderSource = SourceFileSchema.extend({
+  kind: z.literal("source"),
+  name: z.string(),
+  include: z.array(SourceFileSchema),
+  compileOnly: z.array(SourceFileSchema).optional(),
+  // Checked with the grader's plan, which reports it as the grader's error.
+  minScore: z.custom<z.input<typeof MinScore>>().optional(),
+}) satisfies z.ZodType<GraderSource>;
+
 export type Grader = GraderSource | CompiledGrader;
 
 /** Everything needed to grade one submission, with its graders compiled ahead or not. */
@@ -51,3 +61,16 @@ export interface JobSpec<G extends Grader = Grader> {
   /** Run in order, each in grader VMs of its own (see `grade`). */
   graders: G[];
 }
+
+/** A {@link JobSpec} whose graders `grader` validates, e.g. {@link GraderSource}. */
+export const JobSpec = <G extends Grader>(grader: z.ZodType<G>) =>
+  z.strictObject({
+    submission: z.string(),
+    source: z.string(),
+    fileName: z.string(),
+    maxBytes: z.int().positive(),
+    runtime: z.string(),
+    limits: Limits,
+    isolation: Isolation,
+    graders: z.array(grader),
+  }) satisfies z.ZodType<JobSpec<G>>;

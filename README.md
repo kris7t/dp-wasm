@@ -123,6 +123,9 @@ npm run build:swipl        # prepares SWI-Prolog Wasm and compiles both runtime 
 npm run grade -- examples/elixir/fib examples/elixir/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn needs the bundle)
+npm run test:browser       # grades with Popcorn in headless Chromium (needs the bundle and
+                           # npx playwright install --no-shell chromium)
+npm run dev -w @dp-wasm/browser-popcorn   # serves the in-browser runner; grade with dpWasm.grade(job) in the console
 npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with StreamData and the ExUnit runner
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier

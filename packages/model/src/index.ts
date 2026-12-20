@@ -6,6 +6,7 @@ export {
   Isolation,
   IsolationMode,
   Limits,
+  LimitsSetting,
   ManifestError,
   MinScore,
   MinScoreSetting,

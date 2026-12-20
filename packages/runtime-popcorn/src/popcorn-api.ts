@@ -63,22 +63,23 @@ const loaded = new Map<string, Promise<PopcornClass>>();
  * JavaScript evaluation requested from Elixir: under Node it would run in the
  * host with full privileges.
  */
-export function loadPopcorn(bundleUrl: URL): Promise<PopcornClass> {
+export function loadPopcorn(
+  bundleUrl: URL,
+  importModule: (href: string) => Promise<unknown> = (href) => import(/* @vite-ignore */ href),
+): Promise<PopcornClass> {
   const href = new URL("index.mjs", bundleUrl).href;
   let popcorn = loaded.get(href);
   if (popcorn === undefined) {
-    popcorn = (import(/* @vite-ignore */ href) as Promise<{ Popcorn: PopcornClass }>).then(
-      ({ Popcorn }) => {
-        Popcorn.prototype.runJs = function (request) {
-          this.sendRunJsReply(request, {
-            ok: false,
-            error: "Error: JavaScript interop is disabled in the sandbox",
-          });
-          return Promise.resolve();
-        };
-        return Popcorn;
-      },
-    );
+    popcorn = (importModule(href) as Promise<{ Popcorn: PopcornClass }>).then(({ Popcorn }) => {
+      Popcorn.prototype.runJs = function (request) {
+        this.sendRunJsReply(request, {
+          ok: false,
+          error: "Error: JavaScript interop is disabled in the sandbox",
+        });
+        return Promise.resolve();
+      };
+      return Popcorn;
+    });
     loaded.set(href, popcorn);
   }
   return popcorn;

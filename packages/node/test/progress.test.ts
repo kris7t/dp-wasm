@@ -4,11 +4,10 @@ import { it } from "node:test";
 import * as fc from "fast-check";
 import * as z from "zod";
 
-import { compileGraders, runJob, type GraderSource } from "@dp-wasm/core";
+import { compileGraders, runJob, type GraderSource, VM_STOP_MS } from "@dp-wasm/core";
 import { DEFAULT_LIMITS, type Limits } from "@dp-wasm/model";
 import { bytes, FakeRuntime, type GraderScript } from "../../core/test/fake-runtime.ts";
 import { simulate, type SimulationClock } from "../../core/test/simulation.ts";
-import { VM_STOP_MS } from "../src/hosted-vm.ts";
 import {
   assertJobResult,
   filterRequests,

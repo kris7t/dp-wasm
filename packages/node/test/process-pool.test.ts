@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 
-import { systemClock, type Vm, type VmExit, type VmOwner } from "@dp-wasm/core";
+import {
+  HostedVm,
+  systemClock,
+  type Teardown,
+  type Vm,
+  type VmExit,
+  type VmHost,
+  type VmOwner,
+  VM_STOP_MS,
+} from "@dp-wasm/core";
 import { ProcessPool } from "@dp-wasm/node";
 
 import type { JobSandbox } from "../src/confinement.ts";
-import type { HostProcess, Teardown } from "../src/host.ts";
-import { HostedVm, VM_STOP_MS, type VmHost } from "../src/hosted-vm.ts";
+import type { HostProcess } from "../src/host.ts";
 import { PoolJob } from "../src/pool-job.ts";
 
 /** Owns a VM leased directly: takes it on as it is, and records it. */

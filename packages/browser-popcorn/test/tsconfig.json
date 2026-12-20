@@ -1,0 +1,18 @@
+{
+  // Run in the browser by Vitest; its config and `commands.ts` run in Node.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node", "vitest/browser"]
+  },
+  "include": [".", "../vitest.config.ts", "../build", "../../browser/build"],
+  "references": [
+    { "path": ".." },
+    { "path": "../../browser" },
+    { "path": "../../node" },
+    { "path": "../../core" }
+  ]
+}

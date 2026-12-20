@@ -4,6 +4,7 @@
 import {
   abortable,
   type Clock,
+  HostedVm,
   type HostLosses,
   type ProcessScope,
   Slot,
@@ -16,7 +17,6 @@ import {
 
 import type { JobSandbox } from "./confinement.ts";
 import type { HostProcess } from "./host.ts";
-import { HostedVm } from "./hosted-vm.ts";
 
 /** What a {@link PoolJob} gets from its pool. */
 export interface JobPool {

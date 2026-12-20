@@ -1,0 +1,30 @@
+{
+  "name": "@dp-wasm/browser",
+  "version": "0.0.0",
+  "private": true,
+  "description": "In-browser grading: runs jobs in sandboxed iframes with opaque origins, without network access",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sandbox": {
+      "source": "./src/sandbox-api.ts",
+      "types": "./dist/sandbox-api.d.ts",
+      "default": "./dist/sandbox-api.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@dp-wasm/core": "0.0.0",
+    "@dp-wasm/model": "0.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vite": "^8.4.4"
+  }
+}

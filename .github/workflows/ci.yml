@@ -75,6 +75,12 @@ jobs:
         run: npm run build:bundle
       - name: Integration tests
         run: npm run test:integration
+      # The Chromium build of the locked Playwright version, not its headless
+      # shell, which doesn't isolate sandboxed frames.
+      - name: Install Chromium for the browser tests
+        run: npx playwright install --with-deps --no-shell chromium
+      - name: In-browser runner tests
+        run: npm run test:browser
       - name: Cook the test bundle
         run: npm run build:bundle:test
       - name: Elixir unit tests

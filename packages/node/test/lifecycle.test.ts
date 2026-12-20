@@ -12,10 +12,10 @@ import {
   TeardownError,
   vmOptions,
   type VmOwner,
+  VM_STOP_MS,
 } from "@dp-wasm/core";
 import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 
-import { VM_STOP_MS } from "../src/hosted-vm.ts";
 import { simulatedPool, type SandboxScenario } from "./simulated-pool.ts";
 import { explore, simulate, type SimulationClock } from "../../core/test/simulation.ts";
 

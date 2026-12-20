@@ -36,6 +36,18 @@
     },
     {
       "path": "packages/cli/test"
+    },
+    {
+      "path": "packages/browser"
+    },
+    {
+      "path": "packages/browser-popcorn"
+    },
+    {
+      "path": "packages/browser-popcorn/dev"
+    },
+    {
+      "path": "packages/browser-popcorn/test"
     }
   ]
 }

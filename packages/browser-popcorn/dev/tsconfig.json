@@ -1,0 +1,14 @@
+{
+  // The development app (browser), its Vite config and the build side of
+  // the runtime (Node).
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node"],
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true
+  },
+  "include": [".", "../build", "../../browser/build"],
+  "references": [{ "path": ".." }, { "path": "../../browser" }, { "path": "../../core" }]
+}

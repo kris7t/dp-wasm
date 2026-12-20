@@ -1,22 +1,22 @@
 /**
- * VMs leased from sandbox host processes, as a process pool hands them out.
+ * VMs leased from host processes (or the browser's host frames), as a pool
+ * hands them out.
  */
+import type { Clock } from "./deadline.ts";
+import type { GraderHost } from "./grader.ts";
 import {
   type Artifact,
-  type Clock,
   type CompileOutcome,
   type GraderBuild,
   type GraderCode,
-  type GraderHost,
   hostName,
   type Outcome,
   type Recycled,
   type Vm,
   type VmCallOutcome,
   type VmExit,
-} from "@dp-wasm/core";
-
-import type { HostProcess } from "./host.ts";
+  type VmRole,
+} from "./vm.ts";
 
 /**
  * How long a disposed VM may take to stop before its host process is killed:
@@ -25,8 +25,21 @@ import type { HostProcess } from "./host.ts";
  */
 export const VM_STOP_MS = 10_000;
 
+/**
+ * How a host's teardown ended: `complete` once nothing of it can remain and
+ * all it held is released; otherwise, why that can't be told (its process
+ * may still run).
+ */
+export type Teardown = { complete: true } | { complete: false; reason: string };
+
 /** What a {@link HostedVm} needs of its host process. */
-export type VmHost = Pick<HostProcess, "role" | "kill" | "torndown">;
+export interface VmHost {
+  readonly role: VmRole;
+  /** Stops the host: on purpose without a `reason`, else as lost. */
+  kill(reason?: string): void;
+  /** Resolves once the host is torn down, with how that ended. */
+  readonly torndown: Promise<Teardown>;
+}
 
 /**
  * A VM from a host process. Its exit after {@link dispose} is bounded here,
