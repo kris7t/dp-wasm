@@ -1,0 +1,11 @@
+{
+  // Runs in a host worker: Web APIs, no Node types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["es2024", "dom", "dom.iterable"]
+  },
+  "include": ["src"],
+  "references": [{ "path": "../browser" }, { "path": "../core" }, { "path": "../runtime-swipl" }]
+}

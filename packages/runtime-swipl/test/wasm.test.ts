@@ -4,7 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
-import { SwiplWasm } from "@dp-wasm/runtime-swipl";
+import { verifySwiplEngine } from "@dp-wasm/runtime-swipl";
 import { cookRuntime } from "../src/qlf.ts";
 import { assertQlfSources, bootOptions, data, loader, MiB, runtime, wasm } from "./vm-harness.ts";
 
@@ -82,9 +82,10 @@ void describe("SWI-Prolog Wasm", () => {
 
   void it("rejects the upstream binary and damaged build assets", async () => {
     const upstream = await readFile(new URL("swipl-web.wasm", loader));
-    await assert.rejects(SwiplWasm.compile(upstream, data), /swipl-web\.wasm/);
-    await assert.rejects(SwiplWasm.compile(wasm.subarray(1), data), /swipl-web\.wasm/);
-    await assert.rejects(SwiplWasm.compile(wasm, data.subarray(1)), /swipl-web\.data/);
+    await verifySwiplEngine(wasm, data);
+    await assert.rejects(verifySwiplEngine(upstream, data), /swipl-web\.wasm/);
+    await assert.rejects(verifySwiplEngine(wasm.subarray(1), data), /swipl-web\.wasm/);
+    await assert.rejects(verifySwiplEngine(wasm, data.subarray(1)), /swipl-web\.data/);
   });
 
   void it("links each instance to its own host-capped memory and filesystem", async () => {

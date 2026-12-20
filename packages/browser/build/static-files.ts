@@ -35,6 +35,11 @@ export interface BrowserRuntimeBuild {
   id: string;
   /** A module specifier, resolved from this package with the `source` condition. */
   module: string;
+  /**
+   * Other modules its VMs start, e.g. as workers, by name: each is built
+   * into `sandbox/<name>.js` (see `runtimeEntryUrl`).
+   */
+  entries?: Readonly<Record<string, string>>;
   files(): Promise<Iterable<[path: string, file: SandboxFile]>>;
   /** The extensions of its compiled graders' files in grading packages. */
   graderFiles: GraderFileTypes;

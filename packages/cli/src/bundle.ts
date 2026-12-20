@@ -9,10 +9,14 @@ import {
   writeGradingPackage,
 } from "@dp-wasm/browser/build";
 import { popcornBrowserRuntime } from "@dp-wasm/browser-popcorn/build";
+import { swiplBrowserRuntime } from "@dp-wasm/browser-swipl/build";
 import type { AssignmentManifest, Isolation } from "@dp-wasm/model";
 
 /** The runtimes the in-browser runner is built with (`npm run build:sandbox`). */
-export const BROWSER_RUNTIMES: readonly BrowserRuntimeBuild[] = [popcornBrowserRuntime()];
+export const BROWSER_RUNTIMES: readonly BrowserRuntimeBuild[] = [
+  popcornBrowserRuntime(),
+  swiplBrowserRuntime(),
+];
 
 /**
  * The graders to bundle: those `selected`, or else all public ones, in the

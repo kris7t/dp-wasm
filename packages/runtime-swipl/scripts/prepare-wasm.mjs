@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 import { cookRuntime } from "../src/qlf.ts";
-import { SwiplWasm } from "../src/wasm.ts";
+import { SwiplWasm, verifySwiplEngine } from "../src/wasm.ts";
 
 import {
   MAX_PAGES,
@@ -118,7 +118,9 @@ await writeFile(new URL("swipl-web.wasm", outDir), patched);
 
 // Compile with the exact engine that will load the QLFs.
 const loader = import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js");
-const runtime = await SwiplWasm.compile(patched, await readFile(new URL("swipl-web.data", loader)));
+const data = await readFile(new URL("swipl-web.data", loader));
+await verifySwiplEngine(patched, data);
+const runtime = await SwiplWasm.compile(patched, data);
 const library = new URL("../prolog/lib/", import.meta.url);
 const files = (await readdir(library)).filter((name) => name.endsWith(".pl")).sort();
 const sources = await Promise.all(

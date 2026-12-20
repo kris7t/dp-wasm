@@ -53,7 +53,13 @@
       "path": "packages/browser-popcorn/build"
     },
     {
-      "path": "packages/browser-popcorn/dev"
+      "path": "packages/browser-swipl"
+    },
+    {
+      "path": "packages/browser-swipl/build"
+    },
+    {
+      "path": "packages/browser-swipl/test"
     },
     {
       "path": "packages/browser-popcorn/test"

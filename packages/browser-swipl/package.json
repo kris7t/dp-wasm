@@ -1,0 +1,28 @@
+{
+  "name": "@dp-wasm/browser-swipl",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SWI-Prolog in the in-browser runner",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./build": {
+      "source": "./build/index.ts",
+      "types": "./dist/build/index.d.ts",
+      "default": "./dist/build/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@dp-wasm/browser": "0.0.0",
+    "@dp-wasm/core": "0.0.0",
+    "@dp-wasm/runtime-swipl": "0.0.0",
+    "swipl-wasm": "8.3.1"
+  }
+}

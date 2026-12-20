@@ -1,7 +1,7 @@
 /**
- * End-to-end: `dp-grade --bundle` compiles the example assignment's public
+ * End-to-end: `dp-grade --bundle` compiles an example assignment's public
  * grader into a grading package, which grades like the grader it came
- * from. Needs the cooked bundle (`npm run build:bundle`).
+ * from. Popcorn's needs the cooked bundle (`npm run build:bundle`).
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -16,7 +16,9 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { GradingPackageManifest } from "@dp-wasm/browser";
 import { integrity, runtimeFingerprint } from "@dp-wasm/browser/build";
 import { popcornBrowserRuntime } from "@dp-wasm/browser-popcorn/build";
+import { swiplBrowserRuntime } from "@dp-wasm/browser-swipl/build";
 import { compiledGrader, maxMessageBytes, runJob } from "@dp-wasm/core";
+import type { JobResult } from "@dp-wasm/model";
 import { ProcessPool } from "@dp-wasm/node";
 
 const root = join(import.meta.dirname, "../../../..");
@@ -25,6 +27,60 @@ const bundle = join(root, "packages/runtime-popcorn/bundle/index.mjs");
 const main = join(root, "packages/cli/src/main.ts");
 
 const run = promisify(execFile);
+
+/** Bundles `assignment` into `dir/package`, and reads its manifest. */
+async function bundled(assignment: string, dir: string): Promise<GradingPackageManifest> {
+  await run(process.execPath, [
+    "--conditions=source",
+    main,
+    assignment,
+    "--bundle",
+    join(dir, "package"),
+  ]);
+  return GradingPackageManifest.parse(
+    JSON.parse(await readFile(join(dir, "package/manifest.json"), "utf8")),
+  );
+}
+
+/** Grades one of `assignment`'s submissions with the graders of its package in `dir`. */
+async function gradeBundled(
+  manifest: GradingPackageManifest,
+  dir: string,
+  assignment: string,
+  submission: string,
+): Promise<JobResult> {
+  const file = async (url: string) => new Uint8Array(await readFile(join(dir, "package", url)));
+  const graders = await Promise.all(
+    manifest.graders.map(async ({ name, artifact, modules, tests, minScore }) =>
+      compiledGrader(
+        {
+          kind: "compiled",
+          name,
+          artifact: await file(artifact.url),
+          ...(modules && { modules: await Promise.all(modules.map((ref) => file(ref.url))) }),
+          tests,
+          ...(minScore && { minScore }),
+        },
+        manifest.limits.graderArtifactBytes,
+      ),
+    ),
+  );
+  const pool = new ProcessPool({ jobs: 1, maxMessageBytes: maxMessageBytes(manifest.limits) });
+  try {
+    return await runJob(pool, {
+      submission,
+      source: await readFile(join(assignment, "submissions", submission), "utf8"),
+      fileName: manifest.submission.fileName,
+      maxBytes: manifest.submission.maxBytes,
+      runtime: manifest.runtime.id,
+      limits: manifest.limits,
+      isolation: manifest.isolation,
+      graders,
+    });
+  } finally {
+    await pool.close();
+  }
+}
 
 void describe(
   "dp-grade --bundle",
@@ -36,16 +92,7 @@ void describe(
 
     before(async () => {
       dir = await mkdtemp(join(tmpdir(), "dp-wasm-bundle-"));
-      await run(process.execPath, [
-        "--conditions=source",
-        main,
-        example,
-        "--bundle",
-        join(dir, "package"),
-      ]);
-      manifest = GradingPackageManifest.parse(
-        JSON.parse(await readFile(join(dir, "package/manifest.json"), "utf8")),
-      );
+      manifest = await bundled(example, dir);
     });
 
     after(() => rm(dir, { recursive: true, force: true }));
@@ -111,43 +158,9 @@ void describe(
     });
 
     void it("grades with the bundled grader", async () => {
-      const graders = await Promise.all(
-        manifest.graders.map(async ({ name, artifact, modules, tests, minScore }) =>
-          compiledGrader(
-            {
-              kind: "compiled",
-              name,
-              artifact: new Uint8Array(await file(artifact.url)),
-              ...(modules && {
-                modules: await Promise.all(
-                  modules.map(async (ref) => new Uint8Array(await file(ref.url))),
-                ),
-              }),
-              tests,
-              ...(minScore && { minScore }),
-            },
-            manifest.limits.graderArtifactBytes,
-          ),
-        ),
-      );
-      const pool = new ProcessPool({ jobs: 1, maxMessageBytes: maxMessageBytes(manifest.limits) });
-      try {
-        const source = await readFile(join(example, "submissions/good.exs"), "utf8");
-        const result = await runJob(pool, {
-          submission: "good.exs",
-          source,
-          fileName: manifest.submission.fileName,
-          maxBytes: manifest.submission.maxBytes,
-          runtime: manifest.runtime.id,
-          limits: manifest.limits,
-          isolation: manifest.isolation,
-          graders,
-        });
-        assert.equal(result.status, "graded");
-        assert.equal(result.score, 2);
-      } finally {
-        await pool.close();
-      }
+      const result = await gradeBundled(manifest, dir, example, "good.exs");
+      assert.equal(result.status, "graded");
+      assert.equal(result.score, 2);
     });
 
     void it("refuses to bundle a hidden grader", async () => {
@@ -172,3 +185,39 @@ void describe(
     });
   },
 );
+
+void describe("dp-grade --bundle with SWI-Prolog", () => {
+  const prolog = join(root, "examples/prolog/fib");
+  let dir: string;
+  let manifest: GradingPackageManifest;
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), "dp-wasm-bundle-"));
+    manifest = await bundled(prolog, dir);
+  });
+
+  after(() => rm(dir, { recursive: true, force: true }));
+
+  void it("stores the public grader as QLF files, but not the reference solution", async () => {
+    assert.deepEqual(manifest.runtime, {
+      id: "swipl",
+      fingerprint: await runtimeFingerprint(swiplBrowserRuntime()),
+    });
+    const [grader] = manifest.graders;
+    assert.ok(grader);
+    // The script's QLF, then the included file's.
+    const refs = [grader.artifact, ...(grader.modules ?? [])];
+    assert.ok(refs.every((ref) => ref.url.endsWith(".qlf")));
+    const files = await Promise.all(refs.map((ref) => readFile(join(dir, "package", ref.url))));
+    assert.ok(files.every((bytes) => bytes.subarray(0, 20).toString() === "SWI-Prolog .qlf file"));
+    assert.equal(files.length, 2);
+    assert.ok(files[1]?.includes("fib_checks"));
+    assert.ok(files.every((bytes) => !bytes.includes("fib_reference")));
+  });
+
+  void it("grades with the bundled grader", async () => {
+    const result = await gradeBundled(manifest, dir, prolog, "good.pl");
+    assert.equal(result.status, "graded");
+    assert.equal(result.score, 5);
+  });
+});

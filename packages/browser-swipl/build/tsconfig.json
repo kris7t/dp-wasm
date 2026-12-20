@@ -1,0 +1,15 @@
+{
+  // Node: building the runner with SWI-Prolog.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "../dist/build",
+    "types": ["node"]
+  },
+  "include": ["."],
+  "references": [
+    { "path": ".." },
+    { "path": "../../browser/build" },
+    { "path": "../../runtime-swipl" }
+  ]
+}

@@ -9,5 +9,7 @@
     "types": ["node"]
   },
   "include": ["."],
+  // The runner tests' helpers: checked with each runtime's tests.
+  "exclude": ["browser"],
   "references": [{ "path": ".." }, { "path": "../build" }, { "path": "../../model" }]
 }

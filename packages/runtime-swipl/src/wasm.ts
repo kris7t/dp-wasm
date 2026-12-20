@@ -56,15 +56,14 @@ export class SwiplWasm {
     this.#data = data;
   }
 
+  /**
+   * Compiles the engine, which whoever loads it has checked with
+   * `verifySwiplEngine`: a VM's worker may have no `crypto.subtle` (a
+   * browser's `blob:` worker under an opaque origin isn't a secure context).
+   */
   static async compile(wasm: Uint8Array, data: Uint8Array): Promise<SwiplWasm> {
-    const wasmCopy = Uint8Array.from(wasm);
-    const dataCopy = Uint8Array.from(data);
-    await Promise.all([
-      verifyAsset(wasmCopy, PATCHED_WASM_SHA256, "swipl-web.wasm"),
-      verifyAsset(dataCopy, DATA_SHA256, "swipl-web.data"),
-    ]);
-    const compiled = await WebAssembly.compile(wasmCopy);
-    return new SwiplWasm(compiled, dataCopy);
+    const compiled = await WebAssembly.compile(Uint8Array.from(wasm));
+    return new SwiplWasm(compiled, Uint8Array.from(data));
   }
 
   /**
@@ -167,12 +166,20 @@ function rejectImport(): never {
   throw new Error("SWI-Prolog called a disabled Wasm import");
 }
 
-async function verifyAsset(
-  bytes: Uint8Array<ArrayBuffer>,
-  expected: string,
-  fileName: string,
-): Promise<void> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+/**
+ * Checks that these are the engine's pinned, prepared files (`npm run
+ * build:swipl`): the patched `swipl-web.wasm`, which imports its memory, and
+ * `swipl-web.data`.
+ */
+export async function verifySwiplEngine(wasm: Uint8Array, data: Uint8Array): Promise<void> {
+  await Promise.all([
+    verifyAsset(wasm, PATCHED_WASM_SHA256, "swipl-web.wasm"),
+    verifyAsset(data, DATA_SHA256, "swipl-web.data"),
+  ]);
+}
+
+async function verifyAsset(bytes: Uint8Array, expected: string, fileName: string): Promise<void> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes)));
   const hash = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
   if (hash !== expected) throw new Error(`unrecognized SWI-Prolog asset ${fileName}`);
 }

@@ -1,5 +1,6 @@
 {
-  // Run in the browser by Vitest; its config and `commands.ts` run in Node.
+  // Run in the browser by Vitest; its config and the runner tests' helpers
+  // (`packages/browser/test/browser`) run in Node.
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
@@ -8,7 +9,7 @@
     "lib": ["es2024", "dom", "dom.iterable"],
     "types": ["node", "vitest/browser"]
   },
-  "include": [".", "../vitest.config.ts"],
+  "include": [".", "../vitest.config.ts", "../../browser/test/browser"],
   "references": [
     { "path": ".." },
     { "path": "../build" },

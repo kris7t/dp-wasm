@@ -4,7 +4,12 @@ import { readFile } from "node:fs/promises";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 import type { CallReply, EndTestRequest, GraderHost, GraderRequest } from "@dp-wasm/core";
-import { callSwiplStudent, SwiplWasm, type SwiplBridgeModule } from "@dp-wasm/runtime-swipl";
+import {
+  callSwiplStudent,
+  type SwiplBridgeModule,
+  SwiplWasm,
+  verifySwiplEngine,
+} from "@dp-wasm/runtime-swipl";
 
 export const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
 export const [wasm, data] = await Promise.all([
@@ -12,6 +17,7 @@ export const [wasm, data] = await Promise.all([
   readFile(new URL("swipl-web.data", loader)),
 ]);
 // Share the compiled engine. Each boot still gets its own memory and filesystem.
+await verifySwiplEngine(wasm, data);
 export const runtime = await SwiplWasm.compile(wasm, data);
 export const MiB = 1024 * 1024;
 export const payloadBytes = 64 * 1024;

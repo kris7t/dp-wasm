@@ -11,4 +11,3 @@ packages/runtime-popcorn/bundle-test/
 /target/
 
 # Grading packages for the in-browser runner's development page
-packages/browser-popcorn/dev/public/

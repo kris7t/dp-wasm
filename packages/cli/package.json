@@ -16,6 +16,7 @@
   "dependencies": {
     "@dp-wasm/browser": "0.0.0",
     "@dp-wasm/browser-popcorn": "0.0.0",
+    "@dp-wasm/browser-swipl": "0.0.0",
     "@dp-wasm/core": "0.0.0",
     "@dp-wasm/model": "0.0.0",
     "@dp-wasm/node": "0.0.0"

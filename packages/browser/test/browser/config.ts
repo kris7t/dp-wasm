@@ -1,0 +1,61 @@
+/**
+ * The Vitest config of a runtime's runner tests (`npm run test:browser`), in
+ * the Chromium that Playwright downloads (`npx playwright install --no-shell
+ * chromium`). Not its headless shell: that runs sandboxed frames in their
+ * embedder's process, which the tests check that Chromium doesn't.
+ * The tests run in the page, as its embedder would, against a sandbox built
+ * with the runtimes given; `commands.ts` runs in Node.
+ */
+import { fileURLToPath } from "node:url";
+
+import { playwright } from "@vitest/browser-playwright";
+import { defaultClientConditions } from "vite";
+import type { BrowserCommand } from "vitest/node";
+import { defineConfig, type ViteUserConfig } from "vitest/config";
+
+import { type BrowserRuntimeBuild, ISOLATION_HEADERS } from "@dp-wasm/browser/build";
+import { sandboxFilesPlugin } from "@dp-wasm/browser/build/vite";
+import * as runnerCommands from "./commands.ts";
+import { servePackages } from "./packages.ts";
+
+export interface RunnerTestOptions {
+  /** The runtime package's directory: its tests are in `test/browser/`. */
+  root: URL;
+  runtimes: readonly BrowserRuntimeBuild[];
+  /** The runtime's own commands, besides `commands.ts`'. */
+  commands?: Record<string, BrowserCommand<never>>;
+}
+
+export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions): ViteUserConfig {
+  return defineConfig({
+    root: fileURLToPath(root),
+    plugins: [
+      sandboxFilesPlugin({ runtimes }),
+      {
+        name: "dp-wasm:test-packages",
+        configureServer(server) {
+          server.middlewares.use("/test-packages/", (req, res, next) => {
+            servePackages(req, res, next).catch(next);
+          });
+        },
+      },
+    ],
+    // Workspace packages run from source.
+    resolve: { conditions: ["source", ...defaultClientConditions] },
+    server: { headers: { ...ISOLATION_HEADERS } },
+    test: {
+      include: ["test/browser/**/*.test.ts"],
+      testTimeout: 60_000,
+      hookTimeout: 120_000,
+      browser: {
+        enabled: true,
+        headless: true,
+        // The frames are hidden: a screenshot shows an empty page.
+        screenshotFailures: false,
+        provider: playwright({ launchOptions: { channel: "chromium" } }),
+        instances: [{ browser: "chromium" }],
+        commands: { ...runnerCommands, ...commands },
+      },
+    },
+  });
+}

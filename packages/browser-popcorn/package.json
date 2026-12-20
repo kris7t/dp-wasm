@@ -19,9 +19,6 @@
   "files": [
     "dist"
   ],
-  "scripts": {
-    "dev": "node --conditions=source ../../node_modules/vite/bin/vite.js --config dev/vite.config.ts"
-  },
   "dependencies": {
     "@dp-wasm/browser": "0.0.0",
     "@dp-wasm/runtime-popcorn": "0.0.0"

@@ -28,6 +28,11 @@ export function sandboxUrl(path: string): string {
   return `${SANDBOX_ORIGIN}/${path}`;
 }
 
+/** The virtual URL of a runtime's entry module named `name` (see `BrowserRuntimeBuild.entries`). */
+export function runtimeEntryUrl(name: string): string {
+  return sandboxUrl(`sandbox/${name}.js`);
+}
+
 /** The files given to the sandboxes, by virtual URL. */
 export type SandboxFiles = ReadonlyMap<string, Blob>;
 

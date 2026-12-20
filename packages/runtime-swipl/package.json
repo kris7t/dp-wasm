@@ -9,6 +9,11 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./worker": {
+      "source": "./src/worker-entry.ts",
+      "types": "./dist/worker-entry.d.ts",
+      "default": "./dist/worker-entry.js"
     }
   },
   "dependencies": {

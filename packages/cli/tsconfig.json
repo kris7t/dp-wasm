@@ -13,6 +13,7 @@
     { "path": "../node" },
     { "path": "../browser" },
     { "path": "../browser/build" },
-    { "path": "../browser-popcorn/build" }
+    { "path": "../browser-popcorn/build" },
+    { "path": "../browser-swipl/build" }
   ]
 }

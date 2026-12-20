@@ -33,11 +33,17 @@ async function entryFiles(
   runtimes: readonly BrowserRuntimeBuild[],
 ): Promise<[string, SandboxFile][]> {
   const name = (path: string) => path.replace(/^sandbox\//, "").replace(/\.js$/, "");
-  const input = {
+  const input: Record<string, string> = {
     [name(ENTRIES.coordinator)]: "@dp-wasm/browser/entries/coordinator",
     [name(ENTRIES.hostFrame)]: "@dp-wasm/browser/entries/host-frame",
     [name(ENTRIES.hostWorker)]: HOST_WORKER,
   };
+  for (const runtime of runtimes) {
+    for (const [entry, module] of Object.entries(runtime.entries ?? {})) {
+      if (entry in input) throw new Error(`two entry modules named ${entry}`);
+      input[entry] = module;
+    }
+  }
   const hostWorker = [
     `import { serveHostWorker } from "@dp-wasm/browser/sandbox";`,
     ...runtimes.map(
@@ -65,6 +71,11 @@ async function entryFiles(
       modulePreload: false,
       rolldownOptions: {
         input,
+        // Emscripten's glue has direct `eval`s (SWI-Prolog's JavaScript
+        // interface): the sandboxes' CSP refuses them, whatever bundles them.
+        onLog: (level, log, handler) => {
+          if (log.code !== "EVAL") handler(level, log);
+        },
         preserveEntrySignatures: "strict",
         output: { format: "es", entryFileNames: "[name].js", chunkFileNames: "[name]-[hash].js" },
       },

@@ -15,18 +15,10 @@ import type { Isolation, JobResult } from "@dp-wasm/model";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
 
-import type { HostWatch, WatchedHostFrames } from "./commands.ts";
+import type { HostWatch, WatchedHostFrames } from "../../../browser/test/browser/commands.ts";
+import type {} from "./commands.ts";
 
-declare module "vitest/browser" {
-  interface BrowserCommands {
-    popcornBundleCooked(): Promise<boolean>;
-    bundleExample(): Promise<string>;
-    exampleSubmission(name: string): Promise<string>;
-    outOfProcessFrames(): Promise<string[]>;
-    watchHostFrames(watch: HostWatch): Promise<void>;
-    hostFrames(): Promise<WatchedHostFrames>;
-  }
-}
+const EXAMPLE = "elixir/fib";
 
 const cooked = await commands.popcornBundleCooked();
 
@@ -37,7 +29,9 @@ describe.skipIf(!cooked)("in-browser runner", () => {
   beforeAll(async () => {
     const [sandbox, assignment] = await Promise.all([
       loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href)),
-      commands.bundleExample().then((path) => loadGradingPackage(new URL(path, location.href))),
+      commands
+        .bundleExample(EXAMPLE)
+        .then((path) => loadGradingPackage(new URL(path, location.href))),
     ]);
     fib = assignment;
     grader = await BrowserGrader.open({ sandbox });
@@ -48,7 +42,9 @@ describe.skipIf(!cooked)("in-browser runner", () => {
   });
 
   async function grade(...submissions: string[]): Promise<JobResult[]> {
-    const sources = await Promise.all(submissions.map((name) => commands.exampleSubmission(name)));
+    const sources = await Promise.all(
+      submissions.map((name) => commands.exampleSubmission(EXAMPLE, name)),
+    );
     return Promise.all(submissions.map((name, i) => grader.grade(fib, name, sources[i] ?? "")));
   }
 
@@ -58,7 +54,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     submission: string,
     isolation?: Isolation,
   ): Promise<{ result: JobResult; hosts: WatchedHostFrames }> {
-    const source = await commands.exampleSubmission(submission);
+    const source = await commands.exampleSubmission(EXAMPLE, submission);
     await commands.watchHostFrames(watch);
     const [graded] = await Promise.allSettled([
       grader.grade(fib, submission, source, isolation && { isolation }),

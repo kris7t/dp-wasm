@@ -1,6 +1,6 @@
 /**
  * The grading packages the tests bundle (see `commands.ts`), and serving
- * them under `/test-packages/` (see `vitest.config.ts`).
+ * them under `/test-packages/` (see `config.ts`).
  */
 import { mkdtemp, readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";

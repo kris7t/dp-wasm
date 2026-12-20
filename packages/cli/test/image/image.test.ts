@@ -144,47 +144,52 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     }
   });
 
-  void it("bundles public graders for the sandbox files it ships", async () => {
-    const name = `dp-wasm-bundle-${String(process.pid)}`;
-    const out = await mkdtemp(join(tmpdir(), "dp-wasm-image-bundle-"));
-    try {
-      // Kept after it exits, to copy what it wrote out of it.
-      const run = await docker([
-        ...["run", "--name", name, "--network", "none"],
-        ...["-v", `${fibExample}:/work/fib:ro`, ...CONFINED, image ?? ""],
-        ...["fib", "--bundle", "package"],
-      ]);
-      assert.equal(run.code, 0, run.stderr);
-      assert.match(run.stderr, /wrote package: public$/m);
-      for (const [from, to] of [
-        ["/work/package", "package"],
-        ["/app/sandbox/manifest.json", "sandbox.json"],
-      ] as const) {
-        const copied = await docker(["cp", `${name}:${from}`, join(out, to)]);
-        assert.equal(copied.code, 0, copied.stderr);
+  for (const [assignment, runtimeFile] of [
+    ["elixir/fib", "popcorn/LICENSE"],
+    ["prolog/fib", "swipl/swipl-web.wasm"],
+  ] as const) {
+    void it(`bundles ${assignment}'s public graders for the sandbox files it ships`, async () => {
+      const name = `dp-wasm-bundle-${String(process.pid)}`;
+      const out = await mkdtemp(join(tmpdir(), "dp-wasm-image-bundle-"));
+      try {
+        // Kept after it exits, to copy what it wrote out of it.
+        const run = await docker([
+          ...["run", "--name", name, "--network", "none"],
+          ...["-v", `${join(examples, assignment)}:/work/fib:ro`, ...CONFINED, image ?? ""],
+          ...["fib", "--bundle", "package"],
+        ]);
+        assert.equal(run.code, 0, run.stderr);
+        assert.match(run.stderr, /wrote package: public$/m);
+        for (const [from, to] of [
+          ["/work/package", "package"],
+          ["/app/sandbox/manifest.json", "sandbox.json"],
+        ] as const) {
+          const copied = await docker(["cp", `${name}:${from}`, join(out, to)]);
+          assert.equal(copied.code, 0, copied.stderr);
+        }
+        const read = async (path: string) =>
+          JSON.parse(await readFile(join(out, path), "utf8")) as unknown;
+        const bundle = GradingPackageManifest.parse(await read("package/manifest.json"));
+        const sandbox = SandboxManifest.parse(await read("sandbox.json"));
+        assert.deepEqual(
+          bundle.graders.map((grader) => grader.name),
+          ["public"],
+        );
+        // Pinned to the runtime the image's sandbox files hold.
+        assert.deepEqual(
+          sandbox.runtimes.find((runtime) => runtime.id === bundle.runtime.id),
+          bundle.runtime,
+        );
+        const [grader] = bundle.graders;
+        assert.ok(grader);
+        await access(join(out, "package", `${grader.artifact.url}.br`));
+        assert.ok(sandbox.files.some((file) => file.path === runtimeFile));
+      } finally {
+        await docker(["rm", "--force", name]);
+        await rm(out, { recursive: true, force: true });
       }
-      const read = async (path: string) =>
-        JSON.parse(await readFile(join(out, path), "utf8")) as unknown;
-      const bundle = GradingPackageManifest.parse(await read("package/manifest.json"));
-      const sandbox = SandboxManifest.parse(await read("sandbox.json"));
-      assert.deepEqual(
-        bundle.graders.map((grader) => grader.name),
-        ["public"],
-      );
-      // Pinned to the runtime the image's sandbox files hold.
-      assert.deepEqual(
-        sandbox.runtimes.find((runtime) => runtime.id === bundle.runtime.id),
-        bundle.runtime,
-      );
-      const [grader] = bundle.graders;
-      assert.ok(grader);
-      await access(join(out, "package", `${grader.artifact.url}.br`));
-      assert.ok(sandbox.files.some((file) => file.path === "popcorn/LICENSE"));
-    } finally {
-      await docker(["rm", "--force", name]);
-      await rm(out, { recursive: true, force: true });
-    }
-  });
+    });
+  }
 
   for (const [assignment, maxScore] of [
     ["prolog/fib", 5],
