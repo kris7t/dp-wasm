@@ -165,16 +165,23 @@ void describe("web worker shim", () => {
     "reports a terminated worker as stopped once the workers it started have too",
     { skip: process.platform !== "linux" && "finds threads in /proc" },
     async () => {
-      // Node's worker threads that still run, by id: named so, and still
-      // with the process's memory (a thread that gave it up is exiting, and
-      // runs no more code; the kernel lists it for a moment longer). Not the
-      // pools of threads Node and V8 start as they need them. Read at once,
+      // Node's worker threads that still run, by id: named so, and not
+      // exiting. Not the pools of threads Node and V8 start as they need
+      // them. Node reports a thread's exit once joining it returned, which
+      // the kernel lets happen during its exit, before it gives up the
+      // process's memory: it runs no more code, but the kernel lists it a
+      // moment longer, with the process's memory, so the test tells it apart
+      // by the kernel's PF_EXITING flag, which is set first. Read at once,
       // without giving threads time to stop meanwhile.
+      const PF_EXITING = 0x4;
       const workerThreads = () =>
         readdirSync("/proc/self/task").filter((task) => {
           try {
             const status = readFileSync(`/proc/self/task/${task}/status`, "utf8");
-            return /^Name:\tWorkerThread$/m.test(status) && /^VmRSS:/m.test(status);
+            const stat = readFileSync(`/proc/self/task/${task}/stat`, "utf8");
+            // The fields after the name, which may hold spaces: flags is the 7th.
+            const flags = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[6]);
+            return /^Name:\tWorkerThread$/m.test(status) && (flags & PF_EXITING) === 0;
           } catch {
             return false; // Gone meanwhile.
           }
