@@ -41,7 +41,16 @@
       "path": "packages/browser"
     },
     {
+      "path": "packages/browser/build"
+    },
+    {
+      "path": "packages/browser/test"
+    },
+    {
       "path": "packages/browser-popcorn"
+    },
+    {
+      "path": "packages/browser-popcorn/build"
     },
     {
       "path": "packages/browser-popcorn/dev"

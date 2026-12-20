@@ -4,6 +4,8 @@
 #   docker run --rm --security-opt writable-cgroups=true \
 #     --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL \
 #     -v "$PWD:/work" dp-wasm <assignment-dir> <submissions>... [dp-grade options]
+# or, with <assignment-dir> --bundle <dir>, bundles its public graders for the
+# in-browser runner, whose sandbox files are in /app/sandbox.
 # Sandbox host processes must be confined in cgroups and run as users of their own.
 # Before Docker 28, use --cap-add SYS_ADMIN --security-opt apparmor=unconfined instead:
 # the entrypoint then makes the cgroup namespace writable itself, and drops
@@ -29,22 +31,25 @@ COPY packages/runtime-popcorn/elixir/lib lib
 RUN MIX_ENV=prod mix popcorn.cook --out-dir /src/bundle \
     && find /src/bundle \( -name '*.br' -o -name '*.gz' \) -delete
 
-# ---- Build the TypeScript packages ----
+# ---- Build the TypeScript packages and the in-browser runner's sandbox files ----
 FROM node:26.13.1-trixie-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
 # The entrypoint's Rust sources (packages/init) are built in the init stage.
 COPY --exclude=init packages packages
-RUN npm ci && npm run build && npm prune --omit=dev
+COPY --from=bundle /src/bundle packages/runtime-popcorn/bundle
+# Popcorn's notice covers its runtime: Erlang/OTP and Elixir compiled to Wasm.
+# The sandbox files ship it to browsers with the runtime.
+COPY --from=bundle /src/elixir/deps/popcorn/LICENSE packages/runtime-popcorn/bundle/LICENSE
+# The sandbox files hold the same runtime files as dp-grade loads, so that
+# the grading packages it bundles run in them.
+RUN npm ci && npm run build && npm run build:sandbox -- /app/sandbox && npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----
 FROM gcr.io/distroless/nodejs26-debian13
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /app /app
 COPY LICENSE /app/LICENSE
-COPY --from=bundle /src/bundle /app/packages/runtime-popcorn/bundle
-# Popcorn's notice covers its runtime: Erlang/OTP and Elixir compiled to Wasm.
-COPY --from=bundle /src/elixir/deps/popcorn/LICENSE /app/packages/runtime-popcorn/bundle/LICENSE
 COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init
 # Confinement is mandatory in this image: grading fails instead of running
 # student code without cgroup limits, Landlock or its own unprivileged user.

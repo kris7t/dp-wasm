@@ -8,9 +8,11 @@
     "lib": ["es2024", "dom", "dom.iterable"],
     "types": ["node", "vitest/browser"]
   },
-  "include": [".", "../vitest.config.ts", "../build", "../../browser/build"],
+  "include": [".", "../vitest.config.ts"],
   "references": [
     { "path": ".." },
+    { "path": "../build" },
+    { "path": "../../browser/build" },
     { "path": "../../browser" },
     { "path": "../../node" },
     { "path": "../../core" }

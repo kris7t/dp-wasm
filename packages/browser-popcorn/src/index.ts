@@ -1,6 +1,6 @@
 /**
  * Elixir on Popcorn in a host worker of the in-browser runner (the module
- * `build/runtime.ts` names). The cooked bundle's files are the sandbox's,
+ * `build/index.ts` names). The cooked bundle's files are the sandbox's,
  * under `popcorn/`.
  */
 import { type BrowserRuntime, sandboxUrl } from "@dp-wasm/browser/sandbox";

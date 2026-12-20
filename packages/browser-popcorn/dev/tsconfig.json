@@ -9,6 +9,12 @@
     "rewriteRelativeImportExtensions": false,
     "allowImportingTsExtensions": true
   },
-  "include": [".", "../build", "../../browser/build"],
-  "references": [{ "path": ".." }, { "path": "../../browser" }, { "path": "../../core" }]
+  "include": ["."],
+  "references": [
+    { "path": ".." },
+    { "path": "../build" },
+    { "path": "../../browser/build" },
+    { "path": "../../browser" },
+    { "path": "../../core" }
+  ]
 }

@@ -1,0 +1,144 @@
+/**
+ * End-to-end: `dp-grade --bundle` compiles the example assignment's public
+ * grader into a grading package, which grades like the grader it came
+ * from. Needs the cooked bundle (`npm run build:bundle`).
+ */
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { promisify } from "node:util";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+
+import { GradingPackageManifest } from "@dp-wasm/browser";
+import { integrity, runtimeFingerprint } from "@dp-wasm/browser/build";
+import { popcornBrowserRuntime } from "@dp-wasm/browser-popcorn/build";
+import { compiledGrader, maxMessageBytes, runJob } from "@dp-wasm/core";
+import { ProcessPool } from "@dp-wasm/node";
+
+const root = join(import.meta.dirname, "../../../..");
+const example = join(root, "examples/elixir/fib");
+const bundle = join(root, "packages/runtime-popcorn/bundle/index.mjs");
+const main = join(root, "packages/cli/src/main.ts");
+
+const run = promisify(execFile);
+
+void describe(
+  "dp-grade --bundle",
+  { skip: !existsSync(bundle) && "run npm run build:bundle first" },
+  () => {
+    let dir: string;
+    let manifest: GradingPackageManifest;
+    const file = (url: string) => readFile(join(dir, "package", url));
+
+    before(async () => {
+      dir = await mkdtemp(join(tmpdir(), "dp-wasm-bundle-"));
+      await run(process.execPath, [
+        "--conditions=source",
+        main,
+        example,
+        "--bundle",
+        join(dir, "package"),
+      ]);
+      manifest = GradingPackageManifest.parse(
+        JSON.parse(await readFile(join(dir, "package/manifest.json"), "utf8")),
+      );
+    });
+
+    after(() => rm(dir, { recursive: true, force: true }));
+
+    void it("bundles the public grader only, pinned to the runtime's files", async () => {
+      assert.deepEqual(
+        manifest.graders.map((grader) => grader.name),
+        ["public"],
+      );
+      assert.deepEqual(manifest.runtime, {
+        id: "popcorn",
+        fingerprint: await runtimeFingerprint(popcornBrowserRuntime()),
+      });
+      assert.equal(manifest.submission.fileName, "solution.exs");
+    });
+
+    void it("stores its files by content, with compressed copies of the same bytes", async () => {
+      for (const ref of manifest.graders.flatMap((g) => [g.artifact, ...(g.modules ?? [])])) {
+        const bytes = await file(ref.url);
+        assert.equal(integrity(bytes), ref.integrity);
+        assert.equal(bytes.byteLength, ref.size);
+        assert.deepEqual(gunzipSync(await file(`${ref.url}.gz`)), bytes);
+        assert.deepEqual(brotliDecompressSync(await file(`${ref.url}.br`)), bytes);
+      }
+    });
+
+    void it("leaves out the compile-only reference solution", async () => {
+      const [grader] = manifest.graders;
+      assert.ok(grader);
+      const artifact = await file(grader.artifact.url);
+      assert.ok(artifact.includes("FibChecks"));
+      assert.ok(!artifact.includes("FibReference"));
+    });
+
+    void it("grades with the bundled grader", async () => {
+      const graders = await Promise.all(
+        manifest.graders.map(async ({ name, artifact, modules, tests, minScore }) =>
+          compiledGrader(
+            {
+              kind: "compiled",
+              name,
+              artifact: new Uint8Array(await file(artifact.url)),
+              ...(modules && {
+                modules: await Promise.all(
+                  modules.map(async (ref) => new Uint8Array(await file(ref.url))),
+                ),
+              }),
+              tests,
+              ...(minScore && { minScore }),
+            },
+            manifest.limits.graderArtifactBytes,
+          ),
+        ),
+      );
+      const pool = new ProcessPool({ jobs: 1, maxMessageBytes: maxMessageBytes(manifest.limits) });
+      try {
+        const source = await readFile(join(example, "submissions/good.exs"), "utf8");
+        const result = await runJob(pool, {
+          submission: "good.exs",
+          source,
+          fileName: manifest.submission.fileName,
+          maxBytes: manifest.submission.maxBytes,
+          runtime: manifest.runtime.id,
+          limits: manifest.limits,
+          isolation: manifest.isolation,
+          graders,
+        });
+        assert.equal(result.status, "graded");
+        assert.equal(result.score, 2);
+      } finally {
+        await pool.close();
+      }
+    });
+
+    void it("refuses to bundle a hidden grader", async () => {
+      const out = join(dir, "hidden");
+      await assert.rejects(
+        run(process.execPath, [
+          "--conditions=source",
+          main,
+          example,
+          "--bundle",
+          out,
+          "-g",
+          "hidden",
+        ]),
+        (error: { code: number; stderr: string }) => {
+          assert.equal(error.code, 1);
+          assert.match(error.stderr, /only public graders may be bundled, not hidden/);
+          return true;
+        },
+      );
+      assert.equal(existsSync(out), false);
+    });
+  },
+);

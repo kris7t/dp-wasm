@@ -9,3 +9,6 @@ packages/runtime-popcorn/bundle-test/
 
 # Cargo build output (packages/init)
 /target/
+
+# Grading packages for the in-browser runner's development page
+packages/browser-popcorn/dev/public/

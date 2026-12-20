@@ -7,11 +7,14 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
+import { GradingPackageManifest, SandboxManifest } from "@dp-wasm/browser";
 import { JobResult } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -138,6 +141,48 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     assert.equal(result("evil.exs").score, 0);
     for (const { submission, status, error } of results.values()) {
       assert.notEqual(status, "infrastructure_error", `${submission}: ${error ?? ""}`);
+    }
+  });
+
+  void it("bundles public graders for the sandbox files it ships", async () => {
+    const name = `dp-wasm-bundle-${String(process.pid)}`;
+    const out = await mkdtemp(join(tmpdir(), "dp-wasm-image-bundle-"));
+    try {
+      // Kept after it exits, to copy what it wrote out of it.
+      const run = await docker([
+        ...["run", "--name", name, "--network", "none"],
+        ...["-v", `${fibExample}:/work/fib:ro`, ...CONFINED, image ?? ""],
+        ...["fib", "--bundle", "package"],
+      ]);
+      assert.equal(run.code, 0, run.stderr);
+      assert.match(run.stderr, /wrote package: public$/m);
+      for (const [from, to] of [
+        ["/work/package", "package"],
+        ["/app/sandbox/manifest.json", "sandbox.json"],
+      ] as const) {
+        const copied = await docker(["cp", `${name}:${from}`, join(out, to)]);
+        assert.equal(copied.code, 0, copied.stderr);
+      }
+      const read = async (path: string) =>
+        JSON.parse(await readFile(join(out, path), "utf8")) as unknown;
+      const bundle = GradingPackageManifest.parse(await read("package/manifest.json"));
+      const sandbox = SandboxManifest.parse(await read("sandbox.json"));
+      assert.deepEqual(
+        bundle.graders.map((grader) => grader.name),
+        ["public"],
+      );
+      // Pinned to the runtime the image's sandbox files hold.
+      assert.deepEqual(
+        sandbox.runtimes.find((runtime) => runtime.id === bundle.runtime.id),
+        bundle.runtime,
+      );
+      const [grader] = bundle.graders;
+      assert.ok(grader);
+      await access(join(out, "package", `${grader.artifact.url}.br`));
+      assert.ok(sandbox.files.some((file) => file.path === "popcorn/LICENSE"));
+    } finally {
+      await docker(["rm", "--force", name]);
+      await rm(out, { recursive: true, force: true });
     }
   });
 

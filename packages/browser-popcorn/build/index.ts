@@ -1,25 +1,23 @@
 /**
- * Building the in-browser runner with Popcorn (see `sandboxFilesPlugin`):
- * its module, and the cooked bundle's files (`npm run build:bundle`).
+ * Building the in-browser runner with Popcorn (see `@dp-wasm/browser/build`):
+ * its module, and the cooked bundle's files (`npm run build:bundle`), the
+ * same files Popcorn VMs load in Node.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  type BrowserRuntimeBuild,
-  MEDIA_TYPES,
-  type SandboxFile,
-} from "../../browser/build/vite-plugin.ts";
-import { POPCORN_DIR } from "../src/index.ts";
-
-const bundle = fileURLToPath(new URL("../../runtime-popcorn/bundle/", import.meta.url));
+import { POPCORN_DIR } from "@dp-wasm/browser-popcorn";
+import { type BrowserRuntimeBuild, MEDIA_TYPES, type SandboxFile } from "@dp-wasm/browser/build";
+import { defaultBundleUrl, RUNTIME_ID } from "@dp-wasm/runtime-popcorn";
 
 export function popcornBrowserRuntime(): BrowserRuntimeBuild {
   return {
-    module: fileURLToPath(new URL("../src/index.ts", import.meta.url)),
+    id: RUNTIME_ID,
+    module: "@dp-wasm/browser-popcorn",
     // The bundle's files, without its precompressed copies.
     async files() {
+      const bundle = fileURLToPath(defaultBundleUrl);
       const entries = await readdir(bundle, { recursive: true, withFileTypes: true });
       const files = entries.filter(
         (entry) => entry.isFile() && ![".br", ".gz"].includes(extname(entry.name)),

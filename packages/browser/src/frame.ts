@@ -5,7 +5,7 @@
  * may it make any request. The VMs run in host frames inside it (see
  * `host.ts`), with opaque origins of their own.
  */
-import { messagePortChannel, RpcPeer, runJob } from "@dp-wasm/core";
+import { compiledGrader, messagePortChannel, RpcPeer, runJob } from "@dp-wasm/core";
 
 import { HostFrames } from "./host-frames.ts";
 import { Connect, FRAME_READY, GRADE, GradeParams } from "./protocol.ts";
@@ -30,7 +30,12 @@ export function serveFrame(): void {
     removeEventListener("message", onMessage);
     // The page is trusted; it sends one job at a time.
     const peer = new RpcPeer(messagePortChannel(port), { maxIncomingRequests: 1 });
-    peer.handle(GRADE, (params) => runJob(provider, GradeParams.parse(params)));
+    peer.handle(GRADE, (params) => {
+      const job = GradeParams.parse(params);
+      const { graderArtifactBytes } = job.limits;
+      const graders = job.graders.map((grader) => compiledGrader(grader, graderArtifactBytes));
+      return runJob(provider, { ...job, graders });
+    });
   };
   addEventListener("message", onMessage);
   window.parent.postMessage({ type: FRAME_READY }, "*");

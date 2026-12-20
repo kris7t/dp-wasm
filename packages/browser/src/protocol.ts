@@ -6,7 +6,7 @@
  * messages to the frame can't name its origin (it is opaque), so each side
  * checks where a message comes from instead.
  */
-import { GraderSource, JobSpec } from "@dp-wasm/core";
+import { CompiledGraderData, JobSpec } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { SANDBOX_FAILED } from "./sandbox.ts";
@@ -38,5 +38,5 @@ export const SandboxFailed = z.strictObject({
 /** The RPC method that grades one job; its result is a `JobResult`. */
 export const GRADE = "grade";
 
-/** A job whose graders the frame compiles, from source. */
-export const GradeParams = JobSpec(GraderSource);
+/** A job with graders compiled ahead, from a grading package. */
+export const GradeParams = JobSpec(CompiledGraderData);

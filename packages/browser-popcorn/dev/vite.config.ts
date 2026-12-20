@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 
 import { defaultClientConditions, defineConfig } from "vite";
 
-import { ISOLATION_HEADERS, sandboxFilesPlugin } from "../../browser/build/vite-plugin.ts";
-import { popcornBrowserRuntime } from "../build/runtime.ts";
+import { ISOLATION_HEADERS } from "@dp-wasm/browser/build";
+import { sandboxFilesPlugin } from "@dp-wasm/browser/build/vite";
+import { popcornBrowserRuntime } from "@dp-wasm/browser-popcorn/build";
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),

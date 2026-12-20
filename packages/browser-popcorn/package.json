@@ -9,13 +9,18 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./build": {
+      "source": "./build/index.ts",
+      "types": "./dist/build/index.d.ts",
+      "default": "./dist/build/index.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "dev": "vite --config dev/vite.config.ts"
+    "dev": "node --conditions=source ../../node_modules/vite/bin/vite.js --config dev/vite.config.ts"
   },
   "dependencies": {
     "@dp-wasm/browser": "0.0.0",

@@ -1,11 +1,16 @@
 /**
  * The in-browser runner with Popcorn: the page client, the coordinator's and
  * the host frames, each a sandbox with an opaque origin that makes no
- * requests, and Popcorn's workers under the sandbox's runtime. The test is
+ * requests, and Popcorn's workers under the sandbox's runtime, grading with
+ * the example's public grader as `dp-grade --bundle` bundles it. The test is
  * the page.
  */
-import { BrowserGrader, loadSandboxFiles } from "@dp-wasm/browser";
-import type { GraderSource, JobSpec } from "@dp-wasm/core";
+import {
+  BrowserGrader,
+  type GradingPackage,
+  loadGradingPackage,
+  loadSandboxAssets,
+} from "@dp-wasm/browser";
 import type { Isolation, JobResult } from "@dp-wasm/model";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
@@ -15,7 +20,8 @@ import type { HostWatch, WatchedHostFrames } from "./commands.ts";
 declare module "vitest/browser" {
   interface BrowserCommands {
     popcornBundleCooked(): Promise<boolean>;
-    fibJob(submission: string, isolation?: Isolation): Promise<JobSpec<GraderSource>>;
+    bundleExample(): Promise<string>;
+    exampleSubmission(name: string): Promise<string>;
     outOfProcessFrames(): Promise<string[]>;
     watchHostFrames(watch: HostWatch): Promise<void>;
     hostFrames(): Promise<WatchedHostFrames>;
@@ -26,10 +32,15 @@ const cooked = await commands.popcornBundleCooked();
 
 describe.skipIf(!cooked)("in-browser runner", () => {
   let grader: BrowserGrader;
+  let fib: GradingPackage;
 
   beforeAll(async () => {
-    const files = await loadSandboxFiles(new URL("/dp-wasm/manifest.json", location.href));
-    grader = await BrowserGrader.open({ files });
+    const [sandbox, assignment] = await Promise.all([
+      loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href)),
+      commands.bundleExample().then((path) => loadGradingPackage(new URL(path, location.href))),
+    ]);
+    fib = assignment;
+    grader = await BrowserGrader.open({ sandbox });
   });
 
   afterAll(() => {
@@ -37,17 +48,21 @@ describe.skipIf(!cooked)("in-browser runner", () => {
   });
 
   async function grade(...submissions: string[]): Promise<JobResult[]> {
-    const jobs = await Promise.all(submissions.map((submission) => commands.fibJob(submission)));
-    return Promise.all(jobs.map((job) => grader.grade(job)));
+    const sources = await Promise.all(submissions.map((name) => commands.exampleSubmission(name)));
+    return Promise.all(submissions.map((name, i) => grader.grade(fib, name, sources[i] ?? "")));
   }
 
-  /** Grades `job`, doing `watch` with its host frames. */
+  /** Grades `submission`, doing `watch` with its host frames. */
   async function watched(
     watch: HostWatch,
-    job: JobSpec<GraderSource>,
+    submission: string,
+    isolation?: Isolation,
   ): Promise<{ result: JobResult; hosts: WatchedHostFrames }> {
+    const source = await commands.exampleSubmission(submission);
     await commands.watchHostFrames(watch);
-    const [graded] = await Promise.allSettled([grader.grade(job)]);
+    const [graded] = await Promise.allSettled([
+      grader.grade(fib, submission, source, isolation && { isolation }),
+    ]);
     // Ends watching whatever happened.
     const hosts = await commands.hostFrames();
     if (graded.status === "rejected") throw graded.reason;
@@ -65,7 +80,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
   });
 
   it("runs VMs in host frames with opaque origins of their own, without network", async () => {
-    const { result, hosts } = await watched("probe", await commands.fibJob("good.exs"));
+    const { result, hosts } = await watched("probe", "good.exs");
     expect(result.status).toBe("graded");
     expect(hosts.probe).toMatchObject({
       origin: "null",
@@ -109,16 +124,16 @@ describe.skipIf(!cooked)("in-browser runner", () => {
 
   it("runs each VM in a host frame of its own with process isolation", async () => {
     const isolation = { student: "process", grader: "process" } as const;
-    const own = await watched("count", await commands.fibJob("good.exs", isolation));
-    const shared = await watched("count", await commands.fibJob("good.exs"));
+    const own = await watched("count", "good.exs", isolation);
+    const shared = await watched("count", "good.exs");
     for (const { result } of [own, shared]) {
       expect(result.status).toBe("graded");
       expect(result.score).toBe(2);
     }
-    // One per role; or one per VM: the grader's compile and two tests, the
-    // submission's compile and two tests.
+    // One per role; or one per VM: the grader's two tests (it was compiled
+    // ahead), the submission's compile and two tests.
     expect(shared.hosts.count).toBe(2);
-    expect(own.hosts.count).toBe(6);
+    expect(own.hosts.count).toBe(5);
   });
 
   for (const [how, watch] of [
@@ -126,12 +141,19 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     ["navigates away", "navigate"],
   ] as const) {
     it(`grades a job again when a host frame ${how}`, async () => {
-      const { result } = await watched(watch, await commands.fibJob("good.exs"));
+      const { result } = await watched(watch, "good.exs");
       expect(result.status).toBe("graded");
       expect(result.score).toBe(2);
       expect(result.retried).toBeDefined();
     });
   }
+
+  it("refuses a grading package compiled by another version of the runtime", async () => {
+    const other = { ...fib, runtime: { ...fib.runtime, fingerprint: `sha256-${"A".repeat(43)}=` } };
+    await expect(grader.grade(other, "good.exs", "")).rejects.toThrow(
+      /compiled by another version of popcorn/,
+    );
+  });
 
   it("grades jobs sent at once one after another", async () => {
     const results = await grade("good.exs", "broken.exs", "good.exs");

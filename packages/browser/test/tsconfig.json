@@ -1,0 +1,13 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Tests import internals from ../src and ../build, which belong to other
+    // projects; they run from source and emit nothing.
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["."],
+  "references": [{ "path": ".." }, { "path": "../build" }, { "path": "../../model" }]
+}

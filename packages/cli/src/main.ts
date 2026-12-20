@@ -1,14 +1,16 @@
 #!/usr/bin/env -S node --disable-sigusr1 --disallow-code-generation-from-strings
 /**
- * dp-grade: grades a batch of submissions for one assignment.
+ * dp-grade: grades a batch of submissions for one assignment, or bundles
+ * its public graders for the in-browser runner.
  *
  *   dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+ *   dp-grade <assignment-dir> --bundle <dir> [options]
  */
 import { stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { compileGraders, maxMessageBytes, runJob } from "@dp-wasm/core";
+import { type CompiledGrader, compileGraders, maxMessageBytes, runJob } from "@dp-wasm/core";
 import {
   type Confinement,
   type Assignment,
@@ -21,17 +23,28 @@ import {
 import { type Isolation, IsolationMode } from "@dp-wasm/model";
 
 import { gradeAndReport } from "./batch.ts";
+import { browserRuntime, bundledGraders, writeBundle } from "./bundle.ts";
 import { ReportFile } from "./report-file.ts";
 import { details, summary } from "./report.ts";
 import { readSubmission, submissionFiles } from "./submissions.ts";
 import { forTerminal, linesForTerminal } from "./terminal.ts";
 
 const USAGE = `Usage: dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+       dp-grade <assignment-dir> --bundle <dir> [options]
 
 Submissions are files, or the files with the submission's extension in
 directories; each is identified in the results by its path as given.
 
+With --bundle, dp-grade compiles the assignment's public graders instead,
+and writes them to <dir> as a grading package for the in-browser runner:
+static files to serve from the page's origin, with gzip and Brotli copies.
+It replaces <dir> if that holds a grading package already. The package
+runs only in a runner built with the same runtime files as dp-grade's.
+
 Options:
+  -b, --bundle <dir>      Write the public graders, or those selected with
+                          --grader (which must be public), to <dir>; the
+                          isolation options set the package's default
   -o, --out <file>        Write results as JSON to <file>, readable only by
                           the user running dp-grade (default: stdout)
   -j, --concurrency <n>   Submissions graded in parallel (default: 1). Each
@@ -119,6 +132,7 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      bundle: { type: "string", short: "b" },
       concurrency: { type: "string", short: "j", default: "1" },
       "job-cpus": { type: "string", default: "2" },
       grader: { type: "string", short: "g", multiple: true },
@@ -132,9 +146,18 @@ async function main(): Promise<number> {
     },
   });
   const [assignmentDir, ...inputs] = positionals;
-  if (values.help || assignmentDir === undefined || inputs.length === 0) {
+  const bundleDir = values.bundle;
+  if (
+    values.help ||
+    assignmentDir === undefined ||
+    (bundleDir === undefined ? inputs.length === 0 : inputs.length > 0)
+  ) {
     process.stderr.write(USAGE);
     return values.help ? 0 : 2;
+  }
+  if (bundleDir !== undefined && values.out !== undefined) {
+    log("--bundle writes a grading package, not results: leave out --out");
+    return 2;
   }
   const concurrency = Number(values.concurrency);
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
@@ -162,15 +185,22 @@ async function main(): Promise<number> {
     assignmentDir,
     selected === undefined ? {} : { graders: selected },
   );
+  let bundle: { dir: string; runtime: ReturnType<typeof browserRuntime> } | undefined;
+  if (bundleDir !== undefined) {
+    const names = bundledGraders(assignment.manifest, selected);
+    assignment.graders = assignment.graders.filter((grader) => names.includes(grader.name));
+    bundle = { dir: bundleDir, runtime: browserRuntime(assignment.manifest.runtime) };
+  }
   const extension = extname(assignment.manifest.submission.fileName);
-  let files: string[];
+  let files: string[] = [];
   try {
-    files = await submissionFiles({ inputs, extension, glob: values.glob });
+    if (bundle === undefined)
+      files = await submissionFiles({ inputs, extension, glob: values.glob });
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  if (files.length === 0) {
+  if (bundle === undefined && files.length === 0) {
     log(`no ${extension} submissions found`);
     return 2;
   }
@@ -223,7 +253,7 @@ async function main(): Promise<number> {
   }
 
   // Once for all submissions; a grader that doesn't compile stops here.
-  let graders: Awaited<ReturnType<typeof compileGraders>>;
+  let graders: CompiledGrader[];
   try {
     graders = await compileGraders(pool, runtime, assignment.graders, limits);
   } catch (error) {
@@ -234,6 +264,15 @@ async function main(): Promise<number> {
   if (stopped()) {
     await pool.close();
     return stopCode();
+  }
+
+  if (bundle !== undefined) {
+    await pool.close();
+    poolFailed = pool.failed.aborted;
+    if (failed()) return 1;
+    await writeBundle(bundle.dir, assignment.manifest, bundle.runtime, graders, isolation);
+    log(`wrote ${bundle.dir}: ${graders.map((g) => g.name).join(", ")}`);
+    return 0;
   }
 
   const plannedTests = graders.reduce((sum, g) => sum + g.plan.tests.length, 0);

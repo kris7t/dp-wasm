@@ -1,12 +1,12 @@
 /**
  * What a job grades: the submission, its limits and the graders to run.
  */
-import { Isolation, Limits, type MinScore } from "@dp-wasm/model";
+import { Isolation, Limits, MinScore } from "@dp-wasm/model";
 import * as z from "zod";
 
-import { SourceFileSchema } from "../remote/wire.ts";
+import { Bytes } from "../grader.ts";
 import type { GraderCode } from "../vm.ts";
-import type { Plan } from "./plan.ts";
+import { checkBuild, type Plan } from "./plan.ts";
 
 /** A grader to compile: by each job, in a grader VM first, or ahead by `compileGraders`. */
 export interface GraderSource extends GraderCode {
@@ -36,19 +36,54 @@ export interface CompiledGrader {
   readonly plan: Plan;
 }
 
-export const GraderSource = SourceFileSchema.extend({
-  kind: z.literal("source"),
+/**
+ * A {@link CompiledGrader} as data, to store or send it to another realm:
+ * its plan as the tests and minimum score it was checked with.
+ */
+export const CompiledGraderData = z.strictObject({
+  kind: z.literal("compiled"),
   name: z.string(),
-  include: z.array(SourceFileSchema),
-  compileOnly: z.array(SourceFileSchema).optional(),
-  // Checked with the grader's plan, which reports it as the grader's error.
-  minScore: z.custom<z.input<typeof MinScore>>().optional(),
-}) satisfies z.ZodType<GraderSource>;
+  artifact: Bytes,
+  modules: z.array(Bytes).optional(),
+  tests: z.array(z.unknown()),
+  minScore: MinScore.optional(),
+});
+export type CompiledGraderData = z.infer<typeof CompiledGraderData>;
+
+/** A compiled grader as data (see {@link compiledGrader}). */
+export function compiledGraderData(grader: CompiledGrader): CompiledGraderData {
+  const { name, artifact, modules, plan } = grader;
+  return {
+    kind: "compiled",
+    name,
+    artifact,
+    ...(modules && { modules: [...modules] }),
+    tests: [...plan.tests],
+    ...(plan.minScore && { minScore: plan.minScore }),
+  };
+}
+
+/**
+ * A compiled grader from its data, checked again as `compileGraders` checked
+ * it: its artifact against the limit on its size, and its plan. Throws if
+ * either fails.
+ */
+export function compiledGrader(data: CompiledGraderData, artifactBytes: number): CompiledGrader {
+  const checked = checkBuild(data, data.minScore, artifactBytes);
+  if (!checked.ok) throw new Error(`grader ${data.name}: ${checked.problem}`);
+  return Object.freeze({
+    kind: "compiled",
+    name: data.name,
+    artifact: data.artifact,
+    ...(data.modules && { modules: Object.freeze([...data.modules]) }),
+    plan: checked.plan,
+  });
+}
 
 export type Grader = GraderSource | CompiledGrader;
 
-/** Everything needed to grade one submission, with its graders compiled ahead or not. */
-export interface JobSpec<G extends Grader = Grader> {
+/** Everything needed to grade one submission, with its graders compiled ahead or not (or as data, e.g. {@link CompiledGraderData}). */
+export interface JobSpec<G = Grader> {
   /** Display name, e.g. the submission's file name or a student id. */
   submission: string;
   source: string;
@@ -62,8 +97,8 @@ export interface JobSpec<G extends Grader = Grader> {
   graders: G[];
 }
 
-/** A {@link JobSpec} whose graders `grader` validates, e.g. {@link GraderSource}. */
-export const JobSpec = <G extends Grader>(grader: z.ZodType<G>) =>
+/** A {@link JobSpec} whose graders `grader` validates, e.g. {@link CompiledGraderData}. */
+export const JobSpec = <G extends z.ZodType>(grader: G) =>
   z.strictObject({
     submission: z.string(),
     source: z.string(),
@@ -73,4 +108,4 @@ export const JobSpec = <G extends Grader>(grader: z.ZodType<G>) =>
     limits: Limits,
     isolation: Isolation,
     graders: z.array(grader),
-  }) satisfies z.ZodType<JobSpec<G>>;
+  });

@@ -8,6 +8,11 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": [".", "../../core/test/simulation.ts"],
-  "references": [{ "path": ".." }]
+  "include": [".", "../scripts", "../../core/test/simulation.ts"],
+  "references": [
+    { "path": ".." },
+    { "path": "../../browser" },
+    { "path": "../../browser/build" },
+    { "path": "../../browser-popcorn/build" }
+  ]
 }

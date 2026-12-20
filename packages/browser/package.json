@@ -14,6 +14,26 @@
       "source": "./src/sandbox-api.ts",
       "types": "./dist/sandbox-api.d.ts",
       "default": "./dist/sandbox-api.js"
+    },
+    "./entries/coordinator": {
+      "source": "./src/entries/coordinator.ts",
+      "types": "./dist/entries/coordinator.d.ts",
+      "default": "./dist/entries/coordinator.js"
+    },
+    "./entries/host-frame": {
+      "source": "./src/entries/host-frame.ts",
+      "types": "./dist/entries/host-frame.d.ts",
+      "default": "./dist/entries/host-frame.js"
+    },
+    "./build": {
+      "source": "./build/index.ts",
+      "types": "./dist/build/index.d.ts",
+      "default": "./dist/build/index.js"
+    },
+    "./build/vite": {
+      "source": "./build/vite.ts",
+      "types": "./dist/build/vite.d.ts",
+      "default": "./dist/build/vite.js"
     }
   },
   "files": [

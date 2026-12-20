@@ -3,36 +3,46 @@
  * example, and looking at the runner's frames from outside, through
  * Playwright and the Chrome DevTools Protocol.
  */
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
-import type { GraderSource, JobSpec } from "@dp-wasm/core";
-import type { Isolation } from "@dp-wasm/model";
-import { jobSpec, loadAssignment } from "@dp-wasm/node";
 import { defaultBundleUrl } from "@dp-wasm/runtime-popcorn";
 // The Playwright provider's context (`page`, `frame()`, `context`).
 import type {} from "@vitest/browser-playwright";
 import type { Frame, Request } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 
+import { packages } from "./packages.ts";
+
 const example = fileURLToPath(new URL("../../../../examples/elixir/fib/", import.meta.url));
+const dpGrade = fileURLToPath(new URL("../../../cli/src/main.ts", import.meta.url));
 
 export const popcornBundleCooked: BrowserCommand = () =>
   existsSync(fileURLToPath(defaultBundleUrl));
 
-/** A job grading `submission` against the example's public grader. */
-export const fibJob: BrowserCommand<[submission: string, isolation?: Isolation]> = async (
-  _context,
-  submission,
-  isolation,
-): Promise<JobSpec<GraderSource>> => {
-  const assignment = await loadAssignment(example, { graders: ["public"] });
-  const source = await readFile(join(example, "submissions", submission), "utf8");
-  const job = jobSpec(assignment, submission, source);
-  return isolation === undefined ? job : { ...job, isolation };
+let bundled: Promise<string> | undefined;
+
+/**
+ * Bundles the example's public grader with `dp-grade --bundle`, once, and
+ * gives the path its manifest is served at.
+ */
+export const bundleExample: BrowserCommand = () => {
+  bundled ??= (async () => {
+    const dir = join(await packages, "fib");
+    const run = promisify(execFile);
+    await run(process.execPath, ["--conditions=source", dpGrade, example, "--bundle", dir]);
+    return "/test-packages/fib/manifest.json";
+  })();
+  return bundled;
 };
+
+/** The source of one of the example's submissions. */
+export const exampleSubmission: BrowserCommand<[name: string]> = (_context, name) =>
+  readFile(join(example, "submissions", name), "utf8");
 
 /** The URLs of the frames running in renderer processes of their own. */
 export const outOfProcessFrames: BrowserCommand = async ({ context }) => {

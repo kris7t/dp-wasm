@@ -67,6 +67,7 @@ commit. To build one, run `docker build -t dp-wasm .`.
 
 ```
 dp-grade <assignment-dir> <submission-file-or-dir>... [options]
+dp-grade <assignment-dir> --bundle <dir> [options]
 ```
 
 A submission is a file, or each file with the submission's extension in a
@@ -82,6 +83,7 @@ student works.
 | `--student-isolation <mode>`<br>`--grader-isolation <mode>` | Override the assignment's [isolation](docs/assignments.md#isolation): `process`, `vm`, `reset` or `none`             |
 | `--glob`                                                    | Expand quoted glob patterns such as `'submissions/*/fib.ex'` in dp-grade itself, without a command-line length limit |
 | `--debug`                                                   | Show the sandbox processes' stderr                                                                                   |
+| `-b <dir>`, `--bundle <dir>`                                | Bundle the public graders for [grading in the browser](#grading-in-the-browser) instead of grading                   |
 
 `dp-grade --help` lists the sandboxing options too; the Docker image sets
 them.
@@ -111,6 +113,55 @@ A verdict is `passed`, `failed` (a required test or minimum score wasn't met),
 `error` (something went wrong that wasn't the submission's doing) or `none`
 (the graders set no criteria). It doesn't change the scores.
 
+## Grading in the browser
+
+Students can run an assignment's public tests in their browser before they
+submit. The page serves two kinds of static files from its own origin:
+
+- **The sandbox files**, the same for all assignments: the runner and the
+  language runtimes. The image has them in `/app/sandbox`:
+
+  ```sh
+  docker create --name dp-wasm ghcr.io/kris7t/dp-wasm:main
+  docker cp dp-wasm:/app/sandbox site/sandbox
+  docker rm dp-wasm
+  ```
+
+- **A grading package** for each assignment: its public graders, compiled.
+  `dp-grade <assignment-dir> --bundle <dir>` writes one, e.g. with the image:
+
+  ```sh
+  docker run --rm --security-opt writable-cgroups=true \
+    --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --network none \
+    -v "$PWD/examples/elixir/fib:/work/fib:ro" -v "$PWD/site:/work/site" \
+    ghcr.io/kris7t/dp-wasm:main fib --bundle site/fib
+  ```
+
+  A grading package runs only with the runtime files it was compiled with, so
+  bundle with the image whose sandbox files you serve. Compile-only files,
+  such as reference solutions, are not in it.
+
+Each is a directory with a `manifest.json` and files named by their content
+under `files/`, which may be cached forever (`manifest.json` may not), each
+with `.gz` and `.br` copies for servers that send precompressed files, such as
+nginx with `gzip_static` and `brotli_static`. They need no CORS headers. The
+page must be cross-origin isolated, with `Cross-Origin-Opener-Policy:
+same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. With
+[`@dp-wasm/browser`](packages/browser):
+
+```ts
+import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+
+const sandbox = await loadSandboxAssets(new URL("/sandbox/manifest.json", location.href));
+const grader = await BrowserGrader.open({ sandbox });
+const fib = await loadGradingPackage(new URL("/fib/manifest.json", location.href));
+const result = await grader.grade(fib, "solution.exs", source);
+```
+
+The submission runs in sandboxed frames with opaque origins that can make no
+requests. Its results come from the student's browser: show them, but don't
+count them towards grades.
+
 ## Development
 
 Requires Node.js 26 or later. Building the Popcorn runtime bundle needs Elixir
@@ -125,7 +176,8 @@ npm run check              # format:check + lint + build + unit tests
 npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn needs the bundle)
 npm run test:browser       # grades with Popcorn in headless Chromium (needs the bundle and
                            # npx playwright install --no-shell chromium)
-npm run dev -w @dp-wasm/browser-popcorn   # serves the in-browser runner; grade with dpWasm.grade(job) in the console
+npm run build:sandbox      # builds the in-browser runner's sandbox files into dist/sandbox
+npm run dev -w @dp-wasm/browser-popcorn   # serves the in-browser runner (see packages/browser-popcorn/dev/main.ts)
 npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with StreamData and the ExUnit runner
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier
