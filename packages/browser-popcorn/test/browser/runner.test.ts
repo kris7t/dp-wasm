@@ -203,6 +203,16 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       for (const url of hosts.requests) expect(url).toMatch(BOOTSTRAP);
     });
 
+    it("loads them without cookies or a referrer", async () => {
+      await commands.setCookies(
+        ["student", "grader"].map((role) => pattern(role).replace("{id}.", "")),
+      );
+      const { result, hosts } = await watched("count", "good.exs", undefined, isolated);
+      expect(result.score).toBe(2);
+      expect(hosts.requests).toHaveLength(2);
+      expect(hosts.credentials).toEqual([]);
+    });
+
     it("runs the host frames out of the coordinator's process", async () => {
       const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
       const isolation = { student: "process", grader: "process" } as const;

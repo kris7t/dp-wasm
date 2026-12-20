@@ -74,12 +74,15 @@ export const ISOLATION_HEADERS: Readonly<Record<string, string>> = Object.freeze
 /**
  * What the bootstrap document must be sent with at bootstrap URLs (see
  * `src/bootstrap.ts`), so that a cross-origin isolated page may embed it,
- * and the frame is isolated too. It needs no CSP: it installs its own.
+ * and the frame is isolated too, revalidated on every load, since the
+ * runner refuses one of another version. It needs no CSP: it installs its
+ * own.
  */
 export const BOOTSTRAP_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   "Content-Type": "text/html; charset=utf-8",
   "Cross-Origin-Embedder-Policy": "require-corp",
   "Cross-Origin-Resource-Policy": "cross-origin",
+  "Cache-Control": "no-cache",
 });
 
 /** The bytes' SHA-256 digest, as Subresource Integrity writes it. */

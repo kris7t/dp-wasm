@@ -181,15 +181,26 @@ const grader = await BrowserGrader.open({
 
 `{id}` is a fresh random label for each frame; a role without a URL keeps
 `srcdoc` frames. Serve `bootstrap.html` there with `Content-Type: text/html`,
-`Cross-Origin-Embedder-Policy: require-corp` and
-`Cross-Origin-Resource-Policy: cross-origin`, and update it with the sandbox
-files: the runner refuses a bootstrap document of another version. It needs no
-CSP of its own: the frame installs one once the runner gives it its files. If
-the page has a CSP, its `frame-src` must allow the coordinator's URLs (and, for
-a `srcdoc` coordinator's frame, which inherits the page's policy, the host
-frames'). Chromium gives each origin a process of its own here, and Firefox
-each registrable domain, so host frames of one role share a process there;
-WebKit doesn't isolate frames.
+`Cross-Origin-Embedder-Policy: require-corp`,
+`Cross-Origin-Resource-Policy: cross-origin` and `Cache-Control: no-cache`, and
+update it with the sandbox files: the runner refuses a bootstrap document of
+another version, so a cached copy of the old one would break grading after an
+update until it expired. It needs no CSP of its own: the frame installs one
+once the runner gives it its files. If the page has a CSP, its `frame-src` must
+allow the coordinator's URLs (and, for a `srcdoc` coordinator's frame, which
+inherits the page's policy, the host frames'). Chromium gives each origin a
+process of its own here, and Firefox each registrable domain, so host frames of
+one role share a process there; WebKit doesn't isolate frames.
+
+The frames load without a referrer, and Chromium sends them no cookies
+(`credentialless`), but Firefox and WebKit do: use domains on which nothing
+sets cookies, preferably not subdomains of the page's site, whose cookies they
+would get too. The coordinator's domain may also send
+`Content-Security-Policy: frame-ancestors` with the page's origins, so that no
+other site can run code in it, and so in processes it may share with the
+runner's frames. The host frames' domains must not: no `frame-ancestors` source
+matches their parent, the coordinator's frame, whose origin is opaque, not even
+`*`.
 
 ## Development
 

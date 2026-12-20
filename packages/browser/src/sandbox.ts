@@ -527,6 +527,11 @@ export async function startSandboxFrame(
   frame.sandbox.add("allow-scripts");
   // No allowlist names an opaque origin but `*`.
   frame.allow = "cross-origin-isolated *";
+  // A bootstrap URL's server learns nothing of the page, and gets no
+  // cookies, whatever its domain is (`credentialless`, Chromium only), nor
+  // can it set any that last.
+  frame.referrerPolicy = "no-referrer";
+  frame.setAttribute("credentialless", "");
   frame.hidden = true;
   if (url === undefined) frame.srcdoc = await sandboxDocument(frameSrc);
   else frame.src = url;

@@ -24,6 +24,7 @@ declare module "vitest/browser" {
     outOfProcessFrames(): Promise<string[]>;
     watchHostFrames(watch: HostWatch): Promise<void>;
     hostFrames(): Promise<WatchedHostFrames>;
+    setCookies(urls: string[]): Promise<void>;
   }
 }
 
@@ -102,6 +103,8 @@ export interface WatchedHostFrames {
   probe?: HostProbe;
   /** HTTP(S) requests any frame or worker made while watching, but those the CSP blocked. */
   requests: string[];
+  /** The `Cookie` and `Referer` headers they sent, as `url: name`. */
+  credentials: string[];
 }
 
 // Strings, not functions: Vitest's transform rewrites a function's dynamic
@@ -183,8 +186,34 @@ export const watchHostFrames: BrowserCommand<[watch: HostWatch]> = async (contex
     page.off("requestfailed", onFailed);
     const probed = watch === "probe" ? ((await action) as HostProbe) : (await action, undefined);
     const urls = [...requests].map((request) => request.url());
-    return { count, requests: urls, ...(probed && { probe: probed }) };
+    const credentials = await Promise.all(
+      [...requests].map(async (request) => {
+        const headers = await request.allHeaders();
+        const sent = ["cookie", "referer"].filter((name) => name in headers);
+        return sent.map((name) => `${request.url()}: ${name}`);
+      }),
+    );
+    return {
+      count,
+      requests: urls,
+      credentials: credentials.flat(),
+      ...(probed && { probe: probed }),
+    };
   };
+};
+
+/** Sets a cookie for each of `urls`' sites, which it would send to them from any page. */
+export const setCookies: BrowserCommand<[urls: string[]]> = async ({ context }, urls) => {
+  await context.addCookies(
+    urls.map((url) => ({
+      name: "session",
+      value: "secret",
+      domain: `.${new URL(url).hostname}`,
+      path: "/",
+      secure: true,
+      sameSite: "None" as const,
+    })),
+  );
 };
 
 export const hostFrames: BrowserCommand = async () => {
