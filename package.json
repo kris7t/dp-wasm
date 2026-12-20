@@ -27,7 +27,7 @@
     "pretest:integration": "npm run build:swipl",
     "test:integration": "node --conditions=source --test --test-timeout=300000 \"packages/*/test/integration/*.test.ts\"",
     "pretest:browser": "npm run build:swipl",
-    "test:browser": "node --conditions=source node_modules/vitest/vitest.mjs run",
+    "test:browser": "node --conditions=source node_modules/vitest/vitest.mjs run --configLoader native",
     "test:elixir": "node --conditions=source --test --test-timeout=600000 \"packages/runtime-popcorn/test/elixir/*.test.ts\"",
     "check": "npm run format:check && npm run lint && npm run build && npm test",
     "test:image": "node --conditions=source --test --test-timeout=600000 \"packages/*/test/image/*.test.ts\""
