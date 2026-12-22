@@ -74,7 +74,6 @@ RUN npm prune --omit=dev
 
 # ---- Runtime: Node only, no shell ----
 FROM gcr.io/distroless/nodejs26-debian13
-LABEL org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=production /app /app
 COPY LICENSE /app/LICENSE
 COPY --from=init /src/target/release/dp-wasm-init /usr/local/bin/dp-wasm-init

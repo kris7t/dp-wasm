@@ -300,15 +300,14 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+      # Stored by GitHub only: in GHCR, it would get a tag of its own, which the
+      # package's page would show, being newer, in place of the image's.
       - name: Attest where the image was built
         if: env.PUSH == 'true'
         uses: actions/attest@v4
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-          # Would need another permission, for a record we have no use for.
-          create-storage-record: false
 
   release:
     name: Release the sandbox files
