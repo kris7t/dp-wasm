@@ -63,6 +63,7 @@ const MAX_GRADER_REQUESTS = 16;
 export class HostFrames implements VmProvider {
   readonly #options: Required<HostFramesOptions>;
   readonly #jobs = new Set<FrameJob>();
+  #closed = false;
 
   constructor(options: HostFramesOptions) {
     this.#options = {
@@ -83,10 +84,13 @@ export class HostFrames implements VmProvider {
   forJob(scopes: Partial<Record<VmRole, ProcessScope>> = {}): VmProvider {
     const job = new FrameJob(scopes, this.#options, () => this.#jobs.delete(job));
     this.#jobs.add(job);
+    if (this.#closed) void job.close();
     return job;
   }
 
+  /** Removes all frames; no more start, also for jobs yet to come. */
   async close(): Promise<void> {
+    this.#closed = true;
     await Promise.all([...this.#jobs].map((job) => job.close()));
   }
 }

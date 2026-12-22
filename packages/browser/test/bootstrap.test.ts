@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { BootstrapPattern, bootstrapSource, bootstrapUrl } from "../src/bootstrap.ts";
+import { BootstrapPattern, bootstrapUrl, bootstrapUrls } from "../src/bootstrap.ts";
 
 void describe("bootstrap URL patterns", () => {
   void it("accept https: URLs whose host may start with a random label", () => {
@@ -31,23 +31,19 @@ void describe("bootstrap URL patterns", () => {
     }
   });
 
+  void it("stand for all frames, or for those of a kind", () => {
+    const all = "https://{id}.graders.example/bootstrap.html";
+    assert.deepEqual(bootstrapUrls(all), { student: all, grader: all, language: all });
+    assert.deepEqual(bootstrapUrls({ student: all }), { student: all });
+    assert.deepEqual(bootstrapUrls(), {});
+    assert.throws(() => bootstrapUrls("http://graders.example/bootstrap.html"));
+  });
+
   void it("give each frame a fresh label", () => {
     const pattern = "https://{id}.graders.example/bootstrap.html";
     const [a, b] = [bootstrapUrl(pattern), bootstrapUrl(pattern)];
     assert.match(a, /^https:\/\/[0-9a-f]{20}\.graders\.example\/bootstrap\.html$/);
     assert.notEqual(a, b);
     assert.equal(bootstrapUrl("https://graders.example/b.html"), "https://graders.example/b.html");
-  });
-
-  void it("allow the frames they stand for as CSP sources", () => {
-    assert.equal(
-      bootstrapSource("https://{id}.graders.example/bootstrap.html"),
-      "https://*.graders.example",
-    );
-    assert.equal(
-      bootstrapSource("http://{id}.localhost:5173/bootstrap.html"),
-      "http://*.localhost:5173",
-    );
-    assert.equal(bootstrapSource("https://graders.example/b.html"), "https://graders.example");
   });
 });

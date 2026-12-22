@@ -1,5 +1,7 @@
-/** The embedding page, as an LMS's would be: keeps the text, and shows results. */
+/** The page, as an LMS's would be: keeps the text, and shows results. */
 import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+import { openEditor } from "@dp-wasm/browser/editor";
+import { elixir } from "@dp-wasm/browser-popcorn/editor";
 
 const SAVED = "dp-wasm-dev-source";
 const TEMPLATE = `defmodule Solution do
@@ -21,27 +23,20 @@ const find = (id: string) => {
 };
 const run = find("run") as HTMLButtonElement;
 const results = find("results");
-const pattern = (name: string) =>
-  `${location.protocol}//{id}.${name}.localhost:${location.port}/dp-wasm/bootstrap.html`;
+// One domain for all VMs.
+const bootstrap = `${location.protocol}//{id}.vm.localhost:${location.port}/dp-wasm/bootstrap.html`;
 
 const [sandbox, assignment] = await Promise.all([
   loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), { language: true }),
   loadGradingPackage(new URL("/test-packages/elixir/fib/manifest.json", location.href)),
 ]);
-const grader = await BrowserGrader.open({
-  sandbox,
-  container: find("workbench"),
-  // Two domains: the workbench's, and one for all VMs.
-  bootstrap: {
-    workbench: pattern("workbench"),
-    student: pattern("vm"),
-    grader: pattern("vm"),
-    language: pattern("vm"),
-  },
-});
-const editor = await grader.openEditor({
-  runtime: assignment.runtime.id,
+const grader = new BrowserGrader({ sandbox, bootstrap });
+const editor = openEditor({
+  parent: find("editor"),
   source: localStorage.getItem(SAVED) ?? TEMPLATE,
+  language: elixir,
+  sandbox,
+  bootstrap,
   onChange: (source) => {
     localStorage.setItem(SAVED, source);
   },
@@ -53,7 +48,7 @@ run.addEventListener("click", () => {
     run.disabled = true;
     results.textContent = "Running…";
     try {
-      const result = await grader.grade(assignment, "submission", await editor.source());
+      const result = await grader.grade(assignment, "submission", editor.source());
       results.textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       results.textContent = String(error);

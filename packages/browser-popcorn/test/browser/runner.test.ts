@@ -1,7 +1,6 @@
 /**
- * The in-browser runner with Popcorn: the page client, the workbench's and
- * the host frames, each a sandbox with an opaque origin that makes no
- * requests, and Popcorn's workers under the sandbox's runtime, grading with
+ * The in-browser runner with Popcorn: the coordinator in the page, the host
+ * frames, each a sandbox with an opaque origin that makes no requests, and Popcorn's workers under the sandbox's runtime, grading with
  * the example's public grader as `dp-grade --bundle` bundles it. The test is
  * the page.
  */
@@ -34,7 +33,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
         .then((path) => loadGradingPackage(new URL(path, location.href))),
     ]);
     fib = assignment;
-    grader = await BrowserGrader.open({ sandbox });
+    grader = new BrowserGrader({ sandbox });
   });
 
   afterAll(() => {
@@ -70,10 +69,23 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     expect(crossOriginIsolated).toBe(true);
   });
 
-  it("runs the workbench's frame out of the page's process", async () => {
+  /** The frames in processes of their own, as Chromium lists them, while grading. */
+  async function processesWhile(using: BrowserGrader, isolation?: Isolation): Promise<Set<string>> {
+    const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
+    const grading = { done: false };
+    const graded = using
+      .grade(fib, "good.exs", source, isolation && { isolation })
+      .finally(() => (grading.done = true));
+    const seen = new Set<string>();
+    while (!grading.done) for (const url of await commands.outOfProcessFrames()) seen.add(url);
+    expect((await graded).score).toBe(2);
+    return seen;
+  }
+
+  it("runs the host frames out of the page's process", async () => {
     // Chromium isolates sandboxed frames by default, grouped by site: the
-    // host frames share the workbench's process (see Browser mode).
-    expect(await commands.outOfProcessFrames()).toEqual(["about:srcdoc"]);
+    // host frames share a process (see Browser mode).
+    expect([...(await processesWhile(grader))]).toEqual(["about:srcdoc"]);
   });
 
   it("runs VMs in host frames with opaque origins of their own, without network", async () => {
@@ -82,7 +94,6 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     expect(hosts.probe).toMatchObject({
       origin: "null",
       isolated: true,
-      nested: true,
       parentDocument: "SecurityError",
       importBlocked: true,
       xhrBlocked: true,
@@ -161,23 +172,39 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     ]);
   });
 
+  it("removes the host frames when closed, and rejects the jobs left", async () => {
+    const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
+    const closing = new BrowserGrader({ sandbox });
+    const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
+    const jobs = ["first", "second"].map((name) => closing.grade(fib, name, source));
+    const settled = Promise.allSettled(jobs);
+    await expect.poll(() => document.querySelectorAll("iframe").length).toBeGreaterThan(0);
+    closing.close();
+    for (const job of await settled) {
+      expect(job).toMatchObject({
+        status: "rejected",
+        reason: { message: "the grader is closed" },
+      });
+    }
+    // Neither job starts frames again.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(document.querySelectorAll("iframe")).toHaveLength(0);
+    await expect(closing.grade(fib, "third", source)).rejects.toThrow("the grader is closed");
+  });
+
   describe("with bootstrap URLs", () => {
     // Each frame gets an origin of its own, under *.localhost.
     const pattern = (name: string) =>
       `${location.protocol}//{id}.${name}.localhost:${location.port}/dp-wasm/bootstrap.html`;
     const BOOTSTRAP =
-      /^http:\/\/[0-9a-f]{20}\.(workbench|student|grader)\.localhost:\d+\/dp-wasm\/bootstrap\.html$/;
+      /^http:\/\/[0-9a-f]{20}\.(student|grader)\.localhost:\d+\/dp-wasm\/bootstrap\.html$/;
     let isolated: BrowserGrader;
 
     beforeAll(async () => {
       const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-      isolated = await BrowserGrader.open({
+      isolated = new BrowserGrader({
         sandbox,
-        bootstrap: {
-          workbench: pattern("workbench"),
-          student: pattern("student"),
-          grader: pattern("grader"),
-        },
+        bootstrap: { student: pattern("student"), grader: pattern("grader") },
       });
     });
 
@@ -192,11 +219,10 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       expect(hosts.probe).toMatchObject({
         origin: "null",
         isolated: true,
-        nested: true,
         parentDocument: "SecurityError",
         importBlocked: true,
         xhrBlocked: true,
-        csp: "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src 'none'; base-uri 'none'; form-action 'none'",
+        csp: "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'",
       });
       // The host frames' bootstrap documents, one per role.
       expect(hosts.requests).toHaveLength(2);
@@ -213,39 +239,29 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       expect(hosts.credentials).toEqual([]);
     });
 
-    it("runs the host frames out of the workbench's process", async () => {
-      const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
+    it("gives each host frame an origin, and so a process, of its own", async () => {
       const isolation = { student: "process", grader: "process" } as const;
-      const grading = { done: false };
-      const graded = isolated.grade(fib, "good.exs", source, { isolation }).finally(() => {
-        grading.done = true;
-      });
-      // Frames in processes of their own, as Chromium lists them, while
-      // grading (the other runner's `srcdoc` frame too).
-      const seen = new Set<string>();
-      while (!grading.done) {
-        for (const url of await commands.outOfProcessFrames()) {
-          if (BOOTSTRAP.test(url)) seen.add(new URL(url).hostname.split(".")[1] ?? "");
-        }
-      }
-      expect((await graded).score).toBe(2);
-      expect([...seen].sort()).toEqual(["grader", "student", "workbench"]);
+      const seen = [...(await processesWhile(isolated, isolation))];
+      for (const url of seen) expect(url).toMatch(BOOTSTRAP);
+      const roles = new Set(seen.map((url) => new URL(url).hostname.split(".")[1]));
+      expect([...roles].sort()).toEqual(["grader", "student"]);
     });
 
-    it("loads host frames from them in a srcdoc workbench's frame, which allows them", async () => {
+    /** Grades with all host frames loaded from `url`. */
+    async function gradeFrom(url: string): Promise<JobResult> {
       const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-      const hosts = await BrowserGrader.open({
-        sandbox,
-        bootstrap: { student: pattern("student"), grader: pattern("grader") },
-      });
+      const hosts = new BrowserGrader({ sandbox, bootstrap: url });
       try {
         const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
-        const result = await hosts.grade(fib, "good.exs", source);
-        expect(result.status).toBe("graded");
-        expect(result.score).toBe(2);
+        return await hosts.grade(fib, "good.exs", source);
       } finally {
         hosts.close();
       }
+    }
+
+    it("loads host frames from a site that only the page may embed", async () => {
+      const own = pattern("own").replace("/dp-wasm/", "/own-");
+      expect((await gradeFrom(own)).score).toBe(2);
     });
 
     it("runs nothing in a bootstrap document that isn't in a sandboxed frame", async () => {
@@ -266,7 +282,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
         const code = new Blob(["parent.postMessage('ran', '*');"], { type: "text/javascript" });
         const entry = "https://dp-wasm.invalid/attack.js";
         frame.contentWindow?.postMessage(
-          { type: "dp-wasm:load", files: new Map([[entry, code]]), entry, frameSrc: "'none'" },
+          { type: "dp-wasm:load", files: new Map([[entry, code]]), entry },
           "*",
         );
         await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -280,13 +296,9 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     });
 
     it("refuses a bootstrap document of another version", async () => {
-      const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-      await expect(
-        BrowserGrader.open({
-          sandbox,
-          bootstrap: { workbench: `${location.origin}/stale-bootstrap.html` },
-        }),
-      ).rejects.toThrow(/another version's than the runner's/);
+      const result = await gradeFrom(`${location.origin}/stale-bootstrap.html`);
+      expect(result.status).toBe("infrastructure_error");
+      expect(result.error).toMatch(/another version's than the runner's/);
     });
   });
 });

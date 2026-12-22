@@ -6,7 +6,7 @@
  * hands them down as `Blob`s under fixed virtual URLs (`https://dp-wasm.invalid/…`).
  * Each frame is a `srcdoc` document under a CSP that allows no requests:
  * scripts only from `blob:` URLs and this runtime's inline bootstrap, Wasm,
- * and workers from `blob:` URLs. Its frames and workers inherit the policy.
+ * and workers from `blob:` URLs. Its workers inherit the policy.
  * The runtime replaces `fetch`, which serves only the files given, and
  * `Worker`, which runs a module of them in a classic worker from a `blob:`
  * URL (Chromium refuses module workers from one in an opaque origin) that
@@ -67,10 +67,7 @@ export function sandbox(): Sandbox {
 
 /** A frame asks its parent for its files and entry module: `{ type, version }`. */
 export const SANDBOX_BOOT = "dp-wasm:boot";
-/**
- * The parent's answer: `{ type, files, entry, frameSrc }`, `frameSrc` being
- * the CSP sources of the frames it may load (bootstrap documents only).
- */
+/** The parent's answer: `{ type, files, entry }`. */
 export const SANDBOX_LOAD = "dp-wasm:load";
 /** A frame's entry module failed to load: `{ type, detail }`. */
 export const SANDBOX_FAILED = "dp-wasm:failed";
@@ -337,25 +334,16 @@ const RUNTIME = String.raw`(runtime, mode) => {
   }
 
   if (mode === "frame" || mode === "bootstrap") {
-    // A bootstrap document has no policy of its own: it installs one with
-    // the frames its parent lets it load before it loads anything, and runs
-    // nothing but this until then.
-    const SOURCES = /^(?:'none'|https?:\/\/(?:\*\.)?[a-z0-9.-]+(?::\d+)?(?: https?:\/\/(?:\*\.)?[a-z0-9.-]+(?::\d+)?)*)$/;
+    // A bootstrap document has no policy of its own: it installs one before
+    // it loads anything, and runs nothing but this until then.
     const onMessage = (event) => {
       if (event.source !== parent || event.data?.type !== "dp-wasm:load") return;
       removeEventListener("message", onMessage);
       if (mode === "bootstrap") {
-        const { frameSrc } = event.data;
-        if (typeof frameSrc !== "string" || !SOURCES.test(frameSrc)) {
-          parent.postMessage({ type: "dp-wasm:failed", detail: "expected the frames it may load" }, "*");
-          return;
-        }
         const policy = document.createElement("meta");
         policy.httpEquiv = "Content-Security-Policy";
         policy.content =
-          "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; frame-src " +
-          frameSrc +
-          "; base-uri 'none'; form-action 'none'";
+          "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'";
         document.head.append(policy);
       }
       files = event.data.files;
@@ -459,44 +447,38 @@ function runtimeVersion(): string {
 }
 const VERSION = runtimeVersion();
 
-/** The policy of a sandbox frame (`frameSrc`: the frames it may load). */
-function sandboxPolicy(script: string, frameSrc: readonly string[]): string {
+/** The policy of a sandbox frame, which may load no frames. */
+function sandboxPolicy(script: string): string {
   return [
     "default-src 'none'",
     `script-src ${script} blob: 'wasm-unsafe-eval'`,
     "worker-src blob:",
-    ...(frameSrc.length > 0 ? [`frame-src ${frameSrc.join(" ")}`] : []),
     "base-uri 'none'",
     "form-action 'none'",
   ].join("; ");
 }
 
-const srcdocs = new Map<string, Promise<string>>();
+let srcdoc: Promise<string> | undefined;
 
 /**
  * The `srcdoc` of a sandbox frame: the CSP, and the runtime as its only
  * inline script, allowed by its hash.
  */
-export function sandboxDocument(frameSrc: readonly string[] = []): Promise<string> {
-  const key = frameSrc.join(" ");
-  let srcdoc = srcdocs.get(key);
-  if (srcdoc === undefined) {
-    srcdoc = (async () => {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(BOOT));
-      const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
-      const csp = sandboxPolicy(`'sha256-${hash}'`, frameSrc);
-      return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${BOOT}</script>`;
-    })();
-    srcdocs.set(key, srcdoc);
-  }
+export function sandboxDocument(): Promise<string> {
+  srcdoc ??= (async () => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(BOOT));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    const csp = sandboxPolicy(`'sha256-${hash}'`);
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${BOOT}</script>`;
+  })();
   return srcdoc;
 }
 
 /**
  * The bootstrap document: what a sandbox frame loads from a bootstrap URL
  * instead of a `srcdoc`, the same for every frame. It has no policy until
- * its parent gives it its files and the frames it may load; it installs
- * one then, the same as a `srcdoc`'s, before it loads anything else.
+ * its parent gives it its files; it installs one then, the same as a
+ * `srcdoc`'s, before it loads anything else.
  */
 export function bootstrapDocument(): string {
   return `<!doctype html><meta charset="utf-8"><title>dp-wasm</title><script>(${RUNTIME})(${JSON.stringify(RUNTIME)}, "bootstrap");</script>`;
@@ -505,8 +487,6 @@ export function bootstrapDocument(): string {
 export interface SandboxFrameOptions {
   /** Where its bootstrap document is (see `bootstrapDocument`); a `srcdoc` without. */
   url?: string;
-  /** The CSP sources of the frames it may load: none by default. */
-  frameSrc?: readonly string[];
   /** It can't be given its files: its bootstrap document isn't this version's. */
   onFailed: (detail: string) => void;
 }
@@ -521,7 +501,7 @@ export async function startSandboxFrame(
   container: HTMLElement,
   options: SandboxFrameOptions,
 ): Promise<HTMLIFrameElement> {
-  const { url, frameSrc = [], onFailed } = options;
+  const { url, onFailed } = options;
   const frame = document.createElement("iframe");
   // Its origin is opaque, also when it loads from a URL.
   frame.sandbox.add("allow-scripts");
@@ -532,8 +512,9 @@ export async function startSandboxFrame(
   // can it set any that last.
   frame.referrerPolicy = "no-referrer";
   frame.setAttribute("credentialless", "");
-  frame.hidden = true;
-  if (url === undefined) frame.srcdoc = await sandboxDocument(frameSrc);
+  // Not `hidden`, which the page's style sheets may override.
+  frame.style.display = "none";
+  if (url === undefined) frame.srcdoc = await sandboxDocument();
   else frame.src = url;
   const onMessage = (event: MessageEvent) => {
     if (event.source !== frame.contentWindow) return;
@@ -546,10 +527,7 @@ export async function startSandboxFrame(
       );
       return;
     }
-    frame.contentWindow?.postMessage(
-      { type: SANDBOX_LOAD, files, entry, frameSrc: frameSrc.join(" ") || "'none'" },
-      "*",
-    );
+    frame.contentWindow?.postMessage({ type: SANDBOX_LOAD, files, entry }, "*");
   };
   addEventListener("message", onMessage);
   container.append(frame);

@@ -1,7 +1,7 @@
 /**
- * The editor: CodeMirror, in the workbench's frame, with a runtime's language
- * intelligence. Its entry module is generated from the runtimes the runner
- * is built with (see `build/sandbox.ts`).
+ * The editor: CodeMirror, in the page, with language intelligence from a VM
+ * in a host frame (see `language-host.ts`). A module of its own, so that
+ * pages that only grade don't load CodeMirror.
  *
  * What the language VM replies is untrusted. It is shown as text, never as
  * HTML, and changes the text only where the student asks for it: by picking
@@ -29,10 +29,14 @@ import {
 import type { Completions, SignatureHelp, SourcePosition } from "@dp-wasm/core";
 import { basicSetup } from "codemirror";
 
-import type { LanguageHost } from "./language-host.ts";
+import { type BootstrapUrls, bootstrapUrls } from "./bootstrap.ts";
+import type { SandboxAssets } from "./files.ts";
+import { LanguageHost } from "./language-host.ts";
 
-/** A runtime's language in the editor: its `BrowserRuntimeBuild.editor` module's default export. */
+/** A runtime's language in the editor. */
 export interface EditorLanguage {
+  /** The runtime's id, whose language VM to ask. */
+  runtime: string;
   support: () => LanguageSupport;
   /** The file name diagnostics are for. */
   fileName: string;
@@ -42,18 +46,30 @@ export interface EditorLanguage {
   trigger: RegExp;
 }
 
-export interface EditorMount {
-  runtime: string;
+export interface EditorOptions {
+  /** What the editor fills. */
+  parent: HTMLElement;
   source: string;
-  language: LanguageHost;
-  /** Called shortly after a change. */
-  onChange: (source: string) => void;
+  /** The language to edit; plain text without. */
+  language?: EditorLanguage;
+  /**
+   * The sandbox files, loaded with `language: true` (see
+   * `loadSandboxAssets`): the editor only highlights without.
+   */
+  sandbox?: SandboxAssets;
+  /** The bootstrap URL pattern, or patterns, of which it uses `language` (see `bootstrap.ts`). */
+  bootstrap?: string | BootstrapUrls;
+  /** Called with the text shortly after each change, and at the latest when the editor closes. */
+  onChange?: (source: string) => void;
 }
 
+/** An open editor. */
 export interface Editor {
+  /** The text as it is now: the student's, to check as any submission. */
   source(): string;
+  /** Removes the editor and its language VM. */
+  close(): void;
 }
-export type MountEditor = (parent: HTMLElement, options: EditorMount) => Editor;
 
 const CHANGE_DELAY_MS = 200;
 const CHECK_DELAY_MS = 600;
@@ -248,7 +264,7 @@ async function format(host: LanguageHost, view: EditorView): Promise<void> {
 }
 
 const theme = EditorView.theme({
-  "&": { height: "100vh", fontSize: "14px" },
+  "&": { height: "100%", fontSize: "14px" },
   ".cm-scroller": { fontFamily: "ui-monospace, monospace" },
   ".cm-dp-doc": {
     whiteSpace: "pre-wrap",
@@ -260,62 +276,80 @@ const theme = EditorView.theme({
   ".cm-dp-title, .cm-dp-spec": { display: "block" },
   ".cm-dp-title": { fontWeight: "bold" },
   ".cm-dp-signature": { padding: "2px 8px", fontFamily: "ui-monospace, monospace" },
-  // CodeMirror draws these with images, which the frame's CSP refuses.
+  // CodeMirror draws these with `data:` images, which a page's CSP may refuse.
   ".cm-lintRange": { backgroundImage: "none !important" },
   ".cm-lintRange-error": { textDecoration: "underline wavy #d11" },
   ".cm-lintRange-warning": { textDecoration: "underline wavy #c80" },
   ".cm-lintRange-info, .cm-lintRange-hint": { textDecoration: "underline dotted #999" },
 });
 
-/** The editor for the runtimes given, by id. */
-export function editorOf(languages: Readonly<Record<string, EditorLanguage>>): MountEditor {
-  return (parent, { runtime, source, language: host, onChange }) => {
-    const language = Object.hasOwn(languages, runtime) ? languages[runtime] : undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const changes = EditorView.updateListener.of((update) => {
-      if (!update.docChanged) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        onChange(update.view.state.doc.toString());
-      }, CHANGE_DELAY_MS);
-    });
-    // In a shadow root, CodeMirror makes its styles with `CSSStyleSheet`,
-    // which the frame's CSP allows; in the document it would need `<style>`.
-    parent.style.margin = "0";
-    const container = element("div", "");
-    const root = container.attachShadow({ mode: "open" });
-    parent.append(container);
-    const view = new EditorView({
-      parent: root,
-      root,
-      state: EditorState.create({
-        doc: source,
-        extensions: [
-          language === undefined
-            ? []
-            : [
-                autocompletion({ override: [completions(host, language)] }),
-                hover(host),
-                signatures(host),
-                checker(host, language),
-                keymap.of([
-                  {
-                    key: "Shift-Alt-f",
-                    run: (view) => {
-                      void format(host, view);
-                      return true;
-                    },
-                  },
-                ]),
-                language.support(),
-              ],
-          basicSetup,
-          keymap.of([indentWithTab]),
-          theme,
-          changes,
-        ],
-      }),
-    });
-    return { source: () => view.state.doc.toString() };
+/** The extensions that ask the language VM. */
+function intelligence(host: LanguageHost, language: EditorLanguage) {
+  return [
+    autocompletion({ override: [completions(host, language)] }),
+    hover(host),
+    signatures(host),
+    checker(host, language),
+    keymap.of([
+      {
+        key: "Shift-Alt-f",
+        run: (view) => {
+          void format(host, view);
+          return true;
+        },
+      },
+    ]),
+  ];
+}
+
+/** Opens an editor in the page. */
+export function openEditor(options: EditorOptions): Editor {
+  const { parent, source, language, sandbox, onChange } = options;
+  const bootstrap = bootstrapUrls(options.bootstrap).language;
+  const host =
+    language &&
+    sandbox &&
+    new LanguageHost({ runtime: language.runtime, files: sandbox.files, bootstrap });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    onChange?.(view.state.doc.toString());
+  };
+  // In a shadow root, the page's style sheets don't reach the editor, and
+  // CodeMirror makes its own with `CSSStyleSheet`, which the page's CSP needn't
+  // allow; in the document it would need `<style>`.
+  const container = element("div", "");
+  container.style.height = "100%";
+  const root = container.attachShadow({ mode: "open" });
+  parent.append(container);
+  const view = new EditorView({
+    parent: root,
+    root,
+    state: EditorState.create({
+      doc: source,
+      extensions: [
+        language && host ? intelligence(host, language) : [],
+        language?.support() ?? [],
+        basicSetup,
+        keymap.of([indentWithTab]),
+        theme,
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return;
+          clearTimeout(timer);
+          timer = setTimeout(changed, CHANGE_DELAY_MS);
+        }),
+      ],
+    }),
+  });
+  return {
+    source: () => view.state.doc.toString(),
+    close: () => {
+      if (timer !== undefined) changed();
+      host?.close();
+      view.destroy();
+      container.remove();
+    },
   };
 }

@@ -30,7 +30,7 @@ describe("in-browser runner with SWI-Prolog", () => {
         .then((path) => loadGradingPackage(new URL(path, location.href))),
     ]);
     fib = assignment;
-    grader = await BrowserGrader.open({ sandbox });
+    grader = new BrowserGrader({ sandbox });
   });
 
   afterAll(() => {

@@ -10,4 +10,14 @@ export default runnerTestConfig({
   root: new URL(".", import.meta.url),
   runtimes: [popcornBrowserRuntime()],
   commands,
+  // The editor's.
+  dependencies: [
+    "@codemirror/autocomplete",
+    "@codemirror/commands",
+    "@codemirror/lint",
+    "@codemirror/state",
+    "@codemirror/view",
+    "codemirror",
+    "codemirror-lang-elixir",
+  ],
 });

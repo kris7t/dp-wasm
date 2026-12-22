@@ -59,8 +59,6 @@ export type HostWatch = "count" | "probe" | "report-failure" | "navigate";
 export interface HostProbe {
   origin: string;
   isolated: boolean;
-  /** Whether its parent is the coordinator's frame, not the page. */
-  nested: boolean;
   /** Reading its parent's document: the error's name, if it fails. */
   parentDocument: string;
   /** Whether importing from the server failed. */
@@ -104,7 +102,6 @@ const probe = (origin: string) => `(async (origin) => {
   return {
     origin: self.origin,
     isolated: crossOriginIsolated,
-    nested: window.parent !== window.top,
     parentDocument,
     importBlocked: await fails(() => import(origin + "/dp-wasm/manifest.json")),
     xhrBlocked: await fails(async () => {
@@ -132,8 +129,8 @@ export const watchHostFrames: BrowserCommand<[watch: HostWatch]> = async (contex
   let count = 0;
   let action: Promise<unknown> | undefined;
   const onFrame = (frame: Frame) => {
-    // The coordinator's frame is the test page's; host frames are its.
-    if (frame.parentFrame()?.parentFrame() !== tester) return;
+    // Host frames are the test page's.
+    if (frame.parentFrame() !== tester) return;
     count++;
     if (action !== undefined || watch === "count") return;
     action =

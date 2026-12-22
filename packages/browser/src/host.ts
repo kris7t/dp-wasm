@@ -1,11 +1,11 @@
 /**
  * A host context: the browser's counterpart of a host process. Each is a
- * sandbox frame inside the coordinator's frame, with an opaque origin of its
+ * sandbox frame in the page, with an opaque origin of its
  * own, whose entry module only starts a worker, the host worker, and hands
  * it the port the coordinator sent. The host worker runs the runtime
  * adapters, and its VMs' workers (Emscripten's pthreads too) are started
  * from it, which it seals (see `sandbox.ts`). So the adapters' glue, which handles everything a hostile VM
- * sends, runs neither in the coordinator's realm nor in a window; the
+ * sends, runs neither in the page's realm nor in a window; the
  * coordinator reaches it only through `RemoteVmProvider`, and removing the
  * frame stops all of it.
  */

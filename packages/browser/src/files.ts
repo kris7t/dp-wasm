@@ -17,8 +17,6 @@ import { type SandboxFiles, sandboxUrl } from "./sandbox.ts";
 
 /** The runner's entry modules, by path. */
 export const ENTRIES = Object.freeze({
-  workbench: "sandbox/workbench.js",
-  editor: "sandbox/editor.js",
   hostFrame: "sandbox/host-frame.js",
   hostWorker: "sandbox/host-worker.js",
 });

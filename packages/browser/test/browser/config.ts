@@ -29,9 +29,15 @@ export interface RunnerTestOptions {
   runtimes: readonly BrowserRuntimeBuild[];
   /** The runtime's own commands, besides `commands.ts`'. */
   commands?: Record<string, BrowserCommand<never>>;
+  /**
+   * Dependencies of its tests that Vite doesn't find before they run: it
+   * would reload the page once it does.
+   */
+  dependencies?: string[];
 }
 
-export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions): ViteUserConfig {
+export function runnerTestConfig(options: RunnerTestOptions): ViteUserConfig {
+  const { root, runtimes, commands, dependencies = [] } = options;
   return defineConfig({
     root: fileURLToPath(root),
     plugins: [
@@ -41,6 +47,15 @@ export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions
         configureServer(server) {
           server.middlewares.use("/test-packages/", (req, res, next) => {
             servePackages(req, res, next).catch(next);
+          });
+          // A bootstrap document that only the page's origin may embed.
+          server.middlewares.use("/own-bootstrap.html", (req, res) => {
+            const headers = {
+              ...BOOTSTRAP_HEADERS,
+              "Content-Security-Policy": `frame-ancestors http://localhost:${String(req.socket.localPort)}`,
+            };
+            for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+            res.end(bootstrapDocument());
           });
           // A bootstrap document of another version of the runner.
           server.middlewares.use("/stale-bootstrap.html", (_req, res) => {
@@ -53,6 +68,7 @@ export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions
     ],
     // Workspace packages run from source.
     resolve: { conditions: ["source", ...defaultClientConditions] },
+    optimizeDeps: { include: dependencies },
     server: { headers: { ...ISOLATION_HEADERS } },
     test: {
       include: ["test/browser/**/*.test.ts"],
@@ -63,7 +79,7 @@ export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions
       browser: {
         enabled: true,
         headless: true,
-        // The frames are hidden: a screenshot shows an empty page.
+        // The host frames are hidden: a screenshot shows an empty page.
         screenshotFailures: false,
         provider: playwright({ launchOptions: { channel: "chromium" } }),
         instances: [{ browser: "chromium" }],

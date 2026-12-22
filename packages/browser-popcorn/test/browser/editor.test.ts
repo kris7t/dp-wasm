@@ -1,8 +1,10 @@
 /**
- * The editor in the workbench's frame, with ElixirSense in a language VM: it
+ * The editor, with ElixirSense in a language VM: it
  * completes code that doesn't compile, and shows what the VM says as text.
  */
 import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+import { openEditor, type Editor } from "@dp-wasm/browser/editor";
+import { elixir } from "@dp-wasm/browser-popcorn/editor";
 import { afterEach, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
 
@@ -21,35 +23,28 @@ const UNFINISHED = `defmodule Solution do
     total = Enum.sum(list)
     `;
 
-const pattern = (name: string) =>
-  `${location.protocol}//{id}.${name}.localhost:${location.port}/dp-wasm/bootstrap.html`;
+const bootstrap = `${location.protocol}//{id}.vm.localhost:${location.port}/dp-wasm/bootstrap.html`;
 
 describe.skipIf(!cooked)("editor", () => {
-  let grader: BrowserGrader | undefined;
+  let editor: Editor | undefined;
 
   afterEach(() => {
-    grader?.close();
+    editor?.close();
   });
 
   async function open(source: string, onChange?: (source: string) => void) {
     const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), {
       language: true,
     });
-    grader = await BrowserGrader.open({
-      sandbox,
-      bootstrap: {
-        workbench: pattern("workbench"),
-        student: pattern("vm"),
-        grader: pattern("vm"),
-        language: pattern("vm"),
-      },
-    });
-    const editor = await grader.openEditor({
-      runtime: "popcorn",
+    editor = openEditor({
+      parent: document.body,
       source,
+      language: elixir,
+      sandbox,
+      bootstrap,
       ...(onChange && { onChange }),
     });
-    return { grader, editor };
+    return { editor, sandbox };
   }
 
   it("completes the student's own functions in code that doesn't compile", async () => {
@@ -62,7 +57,7 @@ describe.skipIf(!cooked)("editor", () => {
     await commands.typeInEditor("(", ["Enter"]);
     expect(await commands.editorTexts(".cm-dp-signature")).toEqual(["helper_one(x, y)"]);
     // `(` closes itself.
-    expect(await editor.source()).toBe(`${UNFINISHED}helper_one()`);
+    expect(editor.source()).toBe(`${UNFINISHED}helper_one()`);
     await expect.poll(() => changes.at(-1)).toBe(`${UNFINISHED}helper_one()`);
   });
 
@@ -102,20 +97,27 @@ describe.skipIf(!cooked)("editor", () => {
       commands.exampleSubmission("elixir/fib", "good.exs"),
       commands.bundleExample("elixir/fib"),
     ]);
-    const { grader, editor } = await open(source);
+    const { editor, sandbox } = await open(source);
+    const grader = new BrowserGrader({ sandbox, bootstrap });
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const result = await grader.grade(fib, "submission", await editor.source());
+    const result = await grader.grade(fib, "submission", editor.source());
+    grader.close();
     expect(result.score).toBe(2);
-    expect(await editor.source()).toBe(source);
+    expect(editor.source()).toBe(source);
   });
 
-  it("runs the workbench and each VM in processes of their own", async () => {
-    await open(UNFINISHED);
+  it("runs the language VM in a process of its own, and stops it when closed", async () => {
+    const changes: string[] = [];
+    const { editor } = await open(UNFINISHED, (source) => changes.push(source));
     await commands.typeInEditor("hel", ["Control+End"]);
     await commands.editorTexts(".cm-completionLabel");
-    const frames = (await commands.outOfProcessFrames()).map(
-      (url) => new URL(url).hostname.split(".")[1],
-    );
-    expect(frames.sort()).toEqual(["vm", "workbench"]);
+    const [frame, ...others] = await commands.outOfProcessFrames();
+    expect(others).toEqual([]);
+    expect(new URL(frame ?? "").hostname).toMatch(/^[0-9a-f]{20}\.vm\.localhost$/);
+    await commands.typeInEditor("p");
+    editor.close();
+    // The last change too, however short ago.
+    expect(changes.at(-1)).toBe(`${UNFINISHED}help`);
+    expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
 });

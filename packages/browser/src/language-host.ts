@@ -1,5 +1,5 @@
 /**
- * The workbench's side of the editor's language VM: a host frame of its own,
+ * The page's side of the editor's language VM: a host frame of its own,
  * started when the editor first asks for something. Like a student VM's, it
  * is untrusted: replies are checked, and it has nothing to request.
  */
@@ -48,7 +48,7 @@ export interface LanguageHostOptions {
 export class LanguageHost {
   readonly #options: LanguageHostOptions;
   #running: { frame: HostFrame; started: Promise<unknown> } | undefined;
-  /** The sandbox has no language VM for the runtime: nothing to try again. */
+  /** Closed, or the sandbox has no language VM for the runtime: nothing to try again. */
   #unavailable = false;
 
   constructor(options: LanguageHostOptions) {
@@ -89,7 +89,7 @@ export class LanguageHost {
     } catch (error) {
       console.warn("no language intelligence:", error);
       // Unless the frame was lost, the runtime has no language VM to start.
-      if (this.#running.frame === frame) this.#unavailable = true;
+      if (this.#runs(frame)) this.#unavailable = true;
       frame.kill();
       return undefined;
     }
@@ -106,6 +106,17 @@ export class LanguageHost {
       frame.kill(`a request failed: ${String(error)}`);
     }
     return undefined;
+  }
+
+  /** Whether `frame` is still the VM's: one that was lost isn't. */
+  #runs(frame: HostFrame): boolean {
+    return this.#running?.frame === frame;
+  }
+
+  /** Stops the VM for good. */
+  close(): void {
+    this.#unavailable = true;
+    this.#running?.frame.kill();
   }
 
   #start(): { frame: HostFrame; started: Promise<unknown> } {

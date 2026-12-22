@@ -15,11 +15,6 @@
       "types": "./dist/sandbox-api.d.ts",
       "default": "./dist/sandbox-api.js"
     },
-    "./entries/workbench": {
-      "source": "./src/entries/workbench.ts",
-      "types": "./dist/entries/workbench.d.ts",
-      "default": "./dist/entries/workbench.js"
-    },
     "./editor": {
       "source": "./src/editor.ts",
       "types": "./dist/editor.d.ts",

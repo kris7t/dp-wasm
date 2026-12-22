@@ -44,11 +44,6 @@ export interface BrowserRuntimeBuild {
   entries?: Readonly<Record<string, string>>;
   files(): Promise<Iterable<[path: string, file: SandboxFile]>>;
   /**
-   * The module whose default export is its language in the editor (see
-   * `EditorLanguage`); the editor shows plain text without.
-   */
-  editor?: string;
-  /**
    * The files of the VM that answers the editor's requests, if there is one.
    * Graders don't depend on them, so its fingerprint doesn't cover them.
    */

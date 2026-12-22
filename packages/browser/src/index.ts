@@ -1,10 +1,5 @@
 // For the page: grading in the browser.
-export {
-  type BrowserEditor,
-  BrowserGrader,
-  type BrowserGraderOptions,
-  type EditorOptions,
-} from "./client.ts";
+export { BrowserGrader, type BrowserGraderOptions } from "./client.ts";
 export { BOOTSTRAP_ID, BOOTSTRAP_PATH, BootstrapPattern, BootstrapUrls } from "./bootstrap.ts";
 export {
   ENTRIES,

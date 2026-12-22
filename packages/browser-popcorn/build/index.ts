@@ -16,7 +16,6 @@ export function popcornBrowserRuntime(): BrowserRuntimeBuild {
   return {
     id: RUNTIME_ID,
     module: "@dp-wasm/browser-popcorn",
-    editor: "@dp-wasm/browser-popcorn/editor",
     // The grader script's module, and each module of its included files.
     graderFiles: { artifact: ".beam", module: ".beam" },
     files: () => bundleFiles(fileURLToPath(defaultBundleUrl), POPCORN_DIR),
