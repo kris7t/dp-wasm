@@ -37,8 +37,8 @@ jobs:
       - name: Unit tests
         run: npm test
 
-  integration:
-    name: Integration tests
+  elixir:
+    name: Elixir unit tests
     runs-on: ubuntu-24.04
     steps:
       - name: Check out
@@ -60,7 +60,7 @@ jobs:
           path: |
             packages/runtime-popcorn/elixir/deps
             packages/runtime-popcorn/elixir/_build
-          key: mix-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
+          key: mix-test-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
       - name: Fetch Mix dependencies
         working-directory: packages/runtime-popcorn/elixir
         run: mix deps.get
@@ -69,21 +69,17 @@ jobs:
         run: mix format --check-formatted
       - name: Install npm dependencies
         run: npm ci
-      # Integration tests use the production bundle; the ExUnit files run in
-      # a separate test bundle that adds StreamData and the test runner.
-      - name: Cook the production bundle
-        run: npm run build:bundle
-      - name: Integration tests
-        run: npm run test:integration
+      # The ExUnit files run in a bundle of their own, which adds StreamData
+      # and the test runner.
       - name: Cook the test bundle
         run: npm run build:bundle:test
       - name: Elixir unit tests
         run: npm run test:elixir
 
-  # What the browser tests load, made once: cooking needs Elixir, and
-  # dp-grade runs on Linux.
-  browser-files:
-    name: Files for the browser tests
+  # What the integration and browser tests load, made once: cooking needs
+  # Elixir, and dp-grade runs on Linux.
+  bundles:
+    name: Bundles for the tests
     runs-on: ubuntu-24.04
     steps:
       - name: Check out
@@ -93,6 +89,7 @@ jobs:
         with:
           node-version: 26
           cache: npm
+      # Popcorn 1.0.2 is built against Elixir 1.20 on OTP 29.
       - name: Set up Elixir and Erlang/OTP
         uses: erlef/setup-beam@v1
         with:
@@ -104,7 +101,7 @@ jobs:
           path: |
             packages/runtime-popcorn/elixir/deps
             packages/runtime-popcorn/elixir/_build
-          key: mix-browser-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
+          key: mix-bundles-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
       - name: Install npm dependencies
         run: npm ci
       - name: Cook the production bundle
@@ -121,7 +118,7 @@ jobs:
       - name: Upload the files
         uses: actions/upload-artifact@v7
         with:
-          name: browser-test-files
+          name: test-bundles
           path: |
             packages/runtime-popcorn/bundle/
             packages/runtime-popcorn/bundle-language/
@@ -131,9 +128,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  integration:
+    name: Integration tests
+    needs: bundles
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Download the bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: test-bundles
+      - name: Integration tests
+        run: npm run test:integration
+
   browser:
     name: Browser tests (${{ matrix.browser }}, ${{ matrix.os }})
-    needs: browser-files
+    needs: bundles
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -158,7 +176,7 @@ jobs:
       - name: Download the files
         uses: actions/download-artifact@v8
         with:
-          name: browser-test-files
+          name: test-bundles
       # The build of the locked Playwright version; not Chromium's headless
       # shell, which doesn't isolate sandboxed frames.
       - name: Install the browser
@@ -191,7 +209,7 @@ jobs:
 
   image:
     name: Container image
-    needs: [check, integration, browser, init]
+    needs: [check, elixir, integration, browser, init]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
