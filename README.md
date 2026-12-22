@@ -44,6 +44,9 @@ user per sandbox process, and refuses to grade without them:
   (`--job-cpus`) and, at the default memory limits, up to about 3 GiB, so leave
   `--cpus` above `-j` × `--job-cpus` and `--memory` above `-j` × 3g.
 
+To check that this repository's CI built the image, run
+`gh attestation verify oci://ghcr.io/kris7t/dp-wasm:main --repo kris7t/dp-wasm`.
+
 **Before Docker 28**, replace the first two lines with
 `docker run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined`. The
 entrypoint then makes the cgroups writable itself. Before grading starts, it

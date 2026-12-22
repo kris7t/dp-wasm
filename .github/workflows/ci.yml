@@ -234,6 +234,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # To sign and store the attestation.
+      id-token: write
+      attestations: write
     env:
       PUSH: ${{ github.event_name != 'pull_request' }}
     steps:
@@ -308,6 +311,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push to GHCR
+        id: push
         if: env.PUSH == 'true'
         uses: docker/build-push-action@v7
         with:
@@ -316,6 +320,15 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+      - name: Attest where the image was built
+        if: env.PUSH == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Would need another permission, for a record we have no use for.
+          create-storage-record: false
 
   release:
     name: Release the sandbox files
