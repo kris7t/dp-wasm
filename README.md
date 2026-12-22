@@ -129,6 +129,9 @@ submit. The page serves two kinds of static files from its own origin:
     tar -xz -C site/sandbox --strip-components=1
   ```
 
+  To check that this repository's CI built an archive you downloaded, run
+  `gh attestation verify dp-wasm-sandbox.tar.gz --repo kris7t/dp-wasm`.
+
 - **A grading package** for each assignment: its public graders, compiled.
   `dp-grade <assignment-dir> --bundle <dir>` writes one, e.g. with the image:
 

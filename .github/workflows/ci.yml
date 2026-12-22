@@ -268,6 +268,8 @@ jobs:
           context: .
           target: sandbox
           outputs: type=local,dest=dist/dp-wasm-sandbox
+          # It would be a file among those to host; the release job signs one instead.
+          provenance: false
           cache-from: type=gha,scope=sandbox
           cache-to: type=gha,mode=max,scope=sandbox
       - name: Set up Node.js
@@ -324,6 +326,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # To sign and store the attestation.
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -333,6 +338,11 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: sandbox
+      # For `gh attestation verify`; before anyone can download the archive.
+      - name: Attest where the archive was built
+        uses: actions/attest@v4
+        with:
+          subject-path: dp-wasm-sandbox.tar.gz
       - name: Attach them to the tag's release
         if: github.ref_type == 'tag'
         run: |
@@ -347,17 +357,17 @@ jobs:
       - name: Move the nightly prerelease to this commit
         if: github.ref_type == 'branch'
         run: |
+          # Leave it to the newer commit's run. GitHub also refuses to release a
+          # commit whose workflows differ from main's with this job's token.
+          if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "main has moved on from this commit."
+            exit
+          fi
           tag=repos/$GH_REPO/git/refs/tags/nightly
           notes="The sandbox files of \`main\` at $GITHUB_SHA. Bundle grading packages for them with \`$IMAGE:sha-${GITHUB_SHA::7}\`."
           if ! gh release view nightly > /dev/null 2>&1; then
             gh release create nightly --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Nightly" --notes "$notes" dp-wasm-sandbox.tar.gz*
-            exit
-          fi
-          # A rerun of an old commit's workflow must not take it back.
-          status=$(gh api "repos/$GH_REPO/compare/nightly...$GITHUB_SHA" --jq .status)
-          if [[ "$status" == behind ]]; then
-            echo "The nightly prerelease is newer than this commit."
             exit
           fi
           gh api --method PATCH "$tag" -f sha="$GITHUB_SHA" -F force=true > /dev/null
