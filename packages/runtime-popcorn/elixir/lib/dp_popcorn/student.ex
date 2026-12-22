@@ -11,6 +11,41 @@ defmodule DpPopcorn.Student do
   alias DpPopcorn.{Diagnostics, Isolate, Reset, Session, Transfer}
 
   def compile(source, file) do
+    case compile_modules(source, file) do
+      {:ok, modules, diagnostics} ->
+        %{ok: true, artifact: encode(modules), diagnostics: Enum.map(diagnostics, &format/1)}
+
+      {:error, diagnostics} ->
+        %{ok: false, diagnostics: Enum.map(diagnostics, &format/1)}
+    end
+  end
+
+  @doc """
+  What `compile/2` would report, warnings included: diagnostics as Elixir
+  gives them, or messages without a position. Unloads the modules, so that
+  the VM can compile another version of them.
+  """
+  def diagnose(source, file) do
+    case compile_modules(source, file) do
+      {:ok, modules, diagnostics} ->
+        for {mod, _} <- modules do
+          :code.purge(mod)
+          :code.delete(mod)
+        end
+
+        diagnostics
+
+      {:error, diagnostics} ->
+        diagnostics
+    end
+  end
+
+  defp format(message) when is_binary(message), do: message
+  defp format(diagnostic), do: Diagnostics.format(diagnostic)
+
+  # The modules as `{name, binary}`, and diagnostics, which are messages
+  # where the compiler didn't make them.
+  defp compile_modules(source, file) do
     # Modules the VM knows before the submission's: it may not redefine them.
     known = MapSet.new(:code.all_available(), fn {name, _file, _loaded} -> to_string(name) end)
     known? = &MapSet.member?(known, to_string(&1))
@@ -19,7 +54,7 @@ defmodule DpPopcorn.Student do
     # compiler itself. Names computed while compiling are checked after.
     case for mod <- declared_modules(source), reserved?(mod, known?), do: mod do
       [] -> compile_checked(source, file, known?)
-      reserved -> %{ok: false, diagnostics: Enum.map(Enum.uniq(reserved), &reserved_message/1)}
+      reserved -> {:error, Enum.map(Enum.uniq(reserved), &reserved_message/1)}
     end
   end
 
@@ -49,21 +84,17 @@ defmodule DpPopcorn.Student do
 
     case result do
       {:ok, {{:ok, _modules}, _diagnostics}} when reserved != [] ->
-        %{ok: false, diagnostics: Enum.map(reserved, &reserved_message/1)}
+        {:error, Enum.map(reserved, &reserved_message/1)}
 
       {:ok, {{:ok, modules}, diagnostics}} ->
-        %{
-          ok: true,
-          artifact: encode(for {mod, bin} <- modules, do: {mod, bin}),
-          diagnostics: Enum.map(diagnostics, &Diagnostics.format/1)
-        }
+        {:ok, for({mod, bin} <- modules, do: {mod, bin}), diagnostics}
 
       {:ok, {{:error, message}, diagnostics}} ->
-        errors = for %{severity: :error} = d <- diagnostics, do: Diagnostics.format(d)
-        %{ok: false, diagnostics: if(errors == [], do: [message], else: errors)}
+        errors = for %{severity: :error} = d <- diagnostics, do: d
+        {:error, if(errors == [], do: [message], else: errors)}
 
       {:error, reason} ->
-        %{ok: false, diagnostics: ["Compilation failed: #{inspect(reason)}"]}
+        {:error, ["Compilation failed: #{inspect(reason)}"]}
     end
   end
 

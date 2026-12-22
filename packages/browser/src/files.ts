@@ -17,7 +17,8 @@ import { type SandboxFiles, sandboxUrl } from "./sandbox.ts";
 
 /** The runner's entry modules, by path. */
 export const ENTRIES = Object.freeze({
-  coordinator: "sandbox/coordinator.js",
+  workbench: "sandbox/workbench.js",
+  editor: "sandbox/editor.js",
   hostFrame: "sandbox/host-frame.js",
   hostWorker: "sandbox/host-worker.js",
 });
@@ -54,7 +55,14 @@ export const SANDBOX_FORMAT = "dp-wasm-sandbox/1";
 export const SandboxManifest = z.strictObject({
   format: z.literal(SANDBOX_FORMAT),
   runtimes: z.array(RuntimeRef),
-  files: z.array(FileRef.extend({ path: FilePath, type: z.string() })),
+  files: z.array(
+    FileRef.extend({
+      path: FilePath,
+      type: z.string(),
+      /** Only the editor's language intelligence needs it. */
+      language: z.literal(true).optional(),
+    }),
+  ),
 });
 export type SandboxManifest = z.infer<typeof SandboxManifest>;
 
@@ -65,14 +73,22 @@ export interface SandboxAssets {
   readonly runtimes: ReadonlyMap<string, string>;
 }
 
-/** Fetches the sandbox files' manifest at `url`, and the files it lists. */
-export async function loadSandboxAssets(url: URL): Promise<SandboxAssets> {
+/**
+ * Fetches the sandbox files' manifest at `url`, and the files it lists; those
+ * for the editor's language intelligence, which are large, only if asked to.
+ */
+export async function loadSandboxAssets(
+  url: URL,
+  options: { language?: boolean } = {},
+): Promise<SandboxAssets> {
   const manifest = SandboxManifest.parse(await (await fetched(url)).json());
   const files = await Promise.all(
-    manifest.files.map(async (file) => {
-      const bytes = await fetchFile(url, file);
-      return [sandboxUrl(file.path), new Blob([bytes], { type: file.type })] as const;
-    }),
+    manifest.files
+      .filter((file) => file.language !== true || options.language === true)
+      .map(async (file) => {
+        const bytes = await fetchFile(url, file);
+        return [sandboxUrl(file.path), new Blob([bytes], { type: file.type })] as const;
+      }),
   );
   return {
     files: new Map(files),

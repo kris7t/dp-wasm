@@ -79,7 +79,7 @@ void describe("static directories", () => {
       ["rt/index.mjs", js("export {}")],
       ["rt/vm.wasm", { type: "application/wasm", bytes: bytes("\0asm") }],
     ];
-    const files = new Map([["sandbox/coordinator.js", js("coordinator")], ...runtime]);
+    const files = new Map([["sandbox/workbench.js", js("workbench")], ...runtime]);
     const { manifest, files: stored } = sandboxDirectory(files, [
       { id: "rt", paths: runtime.map(([p]) => p) },
     ]);
@@ -89,7 +89,7 @@ void describe("static directories", () => {
     assert.deepEqual(
       manifest.files.map((file) => [file.path, file.type, extname(file.url)]),
       [
-        ["sandbox/coordinator.js", "text/javascript", ".js"],
+        ["sandbox/workbench.js", "text/javascript", ".js"],
         ["rt/index.mjs", "text/javascript", ".mjs"],
         ["rt/vm.wasm", "application/wasm", ".wasm"],
       ],

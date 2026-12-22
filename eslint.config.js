@@ -12,6 +12,7 @@ export default defineConfig(
     // Cooked Popcorn bundle and Elixir build outputs.
     "packages/runtime-popcorn/bundle/",
     "packages/runtime-popcorn/bundle-test/",
+    "packages/runtime-popcorn/bundle-language/",
     "packages/*/elixir/_build/",
     "packages/*/elixir/deps/",
   ]),

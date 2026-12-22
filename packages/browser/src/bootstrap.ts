@@ -49,13 +49,19 @@ export const BootstrapPattern = z.string().check(
 );
 
 /**
- * Bootstrap URL patterns: for the coordinator's frame, and for the host
- * frames of each role. A frame without one is a `srcdoc`.
+ * Bootstrap URL patterns: for the workbench's frame, which holds the
+ * coordinator and the editor, for the host frames of each role, and for that
+ * of the editor's language VM. A frame without one is a `srcdoc`.
+ *
+ * Chromium runs each origin in a process of its own, so patterns with `{id}`
+ * may share a domain. Firefox does so for each registrable domain: the
+ * workbench should have one of its own, but the VMs' frames may share one.
  */
 export const BootstrapUrls = z.strictObject({
-  coordinator: BootstrapPattern.optional(),
+  workbench: BootstrapPattern.optional(),
   student: BootstrapPattern.optional(),
   grader: BootstrapPattern.optional(),
+  language: BootstrapPattern.optional(),
 });
 export type BootstrapUrls = z.infer<typeof BootstrapUrls>;
 

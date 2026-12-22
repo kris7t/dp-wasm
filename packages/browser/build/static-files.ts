@@ -43,6 +43,16 @@ export interface BrowserRuntimeBuild {
    */
   entries?: Readonly<Record<string, string>>;
   files(): Promise<Iterable<[path: string, file: SandboxFile]>>;
+  /**
+   * The module whose default export is its language in the editor (see
+   * `EditorLanguage`); the editor shows plain text without.
+   */
+  editor?: string;
+  /**
+   * The files of the VM that answers the editor's requests, if there is one.
+   * Graders don't depend on them, so its fingerprint doesn't cover them.
+   */
+  languageFiles?(): Promise<Iterable<[path: string, file: SandboxFile]>>;
   /** The extensions of its compiled graders' files in grading packages. */
   graderFiles: GraderFileTypes;
 }
@@ -140,12 +150,14 @@ export interface StaticDirectory<M> {
 
 /**
  * The sandbox files as a static directory: `files` by path in the sandbox,
- * and the runtimes among them, each with the paths of its files; and the
- * bootstrap document, for bootstrap URLs.
+ * and the runtimes among them, each with the paths of its files; the paths
+ * of those only `language` intelligence needs; and the bootstrap document,
+ * for bootstrap URLs.
  */
 export function sandboxDirectory(
   files: ReadonlyMap<string, SandboxFile>,
   runtimes: readonly { id: string; paths: readonly string[] }[],
+  language: ReadonlySet<string> = new Set(),
 ): StaticDirectory<SandboxManifest> {
   const stored = new StaticFiles();
   stored.put(BOOTSTRAP_PATH, new TextEncoder().encode(bootstrapDocument()));
@@ -159,6 +171,7 @@ export function sandboxDirectory(
       path,
       type,
       ...stored.add(bytes, extname(path)),
+      ...(language.has(path) && { language: true as const }),
     })),
   };
   return { manifest, files: stored };

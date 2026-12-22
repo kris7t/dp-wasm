@@ -15,10 +15,15 @@
       "types": "./dist/sandbox-api.d.ts",
       "default": "./dist/sandbox-api.js"
     },
-    "./entries/coordinator": {
-      "source": "./src/entries/coordinator.ts",
-      "types": "./dist/entries/coordinator.d.ts",
-      "default": "./dist/entries/coordinator.js"
+    "./entries/workbench": {
+      "source": "./src/entries/workbench.ts",
+      "types": "./dist/entries/workbench.d.ts",
+      "default": "./dist/entries/workbench.js"
+    },
+    "./editor": {
+      "source": "./src/editor.ts",
+      "types": "./dist/editor.d.ts",
+      "default": "./dist/editor.js"
     },
     "./entries/host-frame": {
       "source": "./src/entries/host-frame.ts",
@@ -40,8 +45,16 @@
     "dist"
   ],
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@dp-wasm/core": "0.0.0",
     "@dp-wasm/model": "0.0.0",
+    "codemirror": "^6.0.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

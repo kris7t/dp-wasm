@@ -2,17 +2,49 @@
  * The grading packages the tests bundle (see `commands.ts`), and serving
  * them under `/test-packages/` (see `config.ts`).
  */
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { FilePath } from "@dp-wasm/browser";
 
-/** Where `bundleExample` writes grading packages, served under `/test-packages/`. */
+const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
+const dpGrade = fileURLToPath(new URL("../../../cli/src/main.ts", import.meta.url));
+
+/** An example assignment, by its path under `examples/` (such as `elixir/fib`). */
+export function example(name: string): string {
+  if (!/^[a-z]+\/[a-z-]+$/.test(name)) throw new Error(`not an example: ${name}`);
+  return join(examples, name);
+}
+
+/** Where `servedExample` writes grading packages, served under `/test-packages/`. */
 export const packages = mkdtemp(join(tmpdir(), "dp-wasm-test-packages-"));
 
-/** Serves the grading packages `bundleExample` wrote. */
+const bundled = new Map<string, Promise<string>>();
+
+/**
+ * Bundles an example's public graders with `dp-grade --bundle`, once, and
+ * gives the path its manifest is served at.
+ */
+export function servedExample(name: string): Promise<string> {
+  let path = bundled.get(name);
+  if (path === undefined) {
+    path = (async () => {
+      const dir = join(await packages, name);
+      const run = promisify(execFile);
+      await run(process.execPath, ["--conditions=source", dpGrade, example(name), "--bundle", dir]);
+      return `/test-packages/${name}/manifest.json`;
+    })();
+    bundled.set(name, path);
+  }
+  return path;
+}
+
+/** Serves the grading packages `servedExample` wrote. */
 export async function servePackages(
   req: IncomingMessage,
   res: ServerResponse,

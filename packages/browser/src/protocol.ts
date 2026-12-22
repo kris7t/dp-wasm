@@ -6,7 +6,7 @@
  * messages to the frame can't name its origin (it is opaque), so each side
  * checks where a message comes from instead.
  */
-import { CompiledGraderData, JobSpec } from "@dp-wasm/core";
+import { CompiledGraderData, JobSpec, LanguageRequest } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { BootstrapUrls } from "./bootstrap.ts";
@@ -19,7 +19,7 @@ export const FrameReady = z.strictObject({ type: z.literal(FRAME_READY) });
 /** With the bootstrap URL patterns of the host frames, if any (see `bootstrap.ts`). */
 export const Connect = z.strictObject({
   type: z.literal(CONNECT),
-  bootstrap: BootstrapUrls.omit({ coordinator: true }).optional(),
+  bootstrap: BootstrapUrls.omit({ workbench: true }).optional(),
 });
 
 /**
@@ -43,5 +43,27 @@ export const SandboxFailed = z.strictObject({
 /** The RPC method that grades one job; its result is a `JobResult`. */
 export const GRADE = "grade";
 
+/**
+ * Opens the editor in the workbench's frame, which the page then shows. The
+ * frame can't store anything, so it sends the page each change of the text.
+ */
+export const OPEN_EDITOR = "open-editor";
+export const OpenEditorParams = z.strictObject({ runtime: z.string(), source: z.string() });
+/** Replies with the editor's text as it is now. */
+export const EDITOR_SOURCE = "editor-source";
+/** The event with the editor's text, once it has changed. */
+export const EDITOR_CHANGED = "editor-changed";
+/** The editor's text, as the page takes it: it only stores and grades it. */
+export const EditorSource = z.string().max(4 * 1024 * 1024);
+
 /** A job with graders compiled ahead, from a grading package. */
 export const GradeParams = JobSpec(CompiledGraderData);
+
+/** Starts the host worker's language VM for the runtime named. */
+export const LANGUAGE_START = "language-start";
+/** Passes a request on to it; replies with its `LanguageVm.request`'s outcome. */
+export const LANGUAGE_REQUEST = "language";
+export const LanguageParams = z.strictObject({
+  request: LanguageRequest,
+  timeoutMs: z.number().positive(),
+});

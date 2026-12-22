@@ -13,11 +13,13 @@
   "scripts": {
     "build": "tsc -b && npm run build:swipl",
     "build:bundle": "npm run build:bundle -w @dp-wasm/runtime-popcorn",
+    "build:bundle:language": "npm run build:bundle:language -w @dp-wasm/runtime-popcorn",
     "build:bundle:test": "npm run build:bundle:test -w @dp-wasm/runtime-popcorn",
     "build:sandbox": "node --conditions=source packages/cli/scripts/build-sandbox.ts",
     "build:swipl": "node packages/runtime-swipl/scripts/prepare-wasm.mjs",
     "clean": "tsc -b --clean",
     "grade": "node --conditions=source packages/cli/src/main.ts",
+    "dev:editor": "npm run dev -w @dp-wasm/browser-popcorn",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",

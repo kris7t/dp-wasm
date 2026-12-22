@@ -34,7 +34,7 @@ export interface HostFramesOptions {
   /** The files the host frames are given (see `sandbox.ts`). */
   files: SandboxFiles;
   /** The bootstrap URL patterns of each role's host frames (see `bootstrap.ts`); `srcdoc`s without. */
-  bootstrap?: Partial<Record<VmRole, string | undefined>>;
+  bootstrap?: Partial<Record<VmRole | "language", string | undefined>>;
   /** Where the (hidden) host frames go; `document.body` by default. */
   container?: HTMLElement;
   /**
@@ -188,7 +188,7 @@ class FrameJob implements VmProvider {
  * `close` on the port when the frame goes away, so the heartbeat is what
  * notices a frame lost any other way.)
  */
-class HostFrame implements VmHost {
+export class HostFrame implements VmHost {
   readonly role: VmRole;
   readonly provider: RemoteVmProvider;
   readonly torndown: Promise<Teardown>;
@@ -274,6 +274,11 @@ class HostFrame implements VmHost {
         this.kill(`it couldn't start: ${error instanceof Error ? error.message : String(error)}`);
       },
     );
+  }
+
+  /** A request to the host worker other than the provider's (see `LanguageHost`). */
+  request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.#peer.request(method, params, signal);
   }
 
   /**

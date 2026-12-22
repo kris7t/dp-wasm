@@ -7,6 +7,8 @@ import {
   type GraderCode,
   type GraderHost,
   type GraderRun,
+  type LanguageReply,
+  type LanguageRequest,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
   type Outcome,
@@ -291,6 +293,16 @@ export class PopcornVm implements Vm {
         ...(studentVmMs === undefined ? {} : { studentVmMs }),
       },
     };
+  }
+
+  /**
+   * Answers a request of the editor's, in a VM of the language bundle. What
+   * the student's code prints meanwhile is dropped, so that it doesn't add up.
+   */
+  async language(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>> {
+    const reply = await this.#run(runner.language(request, timeoutMs), timeoutMs);
+    this.#output.take();
+    return reply;
   }
 
   dispose(): void {

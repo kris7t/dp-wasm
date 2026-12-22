@@ -10,6 +10,7 @@
  * frame stops all of it.
  */
 import {
+  type LanguageVm,
   LocalVmProvider,
   messagePortChannel,
   RpcPeer,
@@ -18,7 +19,14 @@ import {
 } from "@dp-wasm/core";
 
 import { ENTRIES } from "./files.ts";
-import { HOST_FAILED, HOST_READY, HostConnect } from "./protocol.ts";
+import {
+  HOST_FAILED,
+  HOST_READY,
+  HostConnect,
+  LANGUAGE_REQUEST,
+  LANGUAGE_START,
+  LanguageParams,
+} from "./protocol.ts";
 import { type Sandbox, sandbox, sandboxUrl } from "./sandbox.ts";
 
 /**
@@ -32,6 +40,11 @@ export interface BrowserRuntime {
    * requests. It seals each VM's worker once the VM has booted (`Sandbox.seal`).
    */
   adapter(sandbox: Sandbox): RuntimeAdapter;
+  /**
+   * Boots a VM that answers the editor's requests, sealed like the others;
+   * rejects if the sandbox wasn't given the files for it.
+   */
+  language?(sandbox: Sandbox): Promise<LanguageVm>;
 }
 
 /**
@@ -68,15 +81,27 @@ export function serveHostFrame(): void {
  * much as it needs.
  */
 export function serveHostWorker(runtimes: readonly BrowserRuntime[]): void {
-  const provider = new LocalVmProvider({
-    adapters: runtimes.map((runtime) => runtime.adapter(sandbox())),
-  });
+  const adapters = new Map(runtimes.map((runtime) => [runtime.adapter(sandbox()), runtime]));
+  const provider = new LocalVmProvider({ adapters: [...adapters.keys()] });
   addEventListener(
     "message",
     (event: MessageEvent<unknown>) => {
       if (!(event.data instanceof MessagePort)) throw new Error("expected the coordinator's port");
       const peer = new RpcPeer(messagePortChannel(event.data), { maxIncomingRequests: Infinity });
       serveVmProvider(peer, provider);
+      // The host worker of the editor's language VM runs only that.
+      let language: LanguageVm | undefined;
+      peer.handle(LANGUAGE_START, async (params) => {
+        const runtime = [...adapters].find(([adapter]) => adapter.id === params)?.[1];
+        language = await runtime?.language?.(sandbox());
+        if (language === undefined) throw new Error("no language intelligence for this runtime");
+        return null;
+      });
+      peer.handle(LANGUAGE_REQUEST, (params) => {
+        const { request, timeoutMs } = LanguageParams.parse(params);
+        if (language === undefined) throw new Error("the language VM isn't started");
+        return language.request(request, timeoutMs);
+      });
     },
     { once: true },
   );

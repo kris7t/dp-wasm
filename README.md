@@ -172,12 +172,19 @@ frame, and the runner grades the job again:
 const grader = await BrowserGrader.open({
   sandbox,
   bootstrap: {
-    coordinator: "https://{id}.dp-coordinator.example/bootstrap.html",
-    student: "https://{id}.dp-students.example/bootstrap.html",
-    grader: "https://{id}.dp-graders.example/bootstrap.html",
+    workbench: "https://{id}.dp-workbench.example/bootstrap.html",
+    student: "https://{id}.dp-vms.example/bootstrap.html",
+    grader: "https://{id}.dp-vms.example/bootstrap.html",
+    language: "https://{id}.dp-vms.example/bootstrap.html",
   },
 });
 ```
+
+The workbench is the frame with the coordinator and the [editor](#editing-in-the-browser),
+and `language` that of the VM behind the editor. Two domains are enough: one
+for the workbench, and one for all VMs. Chromium still gives each frame a
+process of its own. In Firefox the VMs' frames share one, apart from the
+workbench and the page; give each role a domain to separate them there too.
 
 `{id}` is a fresh random label for each frame; a role without a URL keeps
 `srcdoc` frames. Serve `bootstrap.html` there with `Content-Type: text/html`,
@@ -187,20 +194,44 @@ update it with the sandbox files: the runner refuses a bootstrap document of
 another version, so a cached copy of the old one would break grading after an
 update until it expired. It needs no CSP of its own: the frame installs one
 once the runner gives it its files. If the page has a CSP, its `frame-src` must
-allow the coordinator's URLs (and, for a `srcdoc` coordinator's frame, which
+allow the workbench's URLs (and, for a `srcdoc` workbench's frame, which
 inherits the page's policy, the host frames'). Chromium gives each origin a
-process of its own here, and Firefox each registrable domain, so host frames of
-one role share a process there; WebKit doesn't isolate frames.
+process of its own here, and Firefox each registrable domain; WebKit doesn't
+isolate frames.
 
 The frames load without a referrer, and Chromium sends them no cookies
 (`credentialless`), but Firefox and WebKit do: use domains on which nothing
 sets cookies, preferably not subdomains of the page's site, whose cookies they
-would get too. The coordinator's domain may also send
+would get too. The workbench's domain may also send
 `Content-Security-Policy: frame-ancestors` with the page's origins, so that no
 other site can run code in it, and so in processes it may share with the
 runner's frames. The host frames' domains must not: no `frame-ancestors` source
-matches their parent, the coordinator's frame, whose origin is opaque, not even
+matches their parent, the workbench's frame, whose origin is opaque, not even
 `*`.
+
+### Editing in the browser
+
+The same frame can hold an editor, with completion, documentation, signatures,
+compile errors and formatting (Shift+Alt+F) for Elixir. This is a prototype:
+
+```ts
+const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), {
+  language: true, // larger: a second Elixir bundle, with documentation
+});
+const grader = await BrowserGrader.open({ sandbox, container, bootstrap });
+const editor = await grader.openEditor({
+  runtime: "popcorn",
+  source: saved,
+  onChange: (source) => save(source),
+});
+const result = await grader.grade(assignment, "submission", await editor.source());
+```
+
+The frame can't store anything, so the page saves the text as it changes, and
+sends it to the server as it would any submission. Cook the language bundle
+with `npm run build:bundle:language` before building the sandbox files; the
+editor only highlights without it. `npm run dev:editor` serves a page to try it
+on.
 
 ## Development
 
@@ -217,6 +248,8 @@ npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn ne
 npm run test:browser       # grades with Popcorn and SWI-Prolog in headless Chromium (needs
                            # npx playwright install --no-shell chromium; Popcorn's, the bundle)
 npm run build:sandbox      # builds the in-browser runner's sandbox files into dist/sandbox
+npm run build:bundle:language  # cooks packages/runtime-popcorn/bundle-language with ElixirSense, for the editor
+npm run dev:editor         # serves a page with the editor (needs both bundles)
 npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with StreamData and the ExUnit runner
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier

@@ -46,6 +46,18 @@ export {
 export { plansOf, summarize } from "./job/verdict.ts";
 export type { GraderPlans, JobOutcome } from "./job/verdict.ts";
 export { vmOptions } from "./job/vm-options.ts";
+export {
+  Completions,
+  Diagnostics,
+  FormattedSource,
+  Hover,
+  type LanguageDiagnostic,
+  type LanguageReply,
+  LanguageRequest,
+  type LanguageVm,
+  SignatureHelp,
+  type SourcePosition,
+} from "./language.ts";
 export { LocalVmProvider } from "./local-provider.ts";
 export type { LocalVmProviderOptions } from "./local-provider.ts";
 export { fitOutput, OutputCapture } from "./output.ts";

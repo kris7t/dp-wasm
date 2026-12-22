@@ -2,6 +2,7 @@ dist/
 package-lock.json
 packages/runtime-popcorn/bundle/
 packages/runtime-popcorn/bundle-test/
+packages/runtime-popcorn/bundle-language/
 packages/*/elixir/_build/
 packages/*/elixir/deps/
 /target/

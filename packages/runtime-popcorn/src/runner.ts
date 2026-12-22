@@ -5,7 +5,13 @@
  * redefine the server, so no reply is trusted: each is checked against its
  * schema.
  */
-import { type GraderCode, MAX_TEXT, type ReportedTest, truncate } from "@dp-wasm/core";
+import {
+  type GraderCode,
+  type LanguageRequest,
+  MAX_TEXT,
+  type ReportedTest,
+  truncate,
+} from "@dp-wasm/core";
 import { Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -100,6 +106,29 @@ export function grade(
 /** Undoes what the tests since the last reset left behind (see `DpPopcorn.Reset`). */
 export function reset() {
   return request(ResetReply, "reset");
+}
+
+const LanguageReply = z.union([
+  z.strictObject({ ok: z.literal(true), value: z.unknown() }),
+  FailureReply,
+]);
+/** Compiling gives up this long before the host would stop the VM. */
+const CHECK_SLACK_MS = 1_000;
+
+/** A request of the editor's (language VM); whoever asked checks its value. */
+export function language(asked: LanguageRequest, timeoutMs: number) {
+  switch (asked.op) {
+    case "complete":
+    case "hover":
+    case "signature":
+      return request(LanguageReply, asked.op, asked.source, asked.line, asked.column);
+    case "format":
+      return request(LanguageReply, "format", asked.source);
+    case "check": {
+      const compileMs = Math.max(1, Math.floor(timeoutMs - CHECK_SLACK_MS));
+      return request(LanguageReply, "check", asked.source, asked.fileName, compileMs);
+    }
+  }
 }
 
 function request<T>(reply: z.ZodType<T>, operation: string, ...args: unknown[]): RunnerRequest<T> {

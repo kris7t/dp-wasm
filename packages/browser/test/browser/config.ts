@@ -58,6 +58,8 @@ export function runnerTestConfig({ root, runtimes, commands }: RunnerTestOptions
       include: ["test/browser/**/*.test.ts"],
       testTimeout: 60_000,
       hookTimeout: 120_000,
+      // Test files share a browser, whose processes some tests look at.
+      fileParallelism: false,
       browser: {
         enabled: true,
         headless: true,

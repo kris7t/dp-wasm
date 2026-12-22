@@ -13,11 +13,13 @@
   },
   "files": [
     "dist",
-    "bundle"
+    "bundle",
+    "bundle-language"
   ],
   "scripts": {
     "build:bundle": "cd elixir && mix deps.get && MIX_ENV=prod mix popcorn.cook --out-dir ../bundle",
-    "build:bundle:test": "cd elixir && mix deps.get && MIX_ENV=test mix popcorn.cook --out-dir ../bundle-test"
+    "build:bundle:test": "cd elixir && mix deps.get && MIX_ENV=test mix popcorn.cook --out-dir ../bundle-test",
+    "build:bundle:language": "cd elixir && mix deps.get && MIX_ENV=language mix popcorn.cook --out-dir ../bundle-language"
   },
   "dependencies": {
     "@dp-wasm/core": "0.0.0",

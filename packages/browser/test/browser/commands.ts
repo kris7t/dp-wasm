@@ -4,18 +4,15 @@
  * submissions, and looking at the runner's frames from outside, through
  * Playwright and the Chrome DevTools Protocol.
  */
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 // The Playwright provider's context (`page`, `frame()`, `context`).
 import type {} from "@vitest/browser-playwright";
 import type { Frame, Request } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 
-import { packages } from "./packages.ts";
+import { example, servedExample } from "./packages.ts";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
@@ -28,34 +25,9 @@ declare module "vitest/browser" {
   }
 }
 
-const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
-const dpGrade = fileURLToPath(new URL("../../../cli/src/main.ts", import.meta.url));
-
-/** An example assignment, by its path under `examples/` (such as `elixir/fib`). */
-function example(name: string): string {
-  if (!/^[a-z]+\/[a-z-]+$/.test(name)) throw new Error(`not an example: ${name}`);
-  return join(examples, name);
-}
-
-const bundled = new Map<string, Promise<string>>();
-
-/**
- * Bundles an example's public graders with `dp-grade --bundle`, once, and
- * gives the path its manifest is served at.
- */
-export const bundleExample: BrowserCommand<[example: string]> = (_context, name) => {
-  let path = bundled.get(name);
-  if (path === undefined) {
-    path = (async () => {
-      const dir = join(await packages, name);
-      const run = promisify(execFile);
-      await run(process.execPath, ["--conditions=source", dpGrade, example(name), "--bundle", dir]);
-      return `/test-packages/${name}/manifest.json`;
-    })();
-    bundled.set(name, path);
-  }
-  return path;
-};
+/** Bundles an example's public graders, and gives the path its manifest is served at. */
+export const bundleExample: BrowserCommand<[example: string]> = (_context, name) =>
+  servedExample(name);
 
 /** The source of one of an example's submissions. */
 export const exampleSubmission: BrowserCommand<[example: string, name: string]> = (

@@ -9,7 +9,13 @@
     "lib": ["es2024", "dom", "dom.iterable"],
     "types": ["node", "vitest/browser"]
   },
-  "include": [".", "../vitest.config.ts", "../../browser/test/browser"],
+  "include": [
+    ".",
+    "../dev",
+    "../vite.config.ts",
+    "../vitest.config.ts",
+    "../../browser/test/browser"
+  ],
   "references": [
     { "path": ".." },
     { "path": "../build" },

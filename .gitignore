@@ -6,6 +6,8 @@ dist/
 packages/runtime-popcorn/bundle/
 # Test bundle with StreamData and the ExUnit runner (npm run build:bundle:test)
 packages/runtime-popcorn/bundle-test/
+# Language bundle with ElixirSense, for the editor (npm run build:bundle:language)
+packages/runtime-popcorn/bundle-language/
 
 # Cargo build output (packages/init)
 /target/

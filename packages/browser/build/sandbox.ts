@@ -22,10 +22,11 @@ import {
 
 const packageDir = fileURLToPath(new URL("../", import.meta.url));
 const HOST_WORKER = "\0dp-wasm:host-worker";
+const EDITOR = "\0dp-wasm:editor";
 
 /**
- * The runner's entry modules, built as ES modules; the host worker's is
- * generated, to serve `runtimes`. Shared code goes into chunks they import
+ * The runner's entry modules, built as ES modules; the host worker's and
+ * the editor's are generated, to serve `runtimes` and edit their languages. Shared code goes into chunks they import
  * by relative URL, which the sandbox's module loader resolves to the chunks
  * given.
  */
@@ -34,7 +35,8 @@ async function entryFiles(
 ): Promise<[string, SandboxFile][]> {
   const name = (path: string) => path.replace(/^sandbox\//, "").replace(/\.js$/, "");
   const input: Record<string, string> = {
-    [name(ENTRIES.coordinator)]: "@dp-wasm/browser/entries/coordinator",
+    [name(ENTRIES.workbench)]: "@dp-wasm/browser/entries/workbench",
+    [name(ENTRIES.editor)]: EDITOR,
     [name(ENTRIES.hostFrame)]: "@dp-wasm/browser/entries/host-frame",
     [name(ENTRIES.hostWorker)]: HOST_WORKER,
   };
@@ -51,6 +53,20 @@ async function entryFiles(
     ),
     `serveHostWorker([${runtimes.map((_, index) => `runtime${String(index)}`).join(", ")}]);`,
   ].join("\n");
+  const editors = runtimes.filter((runtime) => runtime.editor !== undefined);
+  const editor = [
+    `import { editorOf } from "@dp-wasm/browser/editor";`,
+    ...editors.map(
+      (runtime, index) => `import editor${String(index)} from ${JSON.stringify(runtime.editor)};`,
+    ),
+    `export const mountEditor = editorOf({`,
+    ...editors.map(({ id }, index) => `  ${JSON.stringify(id)}: editor${String(index)},`),
+    `});`,
+  ].join("\n");
+  const generated = new Map([
+    [HOST_WORKER, hostWorker],
+    [EDITOR, editor],
+  ]);
   const result = await build({
     configFile: false,
     logLevel: "warn",
@@ -58,9 +74,9 @@ async function entryFiles(
     resolve: { conditions: ["source", ...defaultClientConditions] },
     plugins: [
       {
-        name: "dp-wasm:host-worker-entry",
-        resolveId: (id) => (id === HOST_WORKER ? id : undefined),
-        load: (id) => (id === HOST_WORKER ? hostWorker : undefined),
+        name: "dp-wasm:generated-entries",
+        resolveId: (id) => (generated.has(id) ? id : undefined),
+        load: (id) => generated.get(id),
       },
     ],
     build: {
@@ -100,12 +116,13 @@ async function entryFiles(
 export async function buildSandbox(
   runtimes: readonly BrowserRuntimeBuild[],
 ): Promise<StaticDirectory<SandboxManifest>> {
-  const [entries, ...others] = await Promise.all([
+  const [entries, language, ...others] = await Promise.all([
     entryFiles(runtimes),
+    Promise.all(runtimes.map(async (runtime) => [...((await runtime.languageFiles?.()) ?? [])])),
     ...runtimes.map(async (runtime) => [...(await runtime.files())]),
   ]);
   const files = new Map<string, SandboxFile>();
-  for (const [path, file] of [...entries, ...others.flat()]) {
+  for (const [path, file] of [...entries, ...language.flat(), ...others.flat()]) {
     if (files.has(path)) throw new Error(`two files for ${path}`);
     files.set(path, file);
   }
@@ -115,6 +132,7 @@ export async function buildSandbox(
       id: runtime.id,
       paths: (others[index] ?? []).map(([path]) => path),
     })),
+    new Set(language.flat().map(([path]) => path)),
   );
 }
 

@@ -1,5 +1,5 @@
 /**
- * The in-browser runner with Popcorn: the page client, the coordinator's and
+ * The in-browser runner with Popcorn: the page client, the workbench's and
  * the host frames, each a sandbox with an opaque origin that makes no
  * requests, and Popcorn's workers under the sandbox's runtime, grading with
  * the example's public grader as `dp-grade --bundle` bundles it. The test is
@@ -70,9 +70,9 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     expect(crossOriginIsolated).toBe(true);
   });
 
-  it("runs the coordinator's frame out of the page's process", async () => {
+  it("runs the workbench's frame out of the page's process", async () => {
     // Chromium isolates sandboxed frames by default, grouped by site: the
-    // host frames share the coordinator's process (see Browser mode).
+    // host frames share the workbench's process (see Browser mode).
     expect(await commands.outOfProcessFrames()).toEqual(["about:srcdoc"]);
   });
 
@@ -166,7 +166,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     const pattern = (name: string) =>
       `${location.protocol}//{id}.${name}.localhost:${location.port}/dp-wasm/bootstrap.html`;
     const BOOTSTRAP =
-      /^http:\/\/[0-9a-f]{20}\.(coordinator|student|grader)\.localhost:\d+\/dp-wasm\/bootstrap\.html$/;
+      /^http:\/\/[0-9a-f]{20}\.(workbench|student|grader)\.localhost:\d+\/dp-wasm\/bootstrap\.html$/;
     let isolated: BrowserGrader;
 
     beforeAll(async () => {
@@ -174,7 +174,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       isolated = await BrowserGrader.open({
         sandbox,
         bootstrap: {
-          coordinator: pattern("coordinator"),
+          workbench: pattern("workbench"),
           student: pattern("student"),
           grader: pattern("grader"),
         },
@@ -213,7 +213,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       expect(hosts.credentials).toEqual([]);
     });
 
-    it("runs the host frames out of the coordinator's process", async () => {
+    it("runs the host frames out of the workbench's process", async () => {
       const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
       const isolation = { student: "process", grader: "process" } as const;
       const grading = { done: false };
@@ -229,10 +229,10 @@ describe.skipIf(!cooked)("in-browser runner", () => {
         }
       }
       expect((await graded).score).toBe(2);
-      expect([...seen].sort()).toEqual(["coordinator", "grader", "student"]);
+      expect([...seen].sort()).toEqual(["grader", "student", "workbench"]);
     });
 
-    it("loads host frames from them in a srcdoc coordinator's frame, which allows them", async () => {
+    it("loads host frames from them in a srcdoc workbench's frame, which allows them", async () => {
       const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
       const hosts = await BrowserGrader.open({
         sandbox,
@@ -284,7 +284,7 @@ describe.skipIf(!cooked)("in-browser runner", () => {
       await expect(
         BrowserGrader.open({
           sandbox,
-          bootstrap: { coordinator: `${location.origin}/stale-bootstrap.html` },
+          bootstrap: { workbench: `${location.origin}/stale-bootstrap.html` },
         }),
       ).rejects.toThrow(/another version's than the runner's/);
     });
