@@ -75,16 +75,101 @@ jobs:
         run: npm run build:bundle
       - name: Integration tests
         run: npm run test:integration
-      # The Chromium build of the locked Playwright version, not its headless
-      # shell, which doesn't isolate sandboxed frames.
-      - name: Install Chromium for the browser tests
-        run: npx playwright install --with-deps --no-shell chromium
-      - name: In-browser runner tests
-        run: npm run test:browser
       - name: Cook the test bundle
         run: npm run build:bundle:test
       - name: Elixir unit tests
         run: npm run test:elixir
+
+  # What the browser tests load, made once: cooking needs Elixir, and
+  # dp-grade runs on Linux.
+  browser-files:
+    name: Files for the browser tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - name: Set up Elixir and Erlang/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20.4"
+      - name: Cache Mix dependencies and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            packages/runtime-popcorn/elixir/deps
+            packages/runtime-popcorn/elixir/_build
+          key: mix-browser-${{ runner.os }}-${{ hashFiles('packages/runtime-popcorn/elixir/mix.lock') }}
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Cook the production bundle
+        run: npm run build:bundle
+      - name: Cook the language bundle
+        run: npm run build:bundle:language
+      - name: Prepare SWI-Prolog
+        run: npm run build:swipl
+      - name: Bundle the examples' public graders
+        run: |
+          for example in elixir/fib prolog/fib; do
+            npm run grade -- "examples/$example" --bundle "test-packages/$example"
+          done
+      - name: Upload the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-test-files
+          path: |
+            packages/runtime-popcorn/bundle/
+            packages/runtime-popcorn/bundle-language/
+            packages/runtime-swipl/dist/*.qlf
+            packages/runtime-swipl/dist/*.wasm
+            test-packages/
+          if-no-files-found: error
+          retention-days: 1
+
+  browser:
+    name: Browser tests (${{ matrix.browser }}, ${{ matrix.os }})
+    needs: browser-files
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        browser: [chromium, firefox, webkit]
+        exclude:
+          # No browser there uses WebKit.
+          - os: windows-2025
+            browser: webkit
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Download the files
+        uses: actions/download-artifact@v8
+        with:
+          name: browser-test-files
+      # The build of the locked Playwright version; not Chromium's headless
+      # shell, which doesn't isolate sandboxed frames.
+      - name: Install the browser
+        run: npx playwright install --with-deps --no-shell ${{ matrix.browser }}
+      # Without its pre-script, which would prepare SWI-Prolog again: the
+      # graders are pinned to the files downloaded.
+      - name: In-browser runner tests
+        run: npm run test:browser --ignore-scripts
+        env:
+          TEST_BROWSER: ${{ matrix.browser }}
+          TEST_PACKAGES: test-packages
 
   init:
     name: Container entrypoint
@@ -106,7 +191,7 @@ jobs:
 
   image:
     name: Container image
-    needs: [check, integration, init]
+    needs: [check, integration, browser, init]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -12,7 +12,7 @@ import {
 } from "@dp-wasm/browser";
 import type { JobResult } from "@dp-wasm/model";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { commands } from "vitest/browser";
+import { commands, server } from "vitest/browser";
 
 import type {} from "../../../browser/test/browser/commands.ts";
 import type {} from "./commands.ts";
@@ -57,8 +57,9 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     // Nothing reached the network while grading.
     expect(await commands.requests()).toEqual([]);
     expect(result?.score).toBe(2);
-    // Chromium isolates sandboxed frames by default (see Browser mode).
-    expect(await commands.outOfProcessFrames()).toEqual(["about:srcdoc"]);
+    // Only Chromium isolates sandboxed frames (see Browser mode).
+    if (server.browser === "chromium")
+      expect(await commands.outOfProcessFrames()).toEqual(["about:srcdoc"]);
     const { csp, ...probe } = await commands.probeSandbox();
     expect(probe).toEqual({
       origin: "null",

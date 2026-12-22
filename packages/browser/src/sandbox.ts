@@ -190,8 +190,12 @@ const RUNTIME = String.raw`(runtime, mode) => {
     const top = { worker: root, port: control, children: new Map(), stopped: false };
     const refuse = (reason) => {
       if (top.stopped) return;
-      stop(top);
-      root.dispatchEvent(new ErrorEvent("error", { message: reason }));
+      // Before it stops: WebKit dispatches no events on a terminated worker.
+      try {
+        root.dispatchEvent(new ErrorEvent("error", { message: reason }));
+      } finally {
+        stop(top);
+      }
     };
     const valid = (request) =>
       typeof request === "object" && request !== null && Number.isSafeInteger(request.id) &&

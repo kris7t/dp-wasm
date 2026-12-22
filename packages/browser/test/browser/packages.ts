@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -21,8 +21,17 @@ export function example(name: string): string {
   return join(examples, name);
 }
 
+/**
+ * Grading packages bundled ahead, by the examples' paths: `dp-grade` runs on
+ * Linux, but the tests on other platforms too (see `.github/workflows/ci.yml`).
+ */
+const prebuilt = process.env["TEST_PACKAGES"];
+
 /** Where `servedExample` writes grading packages, served under `/test-packages/`. */
-export const packages = mkdtemp(join(tmpdir(), "dp-wasm-test-packages-"));
+const packages =
+  prebuilt === undefined
+    ? mkdtemp(join(tmpdir(), "dp-wasm-test-packages-"))
+    : Promise.resolve(resolve(prebuilt));
 
 const bundled = new Map<string, Promise<string>>();
 
@@ -35,8 +44,11 @@ export function servedExample(name: string): Promise<string> {
   if (path === undefined) {
     path = (async () => {
       const dir = join(await packages, name);
-      const run = promisify(execFile);
-      await run(process.execPath, ["--conditions=source", dpGrade, example(name), "--bundle", dir]);
+      if (prebuilt === undefined) {
+        const run = promisify(execFile);
+        const args = ["--conditions=source", dpGrade, example(name), "--bundle", dir];
+        await run(process.execPath, args);
+      }
       return `/test-packages/${name}/manifest.json`;
     })();
     bundled.set(name, path);

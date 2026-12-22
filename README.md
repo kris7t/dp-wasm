@@ -214,7 +214,8 @@ npm run grade -- examples/elixir/fib examples/elixir/fib/submissions
 npm run check              # format:check + lint + build + unit tests
 npm run test:integration   # grades with real Prolog and Popcorn VMs (Popcorn needs the bundle)
 npm run test:browser       # grades with Popcorn and SWI-Prolog in headless Chromium (needs
-                           # npx playwright install --no-shell chromium; Popcorn's, the bundle)
+                           # npx playwright install --no-shell chromium; Popcorn's, the bundle);
+                           # TEST_BROWSER=firefox or webkit runs them there
 npm run build:sandbox      # builds the in-browser runner's sandbox files into dist/sandbox
 npm run build:bundle:language  # cooks packages/runtime-popcorn/bundle-language with ElixirSense, for the editor
 npm run dev:editor         # serves a page with the editor (needs both bundles)

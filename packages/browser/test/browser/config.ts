@@ -1,7 +1,8 @@
 /**
  * The Vitest config of a runtime's runner tests (`npm run test:browser`), in
  * the Chromium that Playwright downloads (`npx playwright install --no-shell
- * chromium`). Not its headless shell: that runs sandboxed frames in their
+ * chromium`), or the browser named by `TEST_BROWSER` (`firefox`, `webkit`).
+ * Not Chromium's headless shell: that runs sandboxed frames in their
  * embedder's process, which the tests check that Chromium doesn't.
  * The tests run in the page, as its embedder would, against a sandbox built
  * with the runtimes given; `commands.ts` runs in Node.
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { playwright } from "@vitest/browser-playwright";
 import { defaultClientConditions } from "vite";
+import * as z from "zod";
 import type { BrowserCommand } from "vitest/node";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 
@@ -30,6 +32,11 @@ export interface RunnerTestOptions {
    */
   dependencies?: string[];
 }
+
+const browser = z
+  .enum(["chromium", "firefox", "webkit"])
+  .default("chromium")
+  .parse(process.env["TEST_BROWSER"]);
 
 export function runnerTestConfig(options: RunnerTestOptions): ViteUserConfig {
   const { root, runtimes, commands, dependencies = [] } = options;
@@ -61,8 +68,8 @@ export function runnerTestConfig(options: RunnerTestOptions): ViteUserConfig {
         headless: true,
         // The sandbox frame is hidden: a screenshot shows an empty page.
         screenshotFailures: false,
-        provider: playwright({ launchOptions: { channel: "chromium" } }),
-        instances: [{ browser: "chromium" }],
+        provider: playwright(browser === "chromium" ? { launchOptions: { channel: browser } } : {}),
+        instances: [{ browser }],
         commands: { ...runnerCommands, ...commands },
       },
     },

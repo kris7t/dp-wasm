@@ -37,7 +37,7 @@ export const exampleSubmission: BrowserCommand<[example: string, name: string]> 
   submission,
 ) => readFile(join(example(name), "submissions", submission), "utf8");
 
-/** The URLs of the frames running in renderer processes of their own. */
+/** The URLs of the frames running in renderer processes of their own (Chromium only). */
 export const outOfProcessFrames: BrowserCommand = async ({ context }) => {
   const browser = context.browser();
   if (browser === null) throw new Error("no browser");
