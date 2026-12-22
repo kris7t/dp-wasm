@@ -1,7 +1,6 @@
 /**
  * A page to try the editor on (`npm run dev:editor`): the Fibonacci example,
- * with its public tests. Its frames load from bootstrap URLs under
- * `*.localhost`, as deployments' do from their domains.
+ * with its public tests.
  */
 import { fileURLToPath } from "node:url";
 

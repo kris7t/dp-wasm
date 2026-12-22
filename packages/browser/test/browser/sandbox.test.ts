@@ -1,7 +1,7 @@
 /**
- * The sandboxes' runtime sealing workers: a host frame whose host worker
- * starts a VM's worker, which starts workers of its own through the host
- * worker until the VM is sealed. Each module is given as a file; the VM's
+ * The sandboxes' runtime sealing workers: a frame whose coordinator starts a
+ * host worker, which starts VMs' workers, which start workers of their own
+ * through the host worker until the VM is sealed. Each module is given as a file; the VM's
  * workers count in a shared buffer, by slot, while they run.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,20 +19,31 @@ const probe = () => [
 `;
 
 const SOURCES: Record<string, string> = {
-  // The host frame: relays between the page and its host worker.
-  "sandbox/frame.js": String.raw`
-    const worker = new Worker("https://dp-wasm.invalid/sandbox/host-worker.js", { type: "module" });
-    worker.onmessage = (event) => parent.postMessage(event.data, "*");
-    worker.onerror = (event) => parent.postMessage({ op: "host-failed", message: event.message }, "*");
-    addEventListener("message", (event) => {
-      if (event.source === parent) worker.postMessage(event.data);
-    });
+  // The coordinator: relays between the page and its host worker, which it
+  // can stop, and then still read its VMs' counters.
+  "sandbox/coordinator.js": String.raw`
+    addEventListener("message", ({ data: port }) => {
+      const worker = new Worker("https://dp-wasm.invalid/sandbox/host-worker.js", { type: "module" });
+      const counters = new Map();
+      worker.onmessage = ({ data }) => {
+        if (data.op === "counter") counters.set(data.id, data.counter);
+        else port.postMessage(data);
+      };
+      worker.onerror = (event) => port.postMessage({ op: "host-failed", message: event.message });
+      port.onmessage = ({ data }) => {
+        const { op, id } = data;
+        if (op === "counts") port.postMessage({ op, id, counts: [...new Int32Array(counters.get(id))] });
+        else if (op === "stop-host") {
+          worker.terminate();
+          port.postMessage({ op });
+        } else worker.postMessage(data);
+      };
+    }, { once: true });
   `,
   // The host worker: starts, seals and terminates VMs' workers, by id.
   "sandbox/host-worker.js": String.raw`
     ${PROBE}
     const vms = new Map();
-    const counters = new Map();
     onmessage = ({ data }) => {
       const { op, id } = data;
       switch (op) {
@@ -43,7 +54,7 @@ const SOURCES: Record<string, string> = {
           const vm = new Worker(new URL(data.url, "https://dp-wasm.invalid/"), { type: "module", name: "vm" });
           const counter = new SharedArrayBuffer(16);
           vms.set(id, vm);
-          counters.set(id, counter);
+          postMessage({ op: "counter", id, counter });
           vm.onmessage = (event) => postMessage({ ...event.data, id });
           vm.onerror = (event) => postMessage({ op: "vm-failed", id, message: event.message });
           vm.postMessage({ op: "init", counter });
@@ -60,12 +71,8 @@ const SOURCES: Record<string, string> = {
           vms.get(id).terminate();
           postMessage({ op, id });
           return;
-        case "counts":
-          postMessage({ op, id, counts: [...new Int32Array(counters.get(id))] });
-          return;
       }
     };
-    // The frame listens for the page's messages by now.
     postMessage({ op: "host-ready" });
   `,
   // A VM's worker: counts in slot 3, and starts workers that count.
@@ -106,8 +113,10 @@ const SOURCES: Record<string, string> = {
   "vm/child.js": String.raw`
     ${PROBE}
     const children = [];
+    let counter, slot;
     addEventListener("message", ({ data }) => {
       if (data.op === "init") {
+        ({ counter, slot } = data);
         setInterval(() => Atomics.add(new Int32Array(data.counter), data.slot, 1), 5);
         if (data.depth > 0) {
           const child = new Worker(import.meta.url, { type: "module", name: "grandchild" });
@@ -116,6 +125,9 @@ const SOURCES: Record<string, string> = {
           children.push(child);
         }
         postMessage({ op: "ready", name, slot: data.slot, apis: probe(), shared: data.counter instanceof SharedArrayBuffer });
+      } else if (data.op === "spin") {
+        // As a pthread running a student's endless loop does.
+        for (;;) Atomics.add(new Int32Array(counter), slot, 1);
       } else if (data.op === "throw") {
         setTimeout(() => {
           throw new Error("the child failed");
@@ -132,41 +144,42 @@ interface Message {
   [key: string]: unknown;
 }
 
-/** A host frame, and the messages its host worker posted. */
-class HostFrame {
-  readonly #frame: HTMLIFrameElement;
+/** A sandbox frame, and the messages its workers posted. */
+class SandboxFrame {
+  readonly #port: MessagePort;
+  readonly #remove: () => void;
   readonly #messages: Message[] = [];
   readonly #waiting = new Set<() => void>();
-  readonly #onMessage = (event: MessageEvent) => {
-    if (event.source !== this.#frame.contentWindow) return;
-    this.#messages.push(event.data as Message);
-    for (const wake of this.#waiting) wake();
-  };
 
-  private constructor(frame: HTMLIFrameElement) {
-    this.#frame = frame;
-    addEventListener("message", this.#onMessage);
-  }
-
-  static async start(): Promise<HostFrame> {
+  private constructor() {
     const files = new Map(
       Object.entries(SOURCES).map(([path, source]) => [
         sandboxUrl(path),
         new Blob([source], { type: "text/javascript" }),
       ]),
     );
-    const frame = await startSandboxFrame(files, sandboxUrl("sandbox/frame.js"), document.body, {
+    const { port1, port2 } = new MessageChannel();
+    this.#port = port1;
+    port1.onmessage = (event: MessageEvent<Message>) => {
+      this.#messages.push(event.data);
+      for (const wake of this.#waiting) wake();
+    };
+    const entry = sandboxUrl("sandbox/coordinator.js");
+    this.#remove = startSandboxFrame(files, entry, port2, document.body, {
       onFailed: (detail) => {
         throw new Error(detail);
       },
     });
-    const host = new HostFrame(frame);
-    await host.next((message) => message.op === "host-ready");
-    return host;
+  }
+
+  static async start(): Promise<SandboxFrame> {
+    const frame = new SandboxFrame();
+    await frame.next((message) => message.op === "host-ready");
+    return frame;
   }
 
   send(message: Message): void {
-    this.#frame.contentWindow?.postMessage(message, "*");
+    this.#port.postMessage(message);
   }
 
   /** The first message since the last one taken that `matches`, taking it. */
@@ -227,13 +240,13 @@ class HostFrame {
   }
 
   remove(): void {
-    removeEventListener("message", this.#onMessage);
-    this.#frame.remove();
+    this.#remove();
+    this.#port.close();
   }
 }
 
 describe("sandbox workers", () => {
-  let host: HostFrame | undefined;
+  let host: SandboxFrame | undefined;
 
   afterEach(() => {
     host?.remove();
@@ -241,7 +254,7 @@ describe("sandbox workers", () => {
   });
 
   it("have no network or storage APIs, and a VM's have no Worker of their own", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     const hosted = await host.request({ op: "probe" });
     expect(hosted["apis"]).toEqual([]);
     expect(hosted["worker"]).toContain("extends NativeWorker");
@@ -257,7 +270,7 @@ describe("sandbox workers", () => {
   });
 
   it("start a VM's workers' workers from the host worker until the VM is sealed", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     await host.startVm(0);
     const ready = await host.spawn(0, 1);
     expect(ready.map((message) => message["name"])).toEqual(["child", "grandchild"]);
@@ -274,7 +287,7 @@ describe("sandbox workers", () => {
   });
 
   it("stop with the VM's own", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     await host.startVm(0);
     await host.startVm(1);
     await host.spawn(0, 1);
@@ -284,8 +297,24 @@ describe("sandbox workers", () => {
     expect(await host.counting(1)).toEqual([true, false, false, true]);
   });
 
+  it("stop with the host worker, also in an endless loop", async () => {
+    host = await SandboxFrame.start();
+    await host.startVm(0);
+    await host.startVm(1);
+    await host.spawn(0, 1);
+    host.send({ op: "post", id: 0, message: { op: "children", message: { op: "spin" } } });
+    expect(await host.counting(0)).toEqual([true, true, false, true]);
+    // The coordinator still answers for it.
+    await host.request({ op: "stop-host" });
+    // Chromium gives a busy worker 2 s.
+    await expect
+      .poll(() => host?.counting(0), { timeout: 10_000 })
+      .toEqual([false, false, false, false]);
+    expect(await host.counting(1)).toEqual([false, false, false, false]);
+  });
+
   it("stop with the worker that started them", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     await host.startVm(0);
     await host.spawn(0, 1);
     host.send({ op: "post", id: 0, message: { op: "terminate-children" } });
@@ -294,20 +323,20 @@ describe("sandbox workers", () => {
   });
 
   it("start only from the VM's directory", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     await host.startVm(0);
     host.send({
       op: "post",
       id: 0,
-      message: { op: "spawn", url: "../sandbox/frame.js", depth: 0 },
+      message: { op: "spawn", url: "../sandbox/coordinator.js", depth: 0 },
     });
     const failed = await host.next((message) => message.op === "vm-failed");
-    expect(failed["message"]).toMatch(/isn't in its bundle \(.*\/sandbox\/frame\.js\)/);
+    expect(failed["message"]).toMatch(/isn't in its bundle \(.*\/sandbox\/coordinator\.js\)/);
     expect(await host.counting(0)).toEqual([false, false, false, false]);
   });
 
   it("report their errors to the worker that started them", async () => {
-    host = await HostFrame.start();
+    host = await SandboxFrame.start();
     await host.startVm(0);
     await host.spawn(0, 0);
     host.send({ op: "post", id: 0, message: { op: "children", message: { op: "throw" } } });

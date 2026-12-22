@@ -1,5 +1,5 @@
 /** The page, as an LMS's would be: keeps the text, and shows results. */
-import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+import { BrowserRunner, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
 import { openEditor } from "@dp-wasm/browser/editor";
 import { elixir } from "@dp-wasm/browser-popcorn/editor";
 
@@ -23,20 +23,17 @@ const find = (id: string) => {
 };
 const run = find("run") as HTMLButtonElement;
 const results = find("results");
-// One domain for all VMs.
-const bootstrap = `${location.protocol}//{id}.vm.localhost:${location.port}/dp-wasm/bootstrap.html`;
 
 const [sandbox, assignment] = await Promise.all([
   loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), { language: true }),
   loadGradingPackage(new URL("/test-packages/elixir/fib/manifest.json", location.href)),
 ]);
-const grader = new BrowserGrader({ sandbox, bootstrap });
+const runner = new BrowserRunner({ sandbox });
 const editor = openEditor({
   parent: find("editor"),
   source: localStorage.getItem(SAVED) ?? TEMPLATE,
   language: elixir,
-  sandbox,
-  bootstrap,
+  runner,
   onChange: (source) => {
     localStorage.setItem(SAVED, source);
   },
@@ -48,7 +45,7 @@ run.addEventListener("click", () => {
     run.disabled = true;
     results.textContent = "Running…";
     try {
-      const result = await grader.grade(assignment, "submission", editor.source());
+      const result = await runner.grade(assignment, "submission", editor.source());
       results.textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       results.textContent = String(error);

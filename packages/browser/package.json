@@ -20,10 +20,10 @@
       "types": "./dist/editor.d.ts",
       "default": "./dist/editor.js"
     },
-    "./entries/host-frame": {
-      "source": "./src/entries/host-frame.ts",
-      "types": "./dist/entries/host-frame.d.ts",
-      "default": "./dist/entries/host-frame.js"
+    "./entries/coordinator": {
+      "source": "./src/entries/coordinator.ts",
+      "types": "./dist/entries/coordinator.d.ts",
+      "default": "./dist/entries/coordinator.js"
     },
     "./build": {
       "source": "./build/index.ts",

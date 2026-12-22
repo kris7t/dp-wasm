@@ -8,15 +8,11 @@
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BOOTSTRAP_PATH, type SandboxManifest } from "@dp-wasm/browser";
+import type { SandboxManifest } from "@dp-wasm/browser";
 import type { Plugin } from "vite";
 
 import { buildSandbox } from "./sandbox.ts";
-import {
-  BOOTSTRAP_HEADERS,
-  type BrowserRuntimeBuild,
-  type StaticDirectory,
-} from "./static-files.ts";
+import { type BrowserRuntimeBuild, type StaticDirectory } from "./static-files.ts";
 
 export interface SandboxFilesOptions {
   runtimes: readonly BrowserRuntimeBuild[];
@@ -54,10 +50,6 @@ export function sandboxFilesPlugin(options: SandboxFilesOptions): Plugin {
               return;
             }
             res.setHeader("Cache-Control", "no-store");
-            if (path === BOOTSTRAP_PATH) {
-              for (const [name, value] of Object.entries(BOOTSTRAP_HEADERS))
-                res.setHeader(name, value);
-            }
             res.end(bytes);
           },
           (error: unknown) => {

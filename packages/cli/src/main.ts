@@ -272,6 +272,13 @@ async function main(): Promise<number> {
     if (failed()) return 1;
     await writeBundle(bundle.dir, assignment.manifest, bundle.runtime, graders, isolation);
     log(`wrote ${bundle.dir}: ${graders.map((g) => g.name).join(", ")}`);
+    const processes = Object.entries(isolation).filter(([, mode]) => mode === "process");
+    if (processes.length > 0) {
+      const roles = processes.map(([role]) => role).join(" and ");
+      log(
+        `warning: browsers can't run a VM in a process of its own: they run ${roles} VMs, which ask for process isolation, with vm isolation`,
+      );
+    }
     return 0;
   }
 

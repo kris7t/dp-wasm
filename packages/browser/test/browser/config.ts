@@ -13,12 +13,7 @@ import { defaultClientConditions } from "vite";
 import type { BrowserCommand } from "vitest/node";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 
-import { bootstrapDocument } from "@dp-wasm/browser";
-import {
-  BOOTSTRAP_HEADERS,
-  type BrowserRuntimeBuild,
-  ISOLATION_HEADERS,
-} from "@dp-wasm/browser/build";
+import { type BrowserRuntimeBuild, ISOLATION_HEADERS } from "@dp-wasm/browser/build";
 import { sandboxFilesPlugin } from "@dp-wasm/browser/build/vite";
 import * as runnerCommands from "./commands.ts";
 import { servePackages } from "./packages.ts";
@@ -48,27 +43,12 @@ export function runnerTestConfig(options: RunnerTestOptions): ViteUserConfig {
           server.middlewares.use("/test-packages/", (req, res, next) => {
             servePackages(req, res, next).catch(next);
           });
-          // A bootstrap document that only the page's origin may embed.
-          server.middlewares.use("/own-bootstrap.html", (req, res) => {
-            const headers = {
-              ...BOOTSTRAP_HEADERS,
-              "Content-Security-Policy": `frame-ancestors http://localhost:${String(req.socket.localPort)}`,
-            };
-            for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
-            res.end(bootstrapDocument());
-          });
-          // A bootstrap document of another version of the runner.
-          server.middlewares.use("/stale-bootstrap.html", (_req, res) => {
-            for (const [name, value] of Object.entries(BOOTSTRAP_HEADERS))
-              res.setHeader(name, value);
-            res.end(bootstrapDocument().replaceAll("const ORIGIN = ", "const ORIGIN  = "));
-          });
         },
       },
     ],
     // Workspace packages run from source.
     resolve: { conditions: ["source", ...defaultClientConditions] },
-    optimizeDeps: { include: dependencies },
+    optimizeDeps: { include: ["zod", ...dependencies] },
     server: { headers: { ...ISOLATION_HEADERS } },
     test: {
       include: ["test/browser/**/*.test.ts"],
@@ -79,7 +59,7 @@ export function runnerTestConfig(options: RunnerTestOptions): ViteUserConfig {
       browser: {
         enabled: true,
         headless: true,
-        // The host frames are hidden: a screenshot shows an empty page.
+        // The sandbox frame is hidden: a screenshot shows an empty page.
         screenshotFailures: false,
         provider: playwright({ launchOptions: { channel: "chromium" } }),
         instances: [{ browser: "chromium" }],

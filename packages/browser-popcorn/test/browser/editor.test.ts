@@ -2,7 +2,7 @@
  * The editor, with ElixirSense in a language VM: it
  * completes code that doesn't compile, and shows what the VM says as text.
  */
-import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+import { BrowserRunner, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
 import { openEditor, type Editor } from "@dp-wasm/browser/editor";
 import { elixir } from "@dp-wasm/browser-popcorn/editor";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,28 +23,28 @@ const UNFINISHED = `defmodule Solution do
     total = Enum.sum(list)
     `;
 
-const bootstrap = `${location.protocol}//{id}.vm.localhost:${location.port}/dp-wasm/bootstrap.html`;
-
 describe.skipIf(!cooked)("editor", () => {
   let editor: Editor | undefined;
+  let runner: BrowserRunner | undefined;
 
   afterEach(() => {
     editor?.close();
+    runner?.close();
   });
 
   async function open(source: string, onChange?: (source: string) => void) {
     const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), {
       language: true,
     });
+    runner = new BrowserRunner({ sandbox });
     editor = openEditor({
       parent: document.body,
       source,
       language: elixir,
-      sandbox,
-      bootstrap,
+      runner,
       ...(onChange && { onChange }),
     });
-    return { editor, sandbox };
+    return { editor, runner };
   }
 
   it("completes the student's own functions in code that doesn't compile", async () => {
@@ -92,32 +92,48 @@ describe.skipIf(!cooked)("editor", () => {
     expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
   });
 
-  it("grades what is in the editor", async () => {
+  it("grades what is in the editor, while it keeps completing", async () => {
     const [source, path] = await Promise.all([
       commands.exampleSubmission("elixir/fib", "good.exs"),
       commands.bundleExample("elixir/fib"),
     ]);
-    const { editor, sandbox } = await open(source);
-    const grader = new BrowserGrader({ sandbox, bootstrap });
+    const { editor, runner } = await open(source);
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const result = await grader.grade(fib, "submission", editor.source());
-    grader.close();
-    expect(result.score).toBe(2);
-    expect(editor.source()).toBe(source);
+    const graded = runner.grade(fib, "submission", editor.source());
+    await commands.typeInEditor("\nEnum.ma", ["Control+End"]);
+    expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
+    expect((await graded).score).toBe(2);
   });
 
-  it("runs the language VM in a process of its own, and stops it when closed", async () => {
+  it("survives a submission that runs out of memory", async () => {
+    const source =
+      "defmodule Solution do\n  def fib(n), do: grow([n])\n  def greet(n), do: grow([n])\n" +
+      "  defp grow(list), do: grow([list, list | list])\nend\n";
+    const { editor, runner } = await open(source);
+    // The language VM runs by now.
+    await commands.typeInEditor("\nEnum.ma", ["Control+End"]);
+    await commands.editorTexts(".cm-completionLabel");
+    const path = await commands.bundleExample("elixir/fib");
+    const fib = await loadGradingPackage(new URL(path, location.href));
+    const result = await runner.grade(fib, "submission", source);
+    expect(result.status).toBe("graded");
+    expect(result.score).toBe(0);
+    await commands.typeInEditor("p", ["Escape"]);
+    expect(await commands.editorTexts(".cm-completionLabel")).toEqual([
+      "map",
+      "map_every",
+      "map_intersperse",
+      "map_join",
+      "map_reduce",
+    ]);
+    expect(editor.source()).toBe(`${source}\nEnum.map`);
+  });
+
+  it("gives the last change when closed, however short ago", async () => {
     const changes: string[] = [];
     const { editor } = await open(UNFINISHED, (source) => changes.push(source));
-    await commands.typeInEditor("hel", ["Control+End"]);
-    await commands.editorTexts(".cm-completionLabel");
-    const [frame, ...others] = await commands.outOfProcessFrames();
-    expect(others).toEqual([]);
-    expect(new URL(frame ?? "").hostname).toMatch(/^[0-9a-f]{20}\.vm\.localhost$/);
-    await commands.typeInEditor("p");
+    await commands.typeInEditor("help", ["Control+End"]);
     editor.close();
-    // The last change too, however short ago.
     expect(changes.at(-1)).toBe(`${UNFINISHED}help`);
-    expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
 });

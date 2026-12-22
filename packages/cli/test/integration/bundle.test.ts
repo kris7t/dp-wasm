@@ -109,6 +109,15 @@ void describe(
       assert.equal(manifest.submission.fileName, "solution.exs");
     });
 
+    void it("warns of process isolation, which browsers don't have", async () => {
+      const out = join(dir, "process-package");
+      const args = ["--conditions=source", main, example, "--bundle", out];
+      const { stderr } = await run(process.execPath, [...args, "--student-isolation", "process"]);
+      assert.match(stderr, /warning: browsers can't .* they run student VMs, .* with vm isolation/);
+      const quiet = await run(process.execPath, args);
+      assert.doesNotMatch(quiet.stderr, /warning: browsers/);
+    });
+
     void it("stores its files by content, with compressed copies of the same bytes", async () => {
       for (const ref of manifest.graders.flatMap((g) => [g.artifact, ...(g.modules ?? [])])) {
         const bytes = await file(ref.url);

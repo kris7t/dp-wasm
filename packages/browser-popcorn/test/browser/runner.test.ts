@@ -1,20 +1,20 @@
 /**
- * The in-browser runner with Popcorn: the coordinator in the page, the host
- * frames, each a sandbox with an opaque origin that makes no requests, and Popcorn's workers under the sandbox's runtime, grading with
- * the example's public grader as `dp-grade --bundle` bundles it. The test is
- * the page.
+ * The in-browser runner with Popcorn: a sandbox frame with an opaque origin
+ * that makes no requests, with the coordinator, the host workers and
+ * Popcorn's workers in it, grading with the example's public grader as
+ * `dp-grade --bundle` bundles it. The test is the page.
  */
 import {
-  BrowserGrader,
+  BrowserRunner,
   type GradingPackage,
   loadGradingPackage,
   loadSandboxAssets,
 } from "@dp-wasm/browser";
-import type { Isolation, JobResult } from "@dp-wasm/model";
+import type { JobResult } from "@dp-wasm/model";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
 
-import type { HostWatch, WatchedHostFrames } from "../../../browser/test/browser/commands.ts";
+import type {} from "../../../browser/test/browser/commands.ts";
 import type {} from "./commands.ts";
 
 const EXAMPLE = "elixir/fib";
@@ -22,7 +22,7 @@ const EXAMPLE = "elixir/fib";
 const cooked = await commands.popcornBundleCooked();
 
 describe.skipIf(!cooked)("in-browser runner", () => {
-  let grader: BrowserGrader;
+  let runner: BrowserRunner;
   let fib: GradingPackage;
 
   beforeAll(async () => {
@@ -33,74 +33,41 @@ describe.skipIf(!cooked)("in-browser runner", () => {
         .then((path) => loadGradingPackage(new URL(path, location.href))),
     ]);
     fib = assignment;
-    grader = new BrowserGrader({ sandbox });
+    runner = new BrowserRunner({ sandbox });
   });
 
   afterAll(() => {
-    grader.close();
+    runner.close();
   });
 
   async function grade(...submissions: string[]): Promise<JobResult[]> {
     const sources = await Promise.all(
       submissions.map((name) => commands.exampleSubmission(EXAMPLE, name)),
     );
-    return Promise.all(submissions.map((name, i) => grader.grade(fib, name, sources[i] ?? "")));
-  }
-
-  /** Grades `submission`, doing `watch` with its host frames. */
-  async function watched(
-    watch: HostWatch,
-    submission: string,
-    isolation?: Isolation,
-    using = grader,
-  ): Promise<{ result: JobResult; hosts: WatchedHostFrames }> {
-    const source = await commands.exampleSubmission(EXAMPLE, submission);
-    await commands.watchHostFrames(watch);
-    const [graded] = await Promise.allSettled([
-      using.grade(fib, submission, source, isolation && { isolation }),
-    ]);
-    // Ends watching whatever happened.
-    const hosts = await commands.hostFrames();
-    if (graded.status === "rejected") throw graded.reason;
-    return { result: graded.value, hosts };
+    return Promise.all(submissions.map((name, i) => runner.grade(fib, name, sources[i] ?? "")));
   }
 
   it("runs in a cross-origin isolated page", () => {
     expect(crossOriginIsolated).toBe(true);
   });
 
-  /** The frames in processes of their own, as Chromium lists them, while grading. */
-  async function processesWhile(using: BrowserGrader, isolation?: Isolation): Promise<Set<string>> {
-    const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
-    const grading = { done: false };
-    const graded = using
-      .grade(fib, "good.exs", source, isolation && { isolation })
-      .finally(() => (grading.done = true));
-    const seen = new Set<string>();
-    while (!grading.done) for (const url of await commands.outOfProcessFrames()) seen.add(url);
-    expect((await graded).score).toBe(2);
-    return seen;
-  }
-
-  it("runs the host frames out of the page's process", async () => {
-    // Chromium isolates sandboxed frames by default, grouped by site: the
-    // host frames share a process (see Browser mode).
-    expect([...(await processesWhile(grader))]).toEqual(["about:srcdoc"]);
-  });
-
-  it("runs VMs in host frames with opaque origins of their own, without network", async () => {
-    const { result, hosts } = await watched("probe", "good.exs");
-    expect(result.status).toBe("graded");
-    expect(hosts.probe).toMatchObject({
+  it("runs the sandbox out of the page's process, with an opaque origin and no network", async () => {
+    await commands.watchRequests();
+    const [result] = await grade("good.exs");
+    // Nothing reached the network while grading.
+    expect(await commands.requests()).toEqual([]);
+    expect(result?.score).toBe(2);
+    // Chromium isolates sandboxed frames by default (see Browser mode).
+    expect(await commands.outOfProcessFrames()).toEqual(["about:srcdoc"]);
+    const { csp, ...probe } = await commands.probeSandbox();
+    expect(probe).toEqual({
       origin: "null",
       isolated: true,
       parentDocument: "SecurityError",
       importBlocked: true,
       xhrBlocked: true,
     });
-    expect(hosts.probe?.csp).toMatch(/^default-src 'none'; script-src 'sha256-[^']+' blob: /);
-    // Nothing reached the network while grading.
-    expect(hosts.requests).toEqual([]);
+    expect(csp).toMatch(/^default-src 'none'; script-src 'sha256-[^']+' blob: /);
   });
 
   it("grades a submission that passes", async () => {
@@ -130,35 +97,44 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     expect(result?.score).toBe(0);
   });
 
-  it("runs each VM in a host frame of its own with process isolation", async () => {
+  it("runs process isolation as vm, and says so", async () => {
+    const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
     const isolation = { student: "process", grader: "process" } as const;
-    const own = await watched("count", "good.exs", isolation);
-    const shared = await watched("count", "good.exs");
-    for (const { result } of [own, shared]) {
-      expect(result.status).toBe("graded");
-      expect(result.score).toBe(2);
-    }
-    // One per role; or one per VM: the grader's two tests (it was compiled
-    // ahead), the submission's compile and two tests.
-    expect(shared.hosts.count).toBe(2);
-    expect(own.hosts.count).toBe(5);
+    const result = await runner.grade(fib, "good.exs", source, { isolation });
+    expect(result.score).toBe(2);
+    expect(result.isolation).toEqual({ student: "vm", grader: "vm" });
   });
 
-  for (const [how, watch] of [
+  it("stops a submission that loops, and grades the next", async () => {
+    const looping =
+      "defmodule Solution do\n  def fib(n), do: fib(n)\n  def greet(n), do: greet(n)\nend\n";
+    const result = await runner.grade(fib, "loop.exs", looping);
+    expect(result.tests.map((test) => test.status)).toEqual(["timeout", "timeout"]);
+    expect(result.retried).toBeUndefined();
+    const [next] = await grade("good.exs");
+    expect(next?.score).toBe(2);
+  });
+
+  for (const [how, loss] of [
     ["reports that its worker failed", "report-failure"],
-    ["navigates away", "navigate"],
+    ["goes away without a word", "navigate"],
   ] as const) {
-    it(`grades a job again when a host frame ${how}`, async () => {
-      const { result } = await watched(watch, "good.exs");
-      expect(result.status).toBe("graded");
-      expect(result.score).toBe(2);
-      expect(result.retried).toBeDefined();
+    it(`grades a job again in another sandbox when the first ${how}`, async () => {
+      const [before] = await grade("good.exs");
+      expect(before?.retried).toBeUndefined();
+      const graded = grade("good.exs");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await commands.loseSandbox(loss);
+      const [result] = await graded;
+      expect(result?.score).toBe(2);
+      expect(result?.retried).toMatch(/^the sandbox \((it failed: test|it stopped answering)\)$/);
+      expect(document.querySelectorAll("iframe")).toHaveLength(1);
     });
   }
 
   it("refuses a grading package compiled by another version of the runtime", async () => {
     const other = { ...fib, runtime: { ...fib.runtime, fingerprint: `sha256-${"A".repeat(43)}=` } };
-    await expect(grader.grade(other, "good.exs", "")).rejects.toThrow(
+    await expect(runner.grade(other, "good.exs", "")).rejects.toThrow(
       /compiled by another version of popcorn/,
     );
   });
@@ -172,133 +148,25 @@ describe.skipIf(!cooked)("in-browser runner", () => {
     ]);
   });
 
-  it("removes the host frames when closed, and rejects the jobs left", async () => {
+  it("removes the sandbox when closed, and rejects the jobs left", async () => {
+    const frames = () => document.querySelectorAll("iframe").length;
+    const others = frames();
     const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-    const closing = new BrowserGrader({ sandbox });
+    const closing = new BrowserRunner({ sandbox });
     const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
     const jobs = ["first", "second"].map((name) => closing.grade(fib, name, source));
     const settled = Promise.allSettled(jobs);
-    await expect.poll(() => document.querySelectorAll("iframe").length).toBeGreaterThan(0);
+    await expect.poll(frames).toBe(others + 1);
     closing.close();
     for (const job of await settled) {
       expect(job).toMatchObject({
         status: "rejected",
-        reason: { message: "the grader is closed" },
+        reason: { message: "the runner is closed" },
       });
     }
-    // Neither job starts frames again.
+    // Neither job starts another.
     await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(document.querySelectorAll("iframe")).toHaveLength(0);
-    await expect(closing.grade(fib, "third", source)).rejects.toThrow("the grader is closed");
-  });
-
-  describe("with bootstrap URLs", () => {
-    // Each frame gets an origin of its own, under *.localhost.
-    const pattern = (name: string) =>
-      `${location.protocol}//{id}.${name}.localhost:${location.port}/dp-wasm/bootstrap.html`;
-    const BOOTSTRAP =
-      /^http:\/\/[0-9a-f]{20}\.(student|grader)\.localhost:\d+\/dp-wasm\/bootstrap\.html$/;
-    let isolated: BrowserGrader;
-
-    beforeAll(async () => {
-      const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-      isolated = new BrowserGrader({
-        sandbox,
-        bootstrap: { student: pattern("student"), grader: pattern("grader") },
-      });
-    });
-
-    afterAll(() => {
-      isolated.close();
-    });
-
-    it("loads host frames from them, which install the policy and make no other request", async () => {
-      const { result, hosts } = await watched("probe", "good.exs", undefined, isolated);
-      expect(result.status).toBe("graded");
-      expect(result.score).toBe(2);
-      expect(hosts.probe).toMatchObject({
-        origin: "null",
-        isolated: true,
-        parentDocument: "SecurityError",
-        importBlocked: true,
-        xhrBlocked: true,
-        csp: "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'",
-      });
-      // The host frames' bootstrap documents, one per role.
-      expect(hosts.requests).toHaveLength(2);
-      for (const url of hosts.requests) expect(url).toMatch(BOOTSTRAP);
-    });
-
-    it("loads them without cookies or a referrer", async () => {
-      await commands.setCookies(
-        ["student", "grader"].map((role) => pattern(role).replace("{id}.", "")),
-      );
-      const { result, hosts } = await watched("count", "good.exs", undefined, isolated);
-      expect(result.score).toBe(2);
-      expect(hosts.requests).toHaveLength(2);
-      expect(hosts.credentials).toEqual([]);
-    });
-
-    it("gives each host frame an origin, and so a process, of its own", async () => {
-      const isolation = { student: "process", grader: "process" } as const;
-      const seen = [...(await processesWhile(isolated, isolation))];
-      for (const url of seen) expect(url).toMatch(BOOTSTRAP);
-      const roles = new Set(seen.map((url) => new URL(url).hostname.split(".")[1]));
-      expect([...roles].sort()).toEqual(["grader", "student"]);
-    });
-
-    /** Grades with all host frames loaded from `url`. */
-    async function gradeFrom(url: string): Promise<JobResult> {
-      const sandbox = await loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href));
-      const hosts = new BrowserGrader({ sandbox, bootstrap: url });
-      try {
-        const source = await commands.exampleSubmission(EXAMPLE, "good.exs");
-        return await hosts.grade(fib, "good.exs", source);
-      } finally {
-        hosts.close();
-      }
-    }
-
-    it("loads host frames from a site that only the page may embed", async () => {
-      const own = pattern("own").replace("/dp-wasm/", "/own-");
-      expect((await gradeFrom(own)).score).toBe(2);
-    });
-
-    it("runs nothing in a bootstrap document that isn't in a sandboxed frame", async () => {
-      const frame = document.createElement("iframe");
-      frame.src = pattern("attacker").replace("{id}", "embedded");
-      const messages: unknown[] = [];
-      const onMessage = (event: MessageEvent) => {
-        if (event.source === frame.contentWindow) messages.push(event.data);
-      };
-      addEventListener("message", onMessage);
-      try {
-        const loaded = new Promise((resolve) => {
-          frame.addEventListener("load", resolve);
-        });
-        document.body.append(frame);
-        await loaded;
-        // As a parent that gives it code would.
-        const code = new Blob(["parent.postMessage('ran', '*');"], { type: "text/javascript" });
-        const entry = "https://dp-wasm.invalid/attack.js";
-        frame.contentWindow?.postMessage(
-          { type: "dp-wasm:load", files: new Map([[entry, code]]), entry },
-          "*",
-        );
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        expect(messages).toEqual([
-          { type: "dp-wasm:failed", detail: "a bootstrap document runs only in a sandboxed frame" },
-        ]);
-      } finally {
-        removeEventListener("message", onMessage);
-        frame.remove();
-      }
-    });
-
-    it("refuses a bootstrap document of another version", async () => {
-      const result = await gradeFrom(`${location.origin}/stale-bootstrap.html`);
-      expect(result.status).toBe("infrastructure_error");
-      expect(result.error).toMatch(/another version's than the runner's/);
-    });
+    expect(frames()).toBe(others);
+    await expect(closing.grade(fib, "third", source)).rejects.toThrow("the runner is closed");
   });
 });

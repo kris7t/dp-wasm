@@ -1,6 +1,6 @@
 /**
  * The editor: CodeMirror, in the page, with language intelligence from a VM
- * in a host frame (see `language-host.ts`). A module of its own, so that
+ * of the runner's (see `language-host.ts`). A module of its own, so that
  * pages that only grade don't load CodeMirror.
  *
  * What the language VM replies is untrusted. It is shown as text, never as
@@ -29,9 +29,8 @@ import {
 import type { Completions, SignatureHelp, SourcePosition } from "@dp-wasm/core";
 import { basicSetup } from "codemirror";
 
-import { type BootstrapUrls, bootstrapUrls } from "./bootstrap.ts";
-import type { SandboxAssets } from "./files.ts";
-import { LanguageHost } from "./language-host.ts";
+import type { LanguageClient } from "./language-client.ts";
+import type { BrowserRunner } from "./runner.ts";
 
 /** A runtime's language in the editor. */
 export interface EditorLanguage {
@@ -53,12 +52,11 @@ export interface EditorOptions {
   /** The language to edit; plain text without. */
   language?: EditorLanguage;
   /**
-   * The sandbox files, loaded with `language: true` (see
-   * `loadSandboxAssets`): the editor only highlights without.
+   * The runner whose VMs to ask, with sandbox files loaded with
+   * `language: true` (see `loadSandboxAssets`): the editor only highlights
+   * without.
    */
-  sandbox?: SandboxAssets;
-  /** The bootstrap URL pattern, or patterns, of which it uses `language` (see `bootstrap.ts`). */
-  bootstrap?: string | BootstrapUrls;
+  runner?: BrowserRunner;
   /** Called with the text shortly after each change, and at the latest when the editor closes. */
   onChange?: (source: string) => void;
 }
@@ -103,14 +101,14 @@ function element(name: string, className: string, ...children: (Node | string)[]
   return created;
 }
 
-function completions(host: LanguageHost, language: EditorLanguage) {
+function completions(host: LanguageClient, language: EditorLanguage) {
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
     const word = context.matchBefore(language.word);
     const typed = word !== null && word.from < word.to;
     if (!typed && !context.explicit && context.matchBefore(language.trigger) === null) return null;
     const { doc } = context.state;
     const found = await host.complete(doc.toString(), ...position(doc, context.pos));
-    if (found === undefined || found.length === 0 || context.aborted) return null;
+    if (found.length === 0 || context.aborted) return null;
     // A name's sigil (`@`, `:`) may or may not be part of the names offered.
     let from = word?.from ?? context.pos;
     const sigil = /^[^\p{L}\d_]/u.exec(word?.text ?? "")?.[0];
@@ -130,11 +128,11 @@ function completions(host: LanguageHost, language: EditorLanguage) {
   };
 }
 
-function hover(host: LanguageHost) {
+function hover(host: LanguageClient) {
   return hoverTooltip(async (view, pos): Promise<Tooltip | null> => {
     const { doc } = view.state;
     const found = await host.hover(doc.toString(), ...position(doc, pos));
-    if (found == null || found.items.length === 0 || view.state.doc !== doc) return null;
+    if (found === null || found.items.length === 0 || view.state.doc !== doc) return null;
     const dom = element(
       "div",
       "cm-dp-doc",
@@ -173,7 +171,7 @@ function signatureDom({ active, signatures }: NonNullable<SignatureHelp>): HTMLE
 }
 
 /** Shows the signatures of the call the cursor is in, once something is typed there. */
-function signatures(host: LanguageHost) {
+function signatures(host: LanguageClient) {
   const setSignature = StateEffect.define<Tooltip | null>();
   const shown = StateField.define<Tooltip | null>({
     create: () => null,
@@ -211,7 +209,9 @@ function signatures(host: LanguageHost) {
         const now = this.#view.state;
         if (now.doc !== state.doc || now.selection.main.head !== pos) return;
         const tooltip: Tooltip | null =
-          found == null ? null : { pos, above: true, create: () => ({ dom: signatureDom(found) }) };
+          found === null
+            ? null
+            : { pos, above: true, create: () => ({ dom: signatureDom(found) }) };
         if (tooltip !== null || now.field(shown) !== null)
           this.#view.dispatch({ effects: setSignature.of(tooltip) });
       }
@@ -230,7 +230,7 @@ function signatures(host: LanguageHost) {
   return [shown, plugin, close];
 }
 
-function checker(host: LanguageHost, language: EditorLanguage) {
+function checker(host: LanguageClient, language: EditorLanguage) {
   return linter(
     async (view): Promise<Diagnostic[]> => {
       const { doc } = view.state;
@@ -247,11 +247,11 @@ function checker(host: LanguageHost, language: EditorLanguage) {
 }
 
 /** Replaces only what formatting changes, so that the cursor stays where it is. */
-async function format(host: LanguageHost, view: EditorView): Promise<void> {
+async function format(host: LanguageClient, view: EditorView): Promise<void> {
   const { doc } = view.state;
   const old = doc.toString();
   const formatted = await host.format(old);
-  if (formatted === undefined || formatted === old || view.state.doc !== doc) return;
+  if (formatted === null || formatted === old || view.state.doc !== doc) return;
   let from = 0;
   while (from < old.length && old[from] === formatted[from]) from++;
   let end = 0;
@@ -284,7 +284,7 @@ const theme = EditorView.theme({
 });
 
 /** The extensions that ask the language VM. */
-function intelligence(host: LanguageHost, language: EditorLanguage) {
+function intelligence(host: LanguageClient, language: EditorLanguage) {
   return [
     autocompletion({ override: [completions(host, language)] }),
     hover(host),
@@ -304,12 +304,8 @@ function intelligence(host: LanguageHost, language: EditorLanguage) {
 
 /** Opens an editor in the page. */
 export function openEditor(options: EditorOptions): Editor {
-  const { parent, source, language, sandbox, onChange } = options;
-  const bootstrap = bootstrapUrls(options.bootstrap).language;
-  const host =
-    language &&
-    sandbox &&
-    new LanguageHost({ runtime: language.runtime, files: sandbox.files, bootstrap });
+  const { parent, source, language, runner, onChange } = options;
+  const host = language && runner?.language(language.runtime);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
@@ -347,7 +343,7 @@ export function openEditor(options: EditorOptions): Editor {
     source: () => view.state.doc.toString(),
     close: () => {
       if (timer !== undefined) changed();
-      host?.close();
+      host?.stop();
       view.destroy();
       container.remove();
     },

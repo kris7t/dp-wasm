@@ -34,7 +34,7 @@ async function entryFiles(
 ): Promise<[string, SandboxFile][]> {
   const name = (path: string) => path.replace(/^sandbox\//, "").replace(/\.js$/, "");
   const input: Record<string, string> = {
-    [name(ENTRIES.hostFrame)]: "@dp-wasm/browser/entries/host-frame",
+    [name(ENTRIES.coordinator)]: "@dp-wasm/browser/entries/coordinator",
     [name(ENTRIES.hostWorker)]: HOST_WORKER,
   };
   for (const runtime of runtimes) {

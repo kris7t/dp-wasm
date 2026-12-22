@@ -1,7 +1,7 @@
 /**
  * Commands the runner's browser tests run in Node (see `config.ts`): bundling
  * an example's public graders with `dp-grade --bundle`, reading its
- * submissions, and looking at the runner's frames from outside, through
+ * submissions, and looking at the runner's sandbox frame from outside, through
  * Playwright and the Chrome DevTools Protocol.
  */
 import { readFile } from "node:fs/promises";
@@ -19,9 +19,10 @@ declare module "vitest/browser" {
     bundleExample(example: string): Promise<string>;
     exampleSubmission(example: string, name: string): Promise<string>;
     outOfProcessFrames(): Promise<string[]>;
-    watchHostFrames(watch: HostWatch): Promise<void>;
-    hostFrames(): Promise<WatchedHostFrames>;
-    setCookies(urls: string[]): Promise<void>;
+    probeSandbox(): Promise<SandboxProbe>;
+    loseSandbox(how: SandboxLoss): Promise<void>;
+    watchRequests(): Promise<void>;
+    requests(): Promise<string[]>;
   }
 }
 
@@ -49,14 +50,8 @@ export const outOfProcessFrames: BrowserCommand = async ({ context }) => {
   }
 };
 
-/**
- * What to do with the host frames started while watching: count them,
- * probe the first, or lose it once its worker runs (and so has its port).
- */
-export type HostWatch = "count" | "probe" | "report-failure" | "navigate";
-
-/** What a probe of a host frame found. */
-export interface HostProbe {
+/** What a probe of the sandbox frame found. */
+export interface SandboxProbe {
   origin: string;
   isolated: boolean;
   /** Reading its parent's document: the error's name, if it fails. */
@@ -68,23 +63,9 @@ export interface HostProbe {
   csp: string | null;
 }
 
-export interface WatchedHostFrames {
-  count: number;
-  probe?: HostProbe;
-  /** HTTP(S) requests any frame or worker made while watching, but those the CSP blocked. */
-  requests: string[];
-  /** The `Cookie` and `Referer` headers they sent, as `url: name`. */
-  credentials: string[];
-}
-
 // Strings, not functions: Vitest's transform rewrites a function's dynamic
 // `import()` before Playwright would send it.
 const probe = (origin: string) => `(async (origin) => {
-  // A frame from a bootstrap URL has its policy once its parent answers.
-  const policy = () => document.querySelector('meta[http-equiv="Content-Security-Policy"]');
-  for (let tries = 0; policy() === null && tries < 250; tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
   let parentDocument;
   try {
     parentDocument = "readable (" + typeof window.parent.document + ")";
@@ -109,35 +90,38 @@ const probe = (origin: string) => `(async (origin) => {
       request.open("GET", origin + "/", false);
       request.send();
     }),
-    csp: policy()?.content ?? null,
+    csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null,
   };
 })(${JSON.stringify(origin)})`;
 
-const losses: Record<"report-failure" | "navigate", string> = {
-  "report-failure": `window.parent.postMessage({ type: "dp-wasm:host-failed", detail: "test" }, "*")`,
+/** The sandbox frame of the page's only runner. */
+async function sandboxFrame(context: Parameters<BrowserCommand>[0]): Promise<Frame> {
+  const [frame, ...others] = (await context.frame()).childFrames();
+  if (frame === undefined || others.length > 0) throw new Error("expected one sandbox frame");
+  return frame;
+}
+
+export const probeSandbox: BrowserCommand = async (context) =>
+  (await sandboxFrame(context)).evaluate(probe(new URL(context.page.url()).origin));
+
+/** Says its worker failed, or goes away without a word. */
+export type SandboxLoss = "report-failure" | "navigate";
+
+const losses: Record<SandboxLoss, string> = {
+  "report-failure": `window.parent.postMessage({ type: "dp-wasm:failed", detail: "test" }, "*")`,
   navigate: "location.reload()",
 };
 
-let watching: (() => Promise<WatchedHostFrames>) | undefined;
+/** Loses the sandbox frame. */
+export const loseSandbox: BrowserCommand<[how: SandboxLoss]> = async (context, how) => {
+  await (await sandboxFrame(context)).evaluate(losses[how]);
+};
 
-/** Starts watching the host frames (see {@link HostWatch}); `hostFrames` ends it. */
-export const watchHostFrames: BrowserCommand<[watch: HostWatch]> = async (context, watch) => {
+let watching: (() => string[]) | undefined;
+
+/** Starts watching the HTTP(S) requests of any frame or worker; `requests` ends it. */
+export const watchRequests: BrowserCommand = ({ page }) => {
   if (watching !== undefined) throw new Error("already watching");
-  const { page } = context;
-  const tester = await context.frame();
-  const origin = new URL(page.url()).origin;
-  let count = 0;
-  let action: Promise<unknown> | undefined;
-  const onFrame = (frame: Frame) => {
-    // Host frames are the test page's.
-    if (frame.parentFrame() !== tester) return;
-    count++;
-    if (action !== undefined || watch === "count") return;
-    action =
-      watch === "probe"
-        ? frame.evaluate(probe(origin))
-        : page.waitForEvent("worker").then(() => frame.evaluate(losses[watch]));
-  };
   // Requests the CSP blocked count as attempts, not requests.
   const requests = new Set<Request>();
   const onRequest = (request: Request) => {
@@ -146,46 +130,16 @@ export const watchHostFrames: BrowserCommand<[watch: HostWatch]> = async (contex
   const onFailed = (request: Request) => {
     if (request.failure()?.errorText === "csp") requests.delete(request);
   };
-  page.on("framenavigated", onFrame);
   page.on("request", onRequest);
   page.on("requestfailed", onFailed);
-  watching = async () => {
-    page.off("framenavigated", onFrame);
+  watching = () => {
     page.off("request", onRequest);
     page.off("requestfailed", onFailed);
-    const probed = watch === "probe" ? ((await action) as HostProbe) : (await action, undefined);
-    const urls = [...requests].map((request) => request.url());
-    const credentials = await Promise.all(
-      [...requests].map(async (request) => {
-        const headers = await request.allHeaders();
-        const sent = ["cookie", "referer"].filter((name) => name in headers);
-        return sent.map((name) => `${request.url()}: ${name}`);
-      }),
-    );
-    return {
-      count,
-      requests: urls,
-      credentials: credentials.flat(),
-      ...(probed && { probe: probed }),
-    };
+    return [...requests].map((request) => request.url());
   };
 };
 
-/** Sets a cookie for each of `urls`' sites, which it would send to them from any page. */
-export const setCookies: BrowserCommand<[urls: string[]]> = async ({ context }, urls) => {
-  await context.addCookies(
-    urls.map((url) => ({
-      name: "session",
-      value: "secret",
-      domain: `.${new URL(url).hostname}`,
-      path: "/",
-      secure: true,
-      sameSite: "None" as const,
-    })),
-  );
-};
-
-export const hostFrames: BrowserCommand = async () => {
+export const requests: BrowserCommand = () => {
   const stop = watching;
   watching = undefined;
   if (stop === undefined) throw new Error("not watching");

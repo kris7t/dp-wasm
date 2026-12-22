@@ -1,6 +1,5 @@
 // Node, without Vite: writing grading packages and static directories.
 export {
-  BOOTSTRAP_HEADERS,
   type BrowserRuntimeBuild,
   type GraderFileTypes,
   gradingPackageDirectory,

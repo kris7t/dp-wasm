@@ -9,7 +9,6 @@ import { DEFAULT_ISOLATION, DEFAULT_LIMITS } from "@dp-wasm/model";
 
 import { GradingPackageManifest } from "../src/grading-package.ts";
 import { SandboxManifest } from "../src/files.ts";
-import { bootstrapDocument } from "../src/sandbox.ts";
 import {
   gradingPackageDirectory,
   integrity,
@@ -74,22 +73,19 @@ void describe("static directories", () => {
     }
   });
 
-  void it("list the sandbox files by path, with each runtime's fingerprint and the bootstrap document", async () => {
+  void it("list the sandbox files by path with each runtime's fingerprint", async () => {
     const runtime: [string, SandboxFile][] = [
       ["rt/index.mjs", js("export {}")],
       ["rt/vm.wasm", { type: "application/wasm", bytes: bytes("\0asm") }],
     ];
-    const files = new Map([["sandbox/host-frame.js", js("host-frame")], ...runtime]);
-    const { manifest, files: stored } = sandboxDirectory(files, [
-      { id: "rt", paths: runtime.map(([p]) => p) },
-    ]);
+    const files = new Map([["sandbox/coordinator.js", js("coordinator")], ...runtime]);
+    const { manifest } = sandboxDirectory(files, [{ id: "rt", paths: runtime.map(([p]) => p) }]);
     assert.deepEqual(SandboxManifest.parse(manifest), manifest);
-    assert.equal(new TextDecoder().decode(stored.get("bootstrap.html")), bootstrapDocument());
     assert.deepEqual(manifest.runtimes, [{ id: "rt", fingerprint: await fingerprint(runtime) }]);
     assert.deepEqual(
       manifest.files.map((file) => [file.path, file.type, extname(file.url)]),
       [
-        ["sandbox/host-frame.js", "text/javascript", ".js"],
+        ["sandbox/coordinator.js", "text/javascript", ".js"],
         ["rt/index.mjs", "text/javascript", ".mjs"],
         ["rt/vm.wasm", "application/wasm", ".wasm"],
       ],

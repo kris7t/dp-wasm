@@ -1,6 +1,5 @@
 // For the page: grading in the browser.
-export { BrowserGrader, type BrowserGraderOptions } from "./client.ts";
-export { BOOTSTRAP_ID, BOOTSTRAP_PATH, BootstrapPattern, BootstrapUrls } from "./bootstrap.ts";
+export { BrowserRunner, type BrowserRunnerOptions } from "./runner.ts";
 export {
   ENTRIES,
   FilePath,
@@ -18,4 +17,4 @@ export {
   GradingPackageManifest,
   loadGradingPackage,
 } from "./grading-package.ts";
-export { bootstrapDocument, SANDBOX_ORIGIN, type SandboxFiles, sandboxUrl } from "./sandbox.ts";
+export { SANDBOX_ORIGIN, type SandboxFiles, sandboxUrl } from "./sandbox.ts";

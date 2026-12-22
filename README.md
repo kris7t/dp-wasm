@@ -118,8 +118,8 @@ A verdict is `passed`, `failed` (a required test or minimum score wasn't met),
 Students can run an assignment's public tests in their browser before they
 submit. The page serves two kinds of static files from its own origin:
 
-- **The sandbox files**, the same for all assignments: the host
-  frames' code and the language runtimes. The image has them in `/app/sandbox`:
+- **The sandbox files**, the same for all assignments: the
+  coordinator and the language runtimes. The image has them in `/app/sandbox`:
 
   ```sh
   docker create --name dp-wasm ghcr.io/kris7t/dp-wasm:main
@@ -150,55 +150,28 @@ same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. With
 [`@dp-wasm/browser`](packages/browser):
 
 ```ts
-import { BrowserGrader, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
+import { BrowserRunner, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
 
 const sandbox = await loadSandboxAssets(new URL("/sandbox/manifest.json", location.href));
-const grader = new BrowserGrader({ sandbox });
+const runner = new BrowserRunner({ sandbox });
 const fib = await loadGradingPackage(new URL("/fib/manifest.json", location.href));
-const result = await grader.grade(fib, "solution.exs", source);
+const result = await runner.grade(fib, "solution.exs", source);
 ```
 
-The coordinator runs in the page. The submission and the graders run in
-sandboxed frames with opaque origins that can make no requests. Results come
-from the student's browser: show them, but don't count them towards grades.
+The runner is a hidden `srcdoc` frame with an opaque origin that can make no
+requests, so grading needs no network once the page and its files are loaded.
+Results come from the student's browser: show them, but don't count them
+towards grades.
 
-By default, the frames are `srcdoc` documents, which inherit the page's CSP, if
-it has one. Chromium runs them in one renderer process, apart from the page's;
-Firefox and WebKit run them in the page's. For stronger isolation, they can load
-the sandbox files' `bootstrap.html` from another site instead. A VM that crashes
-or exhausts its process then takes down only the frames in it, and the runner
-grades the job again:
+Use a Chromium-based browser for exams. It runs the frame in a process of its
+own, so a submission that crashes or exhausts that process doesn't take the
+page down, and the runner grades again. Firefox and WebKit run the frame in the
+page's process. Browsers have no `process` [isolation](docs/assignments.md#isolation):
+they run it as `vm`, the result says so, and `--bundle` warns about it.
 
-```ts
-const bootstrap = "https://{id}.dp-vms.example/bootstrap.html";
-const grader = new BrowserGrader({ sandbox, bootstrap });
-```
-
-`{id}` is a fresh random label for each frame. To use different URLs, pass an
-object: `student` and `grader` are for the frames of the VMs of each role, and
-`language` for that of the VM behind the [editor](#editing-in-the-browser);
-those without a URL keep `srcdoc` frames. One
-domain is enough: Chromium gives each origin a process of its own here. Firefox
-gives each registrable domain one, so there the VMs' frames share a process,
-apart from the page's; give each role a domain to separate them there too.
-WebKit doesn't isolate frames.
-
-Serve `bootstrap.html` there with `Content-Type: text/html`,
-`Cross-Origin-Embedder-Policy: require-corp`,
-`Cross-Origin-Resource-Policy: cross-origin` and `Cache-Control: no-cache`, and
-update it with the sandbox files: the runner refuses a bootstrap document of
-another version, so a cached copy of the old one would break grading after an
-update until it expired. It needs no CSP of its own: the frame installs one
-once the runner gives it its files. It may be sent with
-`Content-Security-Policy: frame-ancestors` and the page's origin, so that no
-other site can run code in it, and so in processes it may share with the
-runner's frames. If the page has a CSP, its `frame-src` must allow the frames'
-URLs.
-
-The frames load without a referrer, and Chromium sends them no cookies
-(`credentialless`), but Firefox and WebKit do: use domains on which nothing
-sets cookies, preferably not subdomains of the page's site, whose cookies they
-would get too.
+The frame inherits the page's CSP. If the page has one, it must allow what the
+frame's own does: `script-src blob: 'wasm-unsafe-eval'` and the hash of the
+frame's script, and `worker-src blob:`.
 
 ### Editing in the browser
 
@@ -212,19 +185,19 @@ import { elixir } from "@dp-wasm/browser-popcorn/editor";
 const sandbox = await loadSandboxAssets(new URL("/sandbox/manifest.json", location.href), {
   language: true, // larger: a second Elixir bundle, with documentation
 });
+const runner = new BrowserRunner({ sandbox });
 const editor = openEditor({
   parent, // an element, which it fills
   source: saved,
   language: elixir,
-  sandbox,
-  bootstrap,
+  runner,
   onChange: (source) => save(source),
 });
-const result = await grader.grade(fib, "submission", editor.source());
+const result = await runner.grade(fib, "submission", editor.source());
 ```
 
 The editor runs in the page, and what it knows of the language comes from a VM
-in a sandboxed frame like the others. Cook the language bundle with `npm run
+in the runner's frame. Cook the language bundle with `npm run
 build:bundle:language` before building the sandbox files; the editor only
 highlights without it. `npm run dev:editor` serves a page to try it on.
 

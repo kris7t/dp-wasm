@@ -1,11 +1,11 @@
 /**
- * The sandboxes' runtime: what runs first in every frame and worker the
- * runner starts, so that none of them makes a request.
+ * The sandbox: a frame with an opaque origin that makes no request, and the
+ * runtime that runs first in it and in every worker in it.
  *
- * The page fetches every file the sandboxes need, from its own origin, and
+ * The page fetches every file the sandbox needs, from its own origin, and
  * hands them down as `Blob`s under fixed virtual URLs (`https://dp-wasm.invalid/…`).
- * Each frame is a `srcdoc` document under a CSP that allows no requests:
- * scripts only from `blob:` URLs and this runtime's inline bootstrap, Wasm,
+ * The frame is a `srcdoc` document under a CSP that allows no requests:
+ * scripts only from `blob:` URLs and this runtime's inline script, Wasm,
  * and workers from `blob:` URLs. Its workers inherit the policy.
  * The runtime replaces `fetch`, which serves only the files given, and
  * `Worker`, which runs a module of them in a classic worker from a `blob:`
@@ -16,18 +16,21 @@
  * URLs of those modules, so that the runtimes' relative URLs (Popcorn's worker,
  * `otp/`, Emscripten's pthreads and `beam.wasm`) resolve to files given.
  *
- * Workers are sealed as a host process's threads are in Node. Before
- * anything else runs in a worker, the runtime removes the network, storage
- * and GPU APIs and `URL.createObjectURL`. A frame's workers are host workers. A host worker's are its
- * VMs' workers, which have no `Worker` of their own: theirs asks the host
- * worker to start the worker, linked to the one that asked by a
- * `MessageChannel`. The host worker stops a VM's workers with the VM's own,
- * and starts no more for it once it is sealed (see `Sandbox.seal`); one that
- * asks for one then stops the VM.
+ * The frame only starts the coordinator's worker, which starts host workers,
+ * which start their VMs' workers. Workers are sealed as a host process's
+ * threads are in Node. Before anything else runs in a worker, the runtime
+ * removes the network, storage and GPU APIs and `URL.createObjectURL`. VMs'
+ * workers have no `Worker` of their own: theirs asks the host worker to
+ * start the worker, linked to the one that asked by a `MessageChannel`. The
+ * host worker stops a VM's workers with the VM's own, and starts no more for
+ * it once it is sealed (see `Sandbox.seal`); one that asks for one then
+ * stops the VM.
  *
  * Plain JavaScript in a string: build tools would rewrite its dynamic
  * `import()`, and helpers they add wouldn't exist where it runs.
  */
+
+import * as z from "zod";
 
 /** Where the sandboxes find the files they are given. */
 export const SANDBOX_ORIGIN = "https://dp-wasm.invalid";
@@ -65,19 +68,18 @@ export function sandbox(): Sandbox {
   return found;
 }
 
-/** A frame asks its parent for its files and entry module: `{ type, version }`. */
-export const SANDBOX_BOOT = "dp-wasm:boot";
-/** The parent's answer: `{ type, files, entry }`. */
-export const SANDBOX_LOAD = "dp-wasm:load";
-/** A frame's entry module failed to load: `{ type, detail }`. */
-export const SANDBOX_FAILED = "dp-wasm:failed";
+/** The frame asks the page for its files and entry module: `{ type }`. */
+const SANDBOX_BOOT = "dp-wasm:boot";
+/** The page's answer: `{ type, files, entry }`, and the port for the entry module's worker. */
+const SANDBOX_LOAD = "dp-wasm:load";
+/** The entry module's worker failed: `{ type, detail }`. */
+const SANDBOX_FAILED = "dp-wasm:failed";
 
 /**
- * Called with its own source and `"frame"` in a `srcdoc` frame,
- * `"bootstrap"` in a frame loaded from a bootstrap document (see
- * `bootstrapDocument`), or `{ entry, kind }` in a worker: a host worker's
- * (`"host"`, which a frame starts) or a VM's (`"vm"`, which a host worker
- * starts).
+ * Called with its own source and `"frame"` in the frame, or `{ entry, kind }`
+ * in a worker: the coordinator's (`"coordinator"`, which the frame starts), a
+ * host worker's (`"host"`, which the coordinator starts) or a VM's (`"vm"`,
+ * which a host worker starts).
  */
 const RUNTIME = String.raw`(runtime, mode) => {
   "use strict";
@@ -134,7 +136,7 @@ const RUNTIME = String.raw`(runtime, mode) => {
     }),
   });
 
-  // A host worker's or a VM's worker: "host" or "vm".
+  // A worker's: "coordinator", "host" or "vm".
   const kind = typeof mode === "object" ? mode.kind : undefined;
   const remove = (object, name) => {
     for (let target = object; target !== null; target = Object.getPrototypeOf(target)) {
@@ -247,11 +249,12 @@ const RUNTIME = String.raw`(runtime, mode) => {
     return { seal: () => (sealed = true), stop: () => stop(top) };
   };
 
-  if (kind === undefined && NativeWorker !== undefined) {
-    // A frame starts host workers.
+  if ((kind === undefined || kind === "coordinator") && NativeWorker !== undefined) {
+    // The frame starts the coordinator, which starts host workers.
+    const starts = kind === undefined ? "coordinator" : "host";
     globalThis.Worker = class Worker extends NativeWorker {
       constructor(target, options) {
-        const { blob } = workerScript(target, options, "host");
+        const { blob } = workerScript(target, options, starts);
         try {
           super(blob, { ...options, type: "classic" });
         } finally {
@@ -325,36 +328,23 @@ const RUNTIME = String.raw`(runtime, mode) => {
     };
   }
 
-  // Anyone may embed a bootstrap document and send it code to run: only in
-  // a sandboxed frame, whose origin is opaque, does it run any, so the code
-  // gets none of the bootstrap URL's origin (cookies, storage).
-  if (mode === "bootstrap" && self.origin !== "null") {
-    parent.postMessage({ type: "dp-wasm:failed", detail: "a bootstrap document runs only in a sandboxed frame" }, "*");
-    return;
-  }
-
-  if (mode === "frame" || mode === "bootstrap") {
-    // A bootstrap document has no policy of its own: it installs one before
-    // it loads anything, and runs nothing but this until then.
+  if (mode === "frame") {
     const onMessage = (event) => {
       if (event.source !== parent || event.data?.type !== "dp-wasm:load") return;
       removeEventListener("message", onMessage);
-      if (mode === "bootstrap") {
-        const policy = document.createElement("meta");
-        policy.httpEquiv = "Content-Security-Policy";
-        policy.content =
-          "default-src 'none'; script-src blob: 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'";
-        document.head.append(policy);
+      const failed = (detail) => parent.postMessage({ type: "dp-wasm:failed", detail }, "*");
+      try {
+        files = event.data.files;
+        const [port] = event.ports;
+        const worker = new Worker(event.data.entry, { type: "module", name: "dp-wasm-coordinator" });
+        worker.addEventListener("error", (event) => failed(event.message || "its worker failed"));
+        worker.postMessage(port, [port]);
+      } catch (error) {
+        failed(String(error));
       }
-      files = event.data.files;
-      importModule(event.data.entry).catch((error) => {
-        parent.postMessage({ type: "dp-wasm:failed", detail: String(error) }, "*");
-      });
     };
     addEventListener("message", onMessage);
-    let version = 0x811c9dc5;
-    for (let i = 0; i < runtime.length; i++) version = Math.imul(version ^ runtime.charCodeAt(i), 0x01000193) >>> 0;
-    parent.postMessage({ type: "dp-wasm:boot", version: version.toString(16) }, "*");
+    parent.postMessage({ type: "dp-wasm:boot" }, "*");
     return;
   }
 
@@ -437,99 +427,89 @@ const RUNTIME = String.raw`(runtime, mode) => {
 
 const BOOT = `(${RUNTIME})(${JSON.stringify(RUNTIME)}, "frame");`;
 
-/** The runtime's version, as its frames report it (an FNV-1a hash of its source). */
-function runtimeVersion(): string {
-  let version = 0x811c9dc5;
-  for (let i = 0; i < RUNTIME.length; i++) {
-    version = Math.imul(version ^ RUNTIME.charCodeAt(i), 0x01000193) >>> 0;
-  }
-  return version.toString(16);
-}
-const VERSION = runtimeVersion();
-
-/** The policy of a sandbox frame, which may load no frames. */
-function sandboxPolicy(script: string): string {
-  return [
-    "default-src 'none'",
-    `script-src ${script} blob: 'wasm-unsafe-eval'`,
-    "worker-src blob:",
-    "base-uri 'none'",
-    "form-action 'none'",
-  ].join("; ");
-}
-
 let srcdoc: Promise<string> | undefined;
 
 /**
- * The `srcdoc` of a sandbox frame: the CSP, and the runtime as its only
- * inline script, allowed by its hash.
+ * The frame's `srcdoc`: its CSP, and the runtime as its only inline script,
+ * allowed by its hash.
  */
 export function sandboxDocument(): Promise<string> {
   srcdoc ??= (async () => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(BOOT));
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
-    const csp = sandboxPolicy(`'sha256-${hash}'`);
+    const csp = [
+      "default-src 'none'",
+      `script-src 'sha256-${hash}' blob: 'wasm-unsafe-eval'`,
+      "worker-src blob:",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join("; ");
     return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${BOOT}</script>`;
   })();
   return srcdoc;
 }
 
-/**
- * The bootstrap document: what a sandbox frame loads from a bootstrap URL
- * instead of a `srcdoc`, the same for every frame. It has no policy until
- * its parent gives it its files; it installs one then, the same as a
- * `srcdoc`'s, before it loads anything else.
- */
-export function bootstrapDocument(): string {
-  return `<!doctype html><meta charset="utf-8"><title>dp-wasm</title><script>(${RUNTIME})(${JSON.stringify(RUNTIME)}, "bootstrap");</script>`;
-}
+const FrameMessage = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal(SANDBOX_BOOT) }),
+  z.strictObject({ type: z.literal(SANDBOX_FAILED), detail: z.string() }),
+]);
 
 export interface SandboxFrameOptions {
-  /** Where its bootstrap document is (see `bootstrapDocument`); a `srcdoc` without. */
-  url?: string;
-  /** It can't be given its files: its bootstrap document isn't this version's. */
+  /** The frame can't start its worker, or the worker has an uncaught error. */
   onFailed: (detail: string) => void;
 }
 
 /**
- * Creates a sandbox frame in `container` and gives it `files`, then runs
- * its `entry` module. Messages after that are the caller's.
+ * Creates a sandbox frame in `container` and gives it `files`; it runs the
+ * module `entry` in a worker, and posts it `port`. Returns what removes the
+ * frame, which stops everything in it.
  */
-export async function startSandboxFrame(
+export function startSandboxFrame(
   files: SandboxFiles,
   entry: string,
+  port: MessagePort,
   container: HTMLElement,
-  options: SandboxFrameOptions,
-): Promise<HTMLIFrameElement> {
-  const { url, onFailed } = options;
+  { onFailed }: SandboxFrameOptions,
+): () => void {
   const frame = document.createElement("iframe");
-  // Its origin is opaque, also when it loads from a URL.
+  // Its origin is opaque.
   frame.sandbox.add("allow-scripts");
   // No allowlist names an opaque origin but `*`.
   frame.allow = "cross-origin-isolated *";
-  // A bootstrap URL's server learns nothing of the page, and gets no
-  // cookies, whatever its domain is (`credentialless`, Chromium only), nor
-  // can it set any that last.
-  frame.referrerPolicy = "no-referrer";
-  frame.setAttribute("credentialless", "");
   // Not `hidden`, which the page's style sheets may override.
   frame.style.display = "none";
-  if (url === undefined) frame.srcdoc = await sandboxDocument();
-  else frame.src = url;
+  let removed = false;
+  let booted = false;
+  // Window messages can't name the frame's origin, so where they come from is
+  // checked instead.
   const onMessage = (event: MessageEvent) => {
-    if (event.source !== frame.contentWindow) return;
-    const data = event.data as { type?: unknown; version?: unknown } | null;
-    if (data?.type !== SANDBOX_BOOT) return;
-    removeEventListener("message", onMessage);
-    if (data.version !== VERSION) {
-      onFailed(
-        `its bootstrap document (${url ?? "srcdoc"}) is another version's than the runner's`,
+    if (event.source === null || event.source !== frame.contentWindow) return;
+    const message = FrameMessage.safeParse(event.data);
+    if (!message.success) return;
+    if (message.data.type === SANDBOX_FAILED) {
+      onFailed(message.data.detail);
+    } else if (!booted) {
+      booted = true;
+      event.source.postMessage(
+        { type: SANDBOX_LOAD, files, entry },
+        { targetOrigin: "*", transfer: [port] },
       );
-      return;
     }
-    frame.contentWindow?.postMessage({ type: SANDBOX_LOAD, files, entry }, "*");
   };
   addEventListener("message", onMessage);
-  container.append(frame);
-  return frame;
+  sandboxDocument().then(
+    (document) => {
+      if (removed) return;
+      frame.srcdoc = document;
+      container.append(frame);
+    },
+    (error: unknown) => {
+      onFailed(String(error));
+    },
+  );
+  return () => {
+    removed = true;
+    removeEventListener("message", onMessage);
+    frame.remove();
+  };
 }

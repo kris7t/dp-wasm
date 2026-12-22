@@ -103,6 +103,10 @@ It keeps tests apart only where nothing a submission starts or creates can
 outlive its process: in the container image, or natively with the sandbox
 helper and Landlock (see the [README](../README.md#sandboxing-outside-docker)).
 
+The in-browser runner has no `process` isolation: it runs `process` as `vm`,
+the result's `isolation` says so, and `dp-grade --bundle` warns about it.
+Browser results don't count towards grades.
+
 ## Elixir graders
 
 ```elixir

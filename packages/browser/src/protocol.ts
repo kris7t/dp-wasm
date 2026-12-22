@@ -1,37 +1,63 @@
 /**
- * What the page and a host frame (see `host.ts`) say to each other, besides
- * the VM provider's protocol.
- *
- * The frame tells its parent it is ready with a window message, or that its
- * worker failed; the parent answers with a `MessagePort`, over which the
- * page and the host worker speak `RpcPeer`. Window messages to the frame
- * can't name its origin (it is opaque), so each side checks where a message
- * comes from instead.
+ * What the page, the coordinator and the host workers say to each other over
+ * `RpcPeer`s, besides the VM provider's protocol. Each serves `ping` too
+ * (see `heartbeat.ts`).
  */
-import { LanguageRequest } from "@dp-wasm/core";
+import {
+  CompiledGraderData,
+  Completions,
+  Diagnostics,
+  FormattedSource,
+  Hover,
+  JobSpec,
+  type LanguageDiagnostic,
+  LanguageRequest,
+  SignatureHelp,
+} from "@dp-wasm/core";
 import * as z from "zod";
 
-import { SANDBOX_FAILED } from "./sandbox.ts";
+// The page asks the coordinator:
 
-export const HOST_READY = "dp-wasm:host-ready";
-export const HOST_CONNECT = "dp-wasm:host-connect";
-export const HOST_FAILED = "dp-wasm:host-failed";
+/** Grades one job, with graders compiled ahead; replies with its `JobResult`. */
+export const GRADE = "grade";
+export const GradeParams = JobSpec(CompiledGraderData);
 
-export const HostReady = z.strictObject({ type: z.literal(HOST_READY) });
-export const HostConnect = z.strictObject({ type: z.literal(HOST_CONNECT) });
-export const HostFailed = z.strictObject({ type: z.literal(HOST_FAILED), detail: z.string() });
+/** Asks a runtime's language VM, started if it isn't running; replies as `LanguageReplies` says. */
+export const LANGUAGE = "language";
+export const LanguageParams = z.strictObject({ runtime: z.string(), request: LanguageRequest });
+/** Stops a runtime's language VM, until it is asked again. */
+export const LANGUAGE_STOP = "language-stop";
+export const LanguageStopParams = z.strictObject({ runtime: z.string() });
 
-/** A sandbox frame's entry module failed to load (see `sandbox.ts`). */
-export const SandboxFailed = z.strictObject({
-  type: z.literal(SANDBOX_FAILED),
-  detail: z.string(),
-});
+/**
+ * The replies to each kind of request. One that failed has the reply that
+ * tells nothing: no completions, or `null`.
+ */
+export const LanguageReplies = {
+  complete: Completions,
+  hover: Hover,
+  signature: SignatureHelp,
+  format: FormattedSource.nullable(),
+  check: Diagnostics,
+} as const;
 
-/** Starts the host worker's language VM for the runtime named. */
-export const LANGUAGE_START = "language-start";
+/** What checking code that takes the VM down finds. */
+export const CHECK_FAILED: readonly LanguageDiagnostic[] = [
+  {
+    severity: "error",
+    message: "Compiling this code failed: it may take too much time or memory.",
+    from: { line: 1, column: 0 },
+    to: null,
+  },
+];
+
+// The coordinator asks a host worker, besides VMs:
+
+/** Starts the host worker's language VM, for the runtime named. */
+export const HOST_LANGUAGE_START = "language-start";
 /** Passes a request on to it; replies with its `LanguageVm.request`'s outcome. */
-export const LANGUAGE_REQUEST = "language";
-export const LanguageParams = z.strictObject({
+export const HOST_LANGUAGE = "language";
+export const HostLanguageParams = z.strictObject({
   request: LanguageRequest,
   timeoutMs: z.number().positive(),
 });

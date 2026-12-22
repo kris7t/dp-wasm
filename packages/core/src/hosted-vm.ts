@@ -1,5 +1,5 @@
 /**
- * VMs leased from host processes (or the browser's host frames), as a pool
+ * VMs leased from host processes (or the browser's host workers), as a pool
  * hands them out.
  */
 import type { Clock } from "./deadline.ts";

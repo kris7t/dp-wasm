@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
-import { bootstrapDocument, GradingPackageManifest, SandboxManifest } from "@dp-wasm/browser";
+import { GradingPackageManifest, SandboxManifest } from "@dp-wasm/browser";
 import { JobResult } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -163,7 +163,6 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
         for (const [from, to] of [
           ["/work/package", "package"],
           ["/app/sandbox/manifest.json", "sandbox.json"],
-          ["/app/sandbox/bootstrap.html", "bootstrap.html"],
         ] as const) {
           const copied = await docker(["cp", `${name}:${from}`, join(out, to)]);
           assert.equal(copied.code, 0, copied.stderr);
@@ -185,8 +184,6 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
         assert.ok(grader);
         await access(join(out, "package", `${grader.artifact.url}.br`));
         assert.ok(sandbox.files.some((file) => file.path === runtimeFile));
-        // The same bootstrap document as the runner's.
-        assert.equal(await readFile(join(out, "bootstrap.html"), "utf8"), bootstrapDocument());
       } finally {
         await docker(["rm", "--force", name]);
         await rm(out, { recursive: true, force: true });
