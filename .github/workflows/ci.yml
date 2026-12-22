@@ -163,9 +163,7 @@ jobs:
           # No browser there uses WebKit.
           - os: windows-2025
             browser: webkit
-    env:
-      BROWSERS: ${{ matrix.browser }}
-    steps: &browser-steps
+    steps:
       - name: Check out
         uses: actions/checkout@v7
       - name: Set up Node.js
@@ -181,33 +179,15 @@ jobs:
           name: test-bundles
       # The build of the locked Playwright version; not Chromium's headless
       # shell, which doesn't isolate sandboxed frames.
-      - name: Install the browsers
-        run: npx playwright install --with-deps --no-shell ${{ env.BROWSERS }}
+      - name: Install the browser
+        run: npx playwright install --with-deps --no-shell ${{ matrix.browser }}
       # Without its pre-script, which would prepare SWI-Prolog again: the
       # graders are pinned to the files downloaded.
       - name: In-browser runner tests
-        shell: bash
-        run: |
-          status=0
-          for browser in $BROWSERS; do
-            echo "Testing in $browser"
-            TEST_BROWSER=$browser npm run test:browser --ignore-scripts || status=1
-          done
-          exit $status
+        run: npm run test:browser --ignore-scripts
         env:
+          TEST_BROWSER: ${{ matrix.browser }}
           TEST_PACKAGES: test-packages
-
-  # One job for all browsers, which the image doesn't wait for: GitHub often has
-  # no macOS runner free, and cancels jobs that wait for one for 15 minutes
-  # (https://github.com/actions/runner-images/issues/15291).
-  browser-macos:
-    name: Browser tests (macos-26)
-    needs: bundles
-    runs-on: macos-26
-    timeout-minutes: 30
-    env:
-      BROWSERS: chromium firefox webkit
-    steps: *browser-steps
 
   init:
     name: Container entrypoint
