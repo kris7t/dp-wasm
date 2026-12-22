@@ -28,6 +28,9 @@ const CHECK_TIMEOUT_MS = 8_000;
 /** Largest reply: completions with their documentation. */
 const MAX_REPLY_BYTES = 8 * 1024 * 1024;
 
+/** No reply: the VM stopped, not necessarily because of the request. */
+const LOST = Symbol("lost");
+
 export class LanguageHost {
   readonly #runtime: string;
   #running: { host: HostWorker; started: Promise<unknown> } | undefined;
@@ -40,8 +43,12 @@ export class LanguageHost {
 
   /** The reply to `request`, or the one for its failure (see `LanguageReplies`). */
   async request(request: LanguageRequest): Promise<unknown> {
-    const reply = await this.#ask(request);
-    if (reply !== undefined) return reply;
+    let reply = await this.#ask(request);
+    // Another VM may answer: compiling the student's code can take one down
+    // under the requests beside it, or leave it to fail at the next. Not for
+    // checks, which would take down that one, too.
+    if (reply === LOST && request.op !== "check") reply = await this.#ask(request);
+    if (reply !== undefined && reply !== LOST) return reply;
     if (request.op === "check") return this.#unavailable ? [] : CHECK_FAILED;
     return request.op === "complete" ? [] : null;
   }
@@ -53,8 +60,8 @@ export class LanguageHost {
 
   /**
    * Asks the VM, starting it first unless it runs; `undefined` if it can't
-   * answer. One that takes too long, or stopped, is replaced for the next
-   * request.
+   * answer, or `LOST` if it stopped before it did. One that takes too long, or
+   * stopped, is replaced for the next request.
    */
   async #ask(request: LanguageRequest): Promise<unknown> {
     if (this.#unavailable) return undefined;
@@ -69,16 +76,22 @@ export class LanguageHost {
       return undefined;
     }
     const timeoutMs = request.op === "check" ? CHECK_TIMEOUT_MS : TIMEOUT_MS;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
       const outcome = LanguageOutcome.parse(
-        await host.request(HOST_LANGUAGE, { request, timeoutMs }, AbortSignal.timeout(timeoutMs)),
+        await host.request(HOST_LANGUAGE, { request, timeoutMs }, signal),
       );
-      if (!outcome.ok) host.kill(outcome.failure.detail ?? "the VM failed");
-      else if (outcome.value.ok) return LanguageReplies[request.op].parse(outcome.value.value);
+      if (!outcome.ok) {
+        host.kill(outcome.failure.detail ?? "the VM failed");
+        return LOST;
+      }
+      if (outcome.value.ok) return LanguageReplies[request.op].parse(outcome.value.value);
       // Only the request failed, as formatting code that doesn't parse does.
-      else console.debug(`language VM: ${request.op} failed:`, outcome.value.error);
+      console.debug(`language VM: ${request.op} failed:`, outcome.value.error);
     } catch (error) {
       host.kill(`a request failed: ${String(error)}`);
+      // Taking too long is more likely the request's own doing.
+      if (!signal.aborted) return LOST;
     }
     return undefined;
   }

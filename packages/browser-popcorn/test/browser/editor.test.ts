@@ -61,6 +61,18 @@ describe.skipIf(!cooked)("editor", () => {
     await expect.poll(() => changes.at(-1)).toBe(`${UNFINISHED}helper_one()`);
   });
 
+  it("offers only what starts with what is typed, so that Enter leaves it alone", async () => {
+    const { editor } = await open(UNFINISHED);
+    await commands.typeInEditor(":", ["ControlOrMeta+End"]);
+    // Has an `o` and then a `k`, too.
+    expect(await commands.editorTexts(".cm-completionLabel")).toContain(":beam_block");
+    await commands.typeInEditor("ok");
+    // CodeMirror ignores keys right after completions change.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await commands.typeInEditor("", ["Enter"]);
+    expect(editor.source()).toMatch(/:ok\n *$/);
+  });
+
   it("completes the standard library's functions and shows their documentation", async () => {
     await open(UNFINISHED);
     await commands.typeInEditor("Enum.ma", ["ControlOrMeta+End"]);
@@ -78,18 +90,26 @@ describe.skipIf(!cooked)("editor", () => {
     expect(shown).toContain("Adds <img src=x> two");
   });
 
-  it("marks compile errors, and answers again after code that loops while compiling", async () => {
+  it("marks compile errors", async () => {
     await open("defmodule Solution do\n  def f(x), do: x + zed\nend\n");
     expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["zed"]);
-    const looping = "for _ <- Stream.cycle([1]), do: :ok";
-    await commands.typeInEditor(looping, ["ControlOrMeta+a"]);
-    // The whole line, once compiling gave up.
-    await expect
-      .poll(() => commands.editorTexts(".cm-lintRange-error"), { timeout: 20_000 })
-      .toEqual([looping]);
-    await commands.typeInEditor("", ["Enter"]);
-    await commands.typeInEditor("Enum.ma");
-    expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
+  });
+
+  it("answers what is asked while compiling takes the VM down", async () => {
+    const { runner } = await open("");
+    const vm = runner.language(elixir.runtime);
+    // More memory than the VM has, at once rather than by looping.
+    const check = vm.check('Enum.reduce(1..40, "x", fn _, s -> s <> s end)', "solution.exs");
+    const checking = { done: false };
+    void check.then(() => (checking.done = true));
+    // One is always waiting for its answer, also when the VM goes.
+    while (!checking.done) expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
+    expect(await check).toEqual([
+      expect.objectContaining({
+        message: expect.stringMatching(/^Compiling this code failed/) as string,
+      }),
+    ]);
+    expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
   });
 
   it("grades what is in the editor, while it keeps completing", async () => {

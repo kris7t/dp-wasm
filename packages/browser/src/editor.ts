@@ -286,7 +286,9 @@ const theme = EditorView.theme({
 /** The extensions that ask the language VM. */
 function intelligence(host: LanguageClient, language: EditorLanguage) {
   return [
-    autocompletion({ override: [completions(host, language)] }),
+    // By prefix: a looser match, such as `:beam_block` for `:ok`, would have
+    // Enter replace what is already complete.
+    autocompletion({ override: [completions(host, language)], filterStrict: true }),
     hover(host),
     signatures(host),
     checker(host, language),
