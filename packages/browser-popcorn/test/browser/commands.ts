@@ -23,7 +23,8 @@ export const languageBundleCooked: BrowserCommand = () =>
 
 /**
  * Types `text` in the editor where the cursor is, after `press`ing keys,
- * through Playwright, whose keys are trusted events.
+ * through Playwright, whose keys are trusted events. Shortcuts take
+ * `ControlOrMeta`: CodeMirror's use Cmd on macOS.
  */
 export const typeInEditor: BrowserCommand<[text: string, press?: string[]]> = async (
   context,

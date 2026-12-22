@@ -50,7 +50,7 @@ describe.skipIf(!cooked)("editor", () => {
   it("completes the student's own functions in code that doesn't compile", async () => {
     const changes: string[] = [];
     const { editor } = await open(UNFINISHED, (source) => changes.push(source));
-    await commands.typeInEditor("hel", ["Control+End"]);
+    await commands.typeInEditor("hel", ["ControlOrMeta+End"]);
     expect(await commands.editorTexts(".cm-completionLabel")).toEqual(["helper_one", "helper_two"]);
     // CodeMirror ignores keys right after completions appear.
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -63,7 +63,7 @@ describe.skipIf(!cooked)("editor", () => {
 
   it("completes the standard library's functions and shows their documentation", async () => {
     await open(UNFINISHED);
-    await commands.typeInEditor("Enum.ma", ["Control+End"]);
+    await commands.typeInEditor("Enum.ma", ["ControlOrMeta+End"]);
     expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
     expect((await commands.editorTexts(".cm-completionInfo"))[0]).toMatch(/^Returns a list where/);
   });
@@ -82,7 +82,7 @@ describe.skipIf(!cooked)("editor", () => {
     await open("defmodule Solution do\n  def f(x), do: x + zed\nend\n");
     expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["zed"]);
     const looping = "for _ <- Stream.cycle([1]), do: :ok";
-    await commands.typeInEditor(looping, ["Control+a"]);
+    await commands.typeInEditor(looping, ["ControlOrMeta+a"]);
     // The whole line, once compiling gave up.
     await expect
       .poll(() => commands.editorTexts(".cm-lintRange-error"), { timeout: 20_000 })
@@ -100,7 +100,7 @@ describe.skipIf(!cooked)("editor", () => {
     const { editor, runner } = await open(source);
     const fib = await loadGradingPackage(new URL(path, location.href));
     const graded = runner.grade(fib, "submission", editor.source());
-    await commands.typeInEditor("\nEnum.ma", ["Control+End"]);
+    await commands.typeInEditor("\nEnum.ma", ["ControlOrMeta+End"]);
     expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
     expect((await graded).score).toBe(2);
   });
@@ -111,7 +111,7 @@ describe.skipIf(!cooked)("editor", () => {
       "  defp grow(list), do: grow([list, list | list])\nend\n";
     const { editor, runner } = await open(source);
     // The language VM runs by now.
-    await commands.typeInEditor("\nEnum.ma", ["Control+End"]);
+    await commands.typeInEditor("\nEnum.ma", ["ControlOrMeta+End"]);
     await commands.editorTexts(".cm-completionLabel");
     const path = await commands.bundleExample("elixir/fib");
     const fib = await loadGradingPackage(new URL(path, location.href));
@@ -132,7 +132,7 @@ describe.skipIf(!cooked)("editor", () => {
   it("gives the last change when closed, however short ago", async () => {
     const changes: string[] = [];
     const { editor } = await open(UNFINISHED, (source) => changes.push(source));
-    await commands.typeInEditor("help", ["Control+End"]);
+    await commands.typeInEditor("help", ["ControlOrMeta+End"]);
     editor.close();
     expect(changes.at(-1)).toBe(`${UNFINISHED}help`);
   });
