@@ -119,12 +119,14 @@ Students can run an assignment's public tests in their browser before they
 submit. The page serves two kinds of static files from its own origin:
 
 - **The sandbox files**, the same for all assignments: the
-  coordinator and the language runtimes. The image has them in `/app/sandbox`:
+  coordinator and the language runtimes. Each
+  [release](https://github.com/kris7t/dp-wasm/releases) has them as
+  `dp-wasm-sandbox.tar.gz`, and the `nightly` prerelease follows `main`:
 
   ```sh
-  docker create --name dp-wasm ghcr.io/kris7t/dp-wasm:main
-  docker cp dp-wasm:/app/sandbox site/sandbox
-  docker rm dp-wasm
+  mkdir -p site/sandbox
+  curl -fL https://github.com/kris7t/dp-wasm/releases/download/nightly/dp-wasm-sandbox.tar.gz |
+    tar -xz -C site/sandbox --strip-components=1
   ```
 
 - **A grading package** for each assignment: its public graders, compiled.
@@ -138,8 +140,9 @@ submit. The page serves two kinds of static files from its own origin:
   ```
 
   A grading package runs only with the runtime files it was compiled with, so
-  bundle with the image whose sandbox files you serve. Compile-only files,
-  such as reference solutions, are not in it.
+  bundle with the image of the same version as the sandbox files you serve; the
+  release's notes name it. Compile-only files, such as reference solutions, are
+  not in it.
 
 Each is a directory with a `manifest.json` and files named by their content
 under `files/`, which may be cached forever (`manifest.json` may not), each

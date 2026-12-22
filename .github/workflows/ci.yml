@@ -223,6 +223,15 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # From the same stages as the image, so that the packages it bundles run in them.
+      - name: Build the sandbox files
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: sandbox
+          outputs: type=local,dest=dist/dp-wasm-sandbox
+          cache-from: type=gha,scope=sandbox
+          cache-to: type=gha,mode=max,scope=sandbox
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -236,6 +245,21 @@ jobs:
         run: npm run test:image
         env:
           DP_WASM_IMAGE: dp-wasm:ci
+          DP_WASM_SANDBOX: ${{ github.workspace }}/dist/dp-wasm-sandbox
+      - name: Pack the sandbox files
+        working-directory: dist
+        run: |
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+            --mtime="$(git log -1 --format=%cI)" -czf dp-wasm-sandbox.tar.gz dp-wasm-sandbox
+          sha256sum dp-wasm-sandbox.tar.gz > dp-wasm-sandbox.tar.gz.sha256
+      - name: Upload the sandbox files
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox
+          path: dist/dp-wasm-sandbox.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Log in to GHCR
         if: env.PUSH == 'true'
         uses: docker/login-action@v4
@@ -252,3 +276,52 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+  release:
+    name: Release the sandbox files
+    needs: image
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - name: Download the sandbox files
+        uses: actions/download-artifact@v8
+        with:
+          name: sandbox
+      - name: Attach them to the tag's release
+        if: github.ref_type == 'tag'
+        run: |
+          # A release written by hand, or by an earlier run, keeps its notes.
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            options=()
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then options+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${options[@]}" \
+              --notes "Bundle grading packages for these sandbox files with \`$IMAGE:${GITHUB_REF_NAME#v}\`."
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber dp-wasm-sandbox.tar.gz*
+      - name: Move the nightly prerelease to this commit
+        if: github.ref_type == 'branch'
+        run: |
+          tag=repos/$GH_REPO/git/refs/tags/nightly
+          notes="The sandbox files of \`main\` at $GITHUB_SHA. Bundle grading packages for them with \`$IMAGE:sha-${GITHUB_SHA::7}\`."
+          if ! gh release view nightly > /dev/null 2>&1; then
+            gh release create nightly --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Nightly" --notes "$notes" dp-wasm-sandbox.tar.gz*
+            exit
+          fi
+          # A rerun of an old commit's workflow must not take it back.
+          status=$(gh api "repos/$GH_REPO/compare/nightly...$GITHUB_SHA" --jq .status)
+          if [[ "$status" == behind ]]; then
+            echo "The nightly prerelease is newer than this commit."
+            exit
+          fi
+          gh api --method PATCH "$tag" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release upload nightly --clobber dp-wasm-sandbox.tar.gz*
+          gh release edit nightly --notes "$notes"

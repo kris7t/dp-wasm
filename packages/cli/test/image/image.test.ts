@@ -4,6 +4,8 @@
  * are exercised for real. Needs Docker on a host with cgroup v2; the image is
  * named by `DP_WASM_IMAGE` (e.g. `npm run test:image` with
  * `DP_WASM_IMAGE=dp-wasm:ci`), and the test is skipped without it.
+ * `DP_WASM_SANDBOX` names the directory of the sandbox files built with the
+ * image, to check that they run the packages it bundles.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -19,6 +21,7 @@ import { JobResult } from "@dp-wasm/model";
 import * as z from "zod";
 
 const image = process.env["DP_WASM_IMAGE"];
+const sandboxDir = process.env["DP_WASM_SANDBOX"];
 const examples = join(import.meta.dirname, "../../../../examples");
 const fibExample = join(examples, "elixir/fib");
 /** For Docker before 28: the entrypoint remounts the cgroups itself. */
@@ -148,7 +151,7 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
     ["elixir/fib", "popcorn/LICENSE"],
     ["prolog/fib", "swipl/swipl-web.wasm"],
   ] as const) {
-    void it(`bundles ${assignment}'s public graders for the sandbox files it ships`, async () => {
+    void it(`bundles ${assignment}'s public graders for the sandbox files`, async (t) => {
       const name = `dp-wasm-bundle-${String(process.pid)}`;
       const out = await mkdtemp(join(tmpdir(), "dp-wasm-image-bundle-"));
       try {
@@ -160,30 +163,30 @@ void describe("container image", { skip: image === undefined && "set DP_WASM_IMA
         ]);
         assert.equal(run.code, 0, run.stderr);
         assert.match(run.stderr, /wrote package: public$/m);
-        for (const [from, to] of [
-          ["/work/package", "package"],
-          ["/app/sandbox/manifest.json", "sandbox.json"],
-        ] as const) {
-          const copied = await docker(["cp", `${name}:${from}`, join(out, to)]);
-          assert.equal(copied.code, 0, copied.stderr);
-        }
-        const read = async (path: string) =>
-          JSON.parse(await readFile(join(out, path), "utf8")) as unknown;
-        const bundle = GradingPackageManifest.parse(await read("package/manifest.json"));
-        const sandbox = SandboxManifest.parse(await read("sandbox.json"));
+        const copied = await docker(["cp", `${name}:/work/package`, join(out, "package")]);
+        assert.equal(copied.code, 0, copied.stderr);
+        const readManifest = async (dir: string) =>
+          JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")) as unknown;
+        const bundle = GradingPackageManifest.parse(await readManifest(join(out, "package")));
         assert.deepEqual(
           bundle.graders.map((grader) => grader.name),
           ["public"],
         );
-        // Pinned to the runtime the image's sandbox files hold.
+        const [grader] = bundle.graders;
+        assert.ok(grader);
+        await access(join(out, "package", `${grader.artifact.url}.br`));
+        if (sandboxDir === undefined) {
+          t.diagnostic("not checked against the sandbox files: DP_WASM_SANDBOX is not set");
+          return;
+        }
+        const sandbox = SandboxManifest.parse(await readManifest(sandboxDir));
+        // Pinned to the runtime the sandbox files hold.
         assert.deepEqual(
           sandbox.runtimes.find((runtime) => runtime.id === bundle.runtime.id),
           bundle.runtime,
         );
-        const [grader] = bundle.graders;
-        assert.ok(grader);
-        await access(join(out, "package", `${grader.artifact.url}.br`));
         assert.ok(sandbox.files.some((file) => file.path === runtimeFile));
+        assert.ok(sandbox.files.some((file) => file.path.startsWith("popcorn-language/")));
       } finally {
         await docker(["rm", "--force", name]);
         await rm(out, { recursive: true, force: true });
