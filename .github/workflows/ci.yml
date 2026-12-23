@@ -157,12 +157,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025, macos-15-intel]
         browser: [chromium, firefox, webkit]
-        exclude:
-          # No browser there uses WebKit.
-          - os: windows-2025
-            browser: webkit
     steps:
       - name: Check out
         uses: actions/checkout@v7
