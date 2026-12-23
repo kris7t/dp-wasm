@@ -21,8 +21,12 @@ const LanguageOutcome = z.union([
 ]);
 
 const START_TIMEOUT_MS = 60_000;
-/** The VM is stopped if a request takes longer: it may be stuck. */
-const TIMEOUT_MS = 5_000;
+/**
+ * The VM is stopped if a request takes longer: it may be stuck. The first
+ * completions load much of the VM's code, which takes seconds on a slow
+ * computer; the VM answers other requests meanwhile.
+ */
+const TIMEOUT_MS = 15_000;
 /** Compiling runs the student's code; the VM ends that itself a little before. */
 const CHECK_TIMEOUT_MS = 8_000;
 /** Largest reply: completions with their documentation. */
