@@ -9,6 +9,9 @@ packages/runtime-popcorn/bundle-test/
 # Language bundle with ElixirSense, for the editor (npm run build:bundle:language)
 packages/runtime-popcorn/bundle-language/
 
+# Excerpts of the SWI-Prolog manual, for the editor (npm run build:manual)
+packages/runtime-swipl/prolog/vendor/manual/manual.pl
+
 # Cargo build output (packages/init)
 /target/
 

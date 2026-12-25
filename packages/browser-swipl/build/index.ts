@@ -3,9 +3,16 @@
  * its module, its VMs' worker, and its files (`npm run build:swipl`), the
  * same files SWI-Prolog VMs load in Node.
  */
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
-import { SWIPL_DIR, SWIPL_FILES, SWIPL_WORKER } from "@dp-wasm/browser-swipl";
+import {
+  SWIPL_DIR,
+  SWIPL_FILES,
+  SWIPL_LANGUAGE_DIR,
+  SWIPL_LANGUAGE_FILES,
+  SWIPL_WORKER,
+} from "@dp-wasm/browser-swipl";
 import { type BrowserRuntimeBuild, MEDIA_TYPES, type SandboxFile } from "@dp-wasm/browser/build";
 import { SWIPL_RUNTIME, verifySwiplEngine } from "@dp-wasm/runtime-swipl";
 
@@ -40,6 +47,28 @@ export function swiplBrowserRuntime(): BrowserRuntimeBuild {
       const [[, wasm], [, data]] = files;
       await verifySwiplEngine(wasm.bytes, data.bytes);
       return files;
+    },
+    // Graders don't depend on them. The manual is there after `npm run build:manual`.
+    async languageFiles() {
+      const { runtime, manual, manualLicense } = SWIPL_LANGUAGE_FILES;
+      const file = async (name: string, from: URL, type: string) =>
+        [SWIPL_LANGUAGE_DIR + name, { type, bytes: await readFile(from) }] satisfies [
+          string,
+          SandboxFile,
+        ];
+      return Promise.all([
+        file(runtime, new URL(runtime, dist), "application/octet-stream"),
+        ...(existsSync(new URL(manual, dist))
+          ? [
+              file(manual, new URL(manual, dist), "application/octet-stream"),
+              file(
+                manualLicense,
+                new URL("../prolog/vendor/manual/LICENSE.txt", dist),
+                "text/plain",
+              ),
+            ]
+          : []),
+      ]);
     },
   };
 }

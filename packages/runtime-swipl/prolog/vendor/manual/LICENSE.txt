@@ -1,0 +1,10 @@
+manual.pl, which `npm run build:manual` generates, and manual.qlf, compiled from
+it, hold excerpts from the SWI-Prolog Reference Manual and the manuals of its
+packages, by Jan Wielemaker and others, https://www.swi-prolog.org/.
+
+Licensed under the Creative Commons Attribution-ShareAlike 3.0 Unported
+License. To view a copy of this license, visit
+https://creativecommons.org/licenses/by-sa/3.0/.
+
+Changes: only the descriptions of predicates were kept, as plain text, and long
+ones were cut. The result is under the same license.

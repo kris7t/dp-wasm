@@ -8,4 +8,15 @@ import { runnerTestConfig } from "../browser/test/browser/config.ts";
 export default runnerTestConfig({
   root: new URL(".", import.meta.url),
   runtimes: [swiplBrowserRuntime()],
+  // The editor's.
+  dependencies: [
+    "@codemirror/autocomplete",
+    "@codemirror/commands",
+    "@codemirror/language",
+    "@codemirror/lint",
+    "@codemirror/state",
+    "@codemirror/view",
+    "codemirror",
+    "codemirror-lang-prolog",
+  ],
 });

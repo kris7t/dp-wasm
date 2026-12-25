@@ -39,6 +39,17 @@ COPY packages/runtime-popcorn/elixir/language language
 RUN MIX_ENV=language mix popcorn.cook --out-dir /src/bundle-language \
     && find /src/bundle-language \( -name '*.br' -o -name '*.gz' \) -delete
 
+# ---- Extract the editor's excerpts of the SWI-Prolog manual ----
+# From the official image of the engine's version, built from the same commit:
+# swipl-wasm leaves the manual out. Update it with swipl-wasm; the build
+# refuses a manual of another version. `npm run build:manual` exports this stage.
+FROM swipl:10.1.21@sha256:5cc79c913b60dffe0ad42bdc794880acd7c1a25b28b98745013a1fff071a6bb8 AS swipl-manual-build
+COPY packages/runtime-swipl/scripts/extract-manual.pl /src/
+RUN mkdir /manual && swipl /src/extract-manual.pl > /manual/manual.pl
+
+FROM scratch AS swipl-manual
+COPY --from=swipl-manual-build /manual /
+
 # ---- Build the TypeScript packages ----
 FROM node:26.13.1-trixie-slim AS build
 WORKDIR /app
@@ -56,12 +67,14 @@ RUN npm ci && npm run build
 # the image bundles run in them.
 FROM build AS build-sandbox
 COPY --from=bundle-language /src/bundle-language packages/runtime-popcorn/bundle-language
-RUN npm run build:sandbox -- /sandbox
+COPY --from=swipl-manual / packages/runtime-swipl/prolog/vendor/manual
+RUN node packages/runtime-swipl/scripts/prepare-manual.mjs && npm run build:sandbox -- /sandbox
 COPY LICENSE /sandbox/LICENSE
 COPY --from=bundle-language /src/elixir/deps/popcorn/LICENSE /sandbox/licenses/popcorn.txt
 COPY --from=bundle-language /src/elixir/deps/elixir_sense/LICENSE /sandbox/licenses/elixir_sense.txt
 COPY --from=bundle-language /src/elixir/deps/toxic2/LICENSE /sandbox/licenses/toxic2.txt
 RUN cp node_modules/swipl-wasm/LICENSE.txt /sandbox/licenses/swipl-wasm.txt \
+    && cp packages/runtime-swipl/prolog/vendor/manual/LICENSE.txt /sandbox/licenses/swipl-manual.txt \
     && cp node_modules/zod/LICENSE /sandbox/licenses/zod.txt
 
 # ---- The sandbox files alone, to export with --output (not part of the image) ----

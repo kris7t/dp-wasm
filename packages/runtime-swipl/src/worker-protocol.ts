@@ -8,6 +8,11 @@ export const WorkerBoot = z.strictObject({
     wasm: Bytes,
     data: Bytes,
     runtime: Bytes,
+    /**
+     * Makes this the editor's language VM, whose `runtime` is `language.qlf`,
+     * with `manual.qlf` if it was built.
+     */
+    language: z.strictObject({ manual: Bytes.nullable() }).optional(),
   }),
 });
 export type SwiplWorkerAssets = z.infer<typeof WorkerBoot>["assets"];
@@ -19,6 +24,11 @@ export const GraderCode = SourceFileSchema.extend({
 export const GraderFiles = z.strictObject({ artifact: Bytes, modules: z.array(Bytes) });
 export type GraderFiles = z.infer<typeof GraderFiles>;
 export const RunCase = GraderFiles.extend({ test: z.int().nonnegative() });
+
+export const LanguageReplySchema = z.union([
+  z.strictObject({ ok: z.literal(true), value: z.unknown() }),
+  z.strictObject({ ok: z.literal(false), error: z.string() }),
+]);
 
 export const Status = z.union([
   z.strictObject({ ok: z.literal(true) }),

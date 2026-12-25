@@ -14,6 +14,7 @@ export default runnerTestConfig({
   dependencies: [
     "@codemirror/autocomplete",
     "@codemirror/commands",
+    "@codemirror/language",
     "@codemirror/lint",
     "@codemirror/state",
     "@codemirror/view",

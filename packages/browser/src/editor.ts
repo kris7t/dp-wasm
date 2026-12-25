@@ -9,12 +9,13 @@
  */
 import {
   autocompletion,
+  completeAnyWord,
   type Completion,
   type CompletionContext,
   type CompletionResult,
 } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
-import type { LanguageSupport } from "@codemirror/language";
+import { type LanguageSupport, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, linter } from "@codemirror/lint";
 import { EditorState, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
@@ -42,7 +43,12 @@ export interface EditorLanguage {
   /** What is before the position while a name is typed, to complete it. */
   word: RegExp;
   /** What else before the position asks for completions, such as a `.`. */
-  trigger: RegExp;
+  trigger?: RegExp;
+  /**
+   * Whether to offer the words of the text, too, for what the language VM
+   * doesn't: Prolog's variables, and predicates after a quote left open.
+   */
+  words?: boolean;
 }
 
 export interface EditorOptions {
@@ -105,10 +111,15 @@ function completions(host: LanguageClient, language: EditorLanguage) {
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
     const word = context.matchBefore(language.word);
     const typed = word !== null && word.from < word.to;
-    if (!typed && !context.explicit && context.matchBefore(language.trigger) === null) return null;
+    const triggered = language.trigger && context.matchBefore(language.trigger) !== null;
+    if (!typed && !context.explicit && !triggered) return null;
     const { doc } = context.state;
     const found = await host.complete(doc.toString(), ...position(doc, context.pos));
-    if (found.length === 0 || context.aborted) return null;
+    if (context.aborted) return null;
+    const offered = new Set(found.map(({ label }) => label));
+    const inText = language.words ? await completeAnyWord(context) : null;
+    const words = (inText?.options ?? []).filter(({ label }) => !offered.has(label));
+    if (found.length === 0 && words.length === 0) return null;
     // A name's sigil (`@`, `:`) may or may not be part of the names offered.
     let from = word?.from ?? context.pos;
     const sigil = /^[^\p{L}\d_]/u.exec(word?.text ?? "")?.[0];
@@ -116,13 +127,16 @@ function completions(host: LanguageClient, language: EditorLanguage) {
       from += sigil.length;
     return {
       from,
-      options: found.map(({ label, kind, detail, doc }): Completion => ({
-        label,
-        type: ICONS[kind],
-        ...(detail !== "" && { detail }),
-        ...(doc !== "" && { info: () => element("div", "cm-dp-doc", doc) }),
-        boost: label.startsWith("__") ? -50 : kind === "variable" ? 10 : 0,
-      })),
+      options: [
+        ...found.map(({ label, kind, detail, doc }): Completion => ({
+          label,
+          type: ICONS[kind],
+          ...(detail !== "" && { detail }),
+          ...(doc !== "" && { info: () => element("div", "cm-dp-doc", doc) }),
+          boost: label.startsWith("__") ? -50 : kind === "variable" ? 10 : 0,
+        })),
+        ...words,
+      ],
       validFor: /^[@:]?[\p{L}\d_]*[?!]?$/u,
     };
   };
@@ -131,6 +145,7 @@ function completions(host: LanguageClient, language: EditorLanguage) {
 function hover(host: LanguageClient) {
   return hoverTooltip(async (view, pos): Promise<Tooltip | null> => {
     const { doc } = view.state;
+    if (syntaxTree(view.state).resolveInner(pos).name.endsWith("Comment")) return null;
     const found = await host.hover(doc.toString(), ...position(doc, pos));
     if (found === null || found.items.length === 0 || view.state.doc !== doc) return null;
     const dom = element(

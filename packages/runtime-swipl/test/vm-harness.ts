@@ -44,7 +44,7 @@ export async function installLibrary(
   module: initialize.SWIPLModule,
   name = "grader",
 ): Promise<void> {
-  module.FS.mkdir("/dp");
+  module.FS.mkdirTree("/dp");
   module.FS.writeFile(
     "/dp/" + name + ".qlf",
     await readFile(new URL("../dist/" + name + ".qlf", import.meta.url)),

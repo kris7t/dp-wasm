@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 import { cookRuntime } from "../src/qlf.ts";
 import { SwiplWasm, verifySwiplEngine } from "../src/wasm.ts";
+import { prepareManual } from "./prepare-manual.mjs";
 
 import {
   MAX_PAGES,
@@ -123,13 +124,15 @@ await verifySwiplEngine(patched, data);
 const runtime = await SwiplWasm.compile(patched, data);
 const library = new URL("../prolog/lib/", import.meta.url);
 const files = (await readdir(library)).filter((name) => name.endsWith(".pl")).sort();
-const sources = await Promise.all(
-  files.map(async (fileName) => ({
-    fileName,
-    source: await readFile(new URL(fileName, library), "utf8"),
-  })),
-);
-for (const entry of ["student_bridge", "grader"]) {
+const read = async (fileName, dir) => ({
+  fileName,
+  source: await readFile(new URL(fileName, dir), "utf8"),
+});
+const sources = await Promise.all(files.map((fileName) => read(fileName, library)));
+for (const entry of ["student_bridge", "grader", "language"]) {
   const qlf = await cookRuntime(runtime, initialize, entry, sources);
   await writeFile(new URL(entry + ".qlf", outDir), qlf);
 }
+
+// If it was extracted (`npm run build:manual`).
+await prepareManual(runtime);

@@ -21,6 +21,8 @@ import {
   type GraderCode,
   type GraderHost,
   type GraderRun,
+  type LanguageReply,
+  type LanguageRequest,
   type Outcome,
   type Recycled,
   type RuntimeAdapter,
@@ -80,7 +82,8 @@ export class SwiplRuntime implements RuntimeAdapter {
   }
 }
 
-class SwiplVm implements Vm {
+/** @internal Use `SwiplRuntime` or `bootSwiplLanguage`. */
+export class SwiplVm implements Vm {
   readonly runtime = SWIPL_RUNTIME.id;
   readonly exited: Promise<VmExit>;
   readonly #finish: (exit: VmExit) => void;
@@ -88,13 +91,17 @@ class SwiplVm implements Vm {
   #workerStopped: Promise<void> | undefined;
   readonly #output: OutputCapture;
   readonly #options: VmOptions;
-  readonly #hooks: SwiplRuntimeOptions;
+  readonly #hooks: Omit<SwiplRuntimeOptions, "loadAssets">;
   readonly #assets: wire.SwiplWorkerAssets;
   #exit: VmExit | undefined;
   #studentBudget: ExecutionBudget | undefined;
   #grader: GraderHost | undefined;
 
-  constructor(hooks: SwiplRuntimeOptions, options: VmOptions, assets: wire.SwiplWorkerAssets) {
+  constructor(
+    hooks: Omit<SwiplRuntimeOptions, "loadAssets">,
+    options: VmOptions,
+    assets: wire.SwiplWorkerAssets,
+  ) {
     this.#hooks = hooks;
     this.#options = options;
     this.#assets = assets;
@@ -318,6 +325,16 @@ class SwiplVm implements Vm {
     } finally {
       this.#grader = undefined;
     }
+  }
+
+  /**
+   * Answers a request of the editor's, in a VM booted for that. What it
+   * prints is dropped, so that it doesn't add up.
+   */
+  async language(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>> {
+    const reply = await this.#request("language", request, wire.LanguageReplySchema, timeoutMs);
+    this.#output.take();
+    return reply;
   }
 
   async recycle(reset: boolean, timeoutMs: number): Promise<Outcome<Recycled>> {

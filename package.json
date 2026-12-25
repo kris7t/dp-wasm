@@ -15,6 +15,7 @@
     "build:bundle": "npm run build:bundle -w @dp-wasm/runtime-popcorn",
     "build:bundle:language": "npm run build:bundle:language -w @dp-wasm/runtime-popcorn",
     "build:bundle:test": "npm run build:bundle:test -w @dp-wasm/runtime-popcorn",
+    "build:manual": "docker build --target swipl-manual --output packages/runtime-swipl/prolog/vendor/manual . && npm run build:swipl",
     "build:sandbox": "node --conditions=source packages/cli/scripts/build-sandbox.ts",
     "build:swipl": "node packages/runtime-swipl/scripts/prepare-wasm.mjs",
     "clean": "tsc -b --clean",

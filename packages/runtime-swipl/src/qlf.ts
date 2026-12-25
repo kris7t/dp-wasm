@@ -16,7 +16,7 @@ export function writeBuildFile(
 export async function cookRuntime(
   runtime: SwiplWasm,
   initialize: SwiplFactory<SwiplWorkerModule>,
-  entry: "student_bridge" | "grader",
+  entry: string,
   library: readonly SourceFile[],
 ): Promise<Uint8Array> {
   const diagnostics: string[] = [];

@@ -27,6 +27,7 @@ async function replay(exchanges: Exchange[], result: unknown[] = ["passed"]) {
     stopGrader() {
       stops++;
     },
+    answerLanguage: unused,
     compileBuild: unused,
     compileSubmission: unused,
     loadSubmission: unused,

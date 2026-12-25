@@ -5,6 +5,7 @@ import {
   EndTestReply,
   fitOutput,
   graderArtifactSize,
+  LanguageRequest,
   MAX_TEXT,
   messagePortChannel,
   RejectReplyReply,
@@ -16,6 +17,7 @@ import {
   type GraderCode,
   type GraderHost,
   type GraderRun,
+  type LanguageReply,
   type SourceFile,
   type VmOptions,
   type VmOutputChunk,
@@ -33,6 +35,10 @@ import * as wire from "./worker-protocol.ts";
 const codec = new TextEncoder();
 const text = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOAD_REPLY = MAX_TEXT * 12 + 128;
+/** Largest reply of a language VM: completions with their documentation. */
+const MAX_LANGUAGE_REPLY = 8 * 1024 * 1024;
+/** Grading asks one thing at a time; the editor, several, which are answered in turn. */
+const MAX_REQUESTS = 64;
 const GRADER_SOURCE = "/dp/compiled_grader.pl";
 const GRADER_QLF = "/dp/compiled_grader.qlf";
 const GraderCodeSchema = wire.GraderCode;
@@ -43,7 +49,9 @@ export function serveSwiplWorker(
   port: MessagePort,
   initialize: SwiplFactory<SwiplWorkerModule>,
 ): void {
-  const peer = new RpcPeer(messagePortChannel(port), { maxIncomingRequests: 1 });
+  const peer = new RpcPeer(messagePortChannel(port), {
+    maxIncomingRequests: MAX_REQUESTS,
+  });
   let vm: WorkerVm | undefined;
   const current = () => {
     if (vm === undefined) throw new Error("SWI-Prolog worker has not booted");
@@ -65,7 +73,8 @@ export function serveSwiplWorker(
       },
     });
     vm = new WorkerVm(guest.module, guest.bridge, guest.flushOutput, output, options);
-    vm.install(assets.runtime);
+    if (assets.language === undefined) vm.install(assets.runtime);
+    else vm.installLanguage(assets.runtime, assets.language.manual);
     guest.flushOutput();
     return null;
   });
@@ -80,6 +89,7 @@ export function serveSwiplWorker(
     const { test, ...files } = wire.RunCase.parse(params);
     return current().runGrader(files, test, graderHost(peer));
   });
+  peer.handle("language", (params) => current().language(LanguageRequest.parse(params)));
   peer.handle("recycle", () => {
     current().recycle();
     return null;
@@ -126,6 +136,29 @@ class WorkerVm {
           "working_directory(_, '/grader'), use_module('/dp/grader.qlf', []).";
     if (this.module.prolog.call(entry) !== true)
       throw new Error("Could not load the SWI-Prolog stub");
+  }
+
+  /** The editor's language VM: it reads the student's source, and never loads it. */
+  installLanguage(runtime: Uint8Array, manual: Uint8Array | null): void {
+    this.module.FS.mkdirTree("/dp");
+    this.module.FS.mkdirTree(rootOf("student"));
+    writeBuildFile(this.module.FS, "/dp/language.qlf", runtime);
+    if (manual !== null) writeBuildFile(this.module.FS, "/dp/manual.qlf", manual);
+    const entry =
+      (manual === null ? "" : "use_module('/dp/manual.qlf', []), ") +
+      "use_module('/dp/language.qlf', []).";
+    if (this.module.prolog.call(entry) !== true)
+      throw new Error("Could not load the SWI-Prolog language support");
+  }
+
+  language(request: LanguageRequest): LanguageReply {
+    try {
+      return answerLanguage(this.bridge, request);
+    } finally {
+      this.flush();
+      // What the VM prints is dropped, so that it doesn't add up.
+      this.output.reset();
+    }
   }
 
   compile(file: SourceFile): CompileOutcome {
@@ -322,6 +355,27 @@ class WorkerVm {
     if (root === "/grader") writeBuildFile(this.module.FS, path, file.source);
     else this.module.FS.writeFile(path, file.source);
     return path;
+  }
+}
+
+/** The language module's answer (see `prolog/lib/language.pl`). */
+export function answerLanguage(bridge: SwiplBridgeModule, request: LanguageRequest): LanguageReply {
+  switch (request.op) {
+    // Completions and hovers show the arguments.
+    case "signature":
+      return { ok: true, value: null };
+    case "format":
+      return { ok: false, error: "There is no formatter for Prolog." };
+    case "check":
+      return ask(["check", request.source]);
+    default:
+      return ask([request.op, request.source, request.line, request.column]);
+  }
+
+  function ask(message: unknown): LanguageReply {
+    return wire.LanguageReplySchema.parse(
+      decode(bridge.answerLanguage(encode(message), MAX_LANGUAGE_REPLY)),
+    );
   }
 }
 

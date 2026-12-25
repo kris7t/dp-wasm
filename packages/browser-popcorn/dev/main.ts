@@ -1,10 +1,13 @@
-/** The page, as an LMS's would be: keeps the text, and shows results. */
+/**
+ * The page, as an LMS's would be: keeps the text, and shows results. For
+ * Elixir, or Prolog with `?language=prolog`.
+ */
 import { BrowserRunner, loadGradingPackage, loadSandboxAssets } from "@dp-wasm/browser";
 import { openEditor } from "@dp-wasm/browser/editor";
 import { elixir } from "@dp-wasm/browser-popcorn/editor";
+import { prolog } from "@dp-wasm/browser-swipl/editor";
 
-const SAVED = "dp-wasm-dev-source";
-const TEMPLATE = `defmodule Solution do
+const ELIXIR = `defmodule Solution do
   @doc "The nth Fibonacci number."
   def fib(n) do
     n
@@ -15,6 +18,17 @@ const TEMPLATE = `defmodule Solution do
   end
 end
 `;
+const PROLOG = `%! fib(+N, -F) is semidet.
+%  F is the Nth Fibonacci number.
+fib(N, F) :-
+    F = N.
+`;
+
+const { name, language, template } =
+  new URLSearchParams(location.search).get("language") === "prolog"
+    ? { name: "prolog", language: prolog, template: PROLOG }
+    : { name: "elixir", language: elixir, template: ELIXIR };
+const SAVED = `dp-wasm-dev-source-${name}`;
 
 const find = (id: string) => {
   const found = document.getElementById(id);
@@ -26,13 +40,13 @@ const results = find("results");
 
 const [sandbox, assignment] = await Promise.all([
   loadSandboxAssets(new URL("/dp-wasm/manifest.json", location.href), { language: true }),
-  loadGradingPackage(new URL("/test-packages/elixir/fib/manifest.json", location.href)),
+  loadGradingPackage(new URL(`/test-packages/${name}/fib/manifest.json`, location.href)),
 ]);
 const runner = new BrowserRunner({ sandbox });
 const editor = openEditor({
   parent: find("editor"),
-  source: localStorage.getItem(SAVED) ?? TEMPLATE,
-  language: elixir,
+  source: localStorage.getItem(SAVED) ?? template,
+  language,
   runner,
   onChange: (source) => {
     localStorage.setItem(SAVED, source);

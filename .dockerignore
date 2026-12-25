@@ -9,3 +9,4 @@ packages/runtime-popcorn/elixir/deps
 .git
 examples
 target
+packages/runtime-swipl/prolog/vendor/manual/manual.pl

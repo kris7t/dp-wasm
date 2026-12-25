@@ -1,5 +1,6 @@
 /** Fixed SWI-Prolog entry points for the in-memory bridge. */
 export interface SwiplBridgeModule {
+  answerLanguage(request: Uint8Array, limit: number): Uint8Array;
   compileBuild(input: Uint8Array, limit: number): Uint8Array;
   compileSubmission(path: Uint8Array, limit: number): Uint8Array;
   loadSubmission(input: Uint8Array, limit: number): Uint8Array;
@@ -138,6 +139,7 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
   }
 
   return {
+    answerLanguage: (request, limit) => exchange("dp_swipl_language", "answer", request, limit),
     compileBuild: (input, limit) =>
       exchange("dp_prolog_grader_compiler", "compile_build", input, limit),
     compileSubmission: (path, limit) =>

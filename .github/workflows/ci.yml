@@ -34,6 +34,8 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
+      - name: Extract the SWI-Prolog manual
+        run: npm run build:manual
       - name: Unit tests
         run: npm test
 
@@ -108,8 +110,8 @@ jobs:
         run: npm run build:bundle
       - name: Cook the language bundle
         run: npm run build:bundle:language
-      - name: Prepare SWI-Prolog
-        run: npm run build:swipl
+      - name: Prepare SWI-Prolog and its manual
+        run: npm run build:manual
       - name: Bundle the examples' public graders
         run: |
           for example in elixir/fib prolog/fib; do
@@ -124,6 +126,7 @@ jobs:
             packages/runtime-popcorn/bundle-language/
             packages/runtime-swipl/dist/*.qlf
             packages/runtime-swipl/dist/*.wasm
+            packages/runtime-swipl/prolog/vendor/manual/manual.pl
             test-packages/
           if-no-files-found: error
           retention-days: 1

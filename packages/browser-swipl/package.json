@@ -10,6 +10,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./editor": {
+      "source": "./src/editor.ts",
+      "types": "./dist/editor.d.ts",
+      "default": "./dist/editor.js"
+    },
     "./build": {
       "source": "./build/index.ts",
       "types": "./dist/build/index.d.ts",
@@ -20,9 +25,11 @@
     "dist"
   ],
   "dependencies": {
+    "@codemirror/language": "^6.13.1",
     "@dp-wasm/browser": "0.0.0",
     "@dp-wasm/core": "0.0.0",
     "@dp-wasm/runtime-swipl": "0.0.0",
+    "codemirror-lang-prolog": "^0.1.0",
     "swipl-wasm": "8.3.1"
   }
 }

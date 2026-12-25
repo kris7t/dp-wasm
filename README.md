@@ -185,14 +185,15 @@ frame's script, and `worker-src blob:`.
 ### Editing in the browser
 
 The page can also open an editor, with completion, documentation, signatures,
-compile errors and formatting (Shift+Alt+F) for Elixir. This is a prototype:
+compile errors and formatting (Shift+Alt+F) for Elixir, and completion,
+documentation, syntax errors and warnings for Prolog. This is a prototype:
 
 ```ts
 import { openEditor } from "@dp-wasm/browser/editor";
-import { elixir } from "@dp-wasm/browser-popcorn/editor";
+import { elixir } from "@dp-wasm/browser-popcorn/editor"; // or prolog from browser-swipl/editor
 
 const sandbox = await loadSandboxAssets(new URL("/sandbox/manifest.json", location.href), {
-  language: true, // larger: a second Elixir bundle, with documentation
+  language: true, // larger: a second Elixir bundle and SWI-Prolog's manual, with documentation
 });
 const runner = new BrowserRunner({ sandbox });
 const editor = openEditor({
@@ -208,7 +209,10 @@ const result = await runner.grade(fib, "submission", editor.source());
 The editor runs in the page, and what it knows of the language comes from a VM
 in the runner's frame. Cook the language bundle with `npm run
 build:bundle:language` before building the sandbox files; the editor only
-highlights without it. `npm run dev:editor` serves a page to try it on.
+highlights Elixir without it. Prolog's files come with `npm run build:swipl`, but the
+manual's text and argument names need `npm run build:manual`, which needs Docker.
+`npm run dev:editor` serves a page to try the editor on, for Prolog with
+`?language=prolog`.
 
 ## Development
 
@@ -228,6 +232,7 @@ npm run test:browser       # grades with Popcorn and SWI-Prolog in headless Chro
 npm run build:sandbox      # builds the in-browser runner's sandbox files into dist/sandbox
 npm run build:bundle:language  # cooks packages/runtime-popcorn/bundle-language with ElixirSense, for the editor
 npm run dev:editor         # serves a page with the editor (needs both bundles)
+npm run build:manual       # extracts the SWI-Prolog manual for the editor (needs Docker)
 npm run build:bundle:test  # cooks packages/runtime-popcorn/bundle-test with StreamData and the ExUnit runner
 npm run test:elixir        # runs the ExUnit files in a Popcorn VM from the test bundle
 npm run format             # Prettier
@@ -262,3 +267,7 @@ make each layer mandatory.
 ## License
 
 Copyright 2026 Kristóf Marussy. Licensed under the [Apache License 2.0](LICENSE).
+
+The excerpts from the SWI-Prolog manual that `npm run build:manual` makes for the
+editor are by Jan Wielemaker and others, under
+[CC BY-SA 3.0](packages/runtime-swipl/prolog/vendor/manual/LICENSE.txt).

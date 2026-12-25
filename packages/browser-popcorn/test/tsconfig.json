@@ -19,6 +19,8 @@
   "references": [
     { "path": ".." },
     { "path": "../build" },
+    { "path": "../../browser-swipl" },
+    { "path": "../../browser-swipl/build" },
     { "path": "../../browser/build" },
     { "path": "../../browser" },
     { "path": "../../node" },
