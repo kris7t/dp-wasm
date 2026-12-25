@@ -4,6 +4,7 @@
  * for one), so the editor checks each reply with these schemas, which cut
  * texts to size, and shows the texts as nothing but text.
  */
+import { Severity, SourcePosition } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { MAX_DIAGNOSTICS, MAX_TEXT } from "./bounds.ts";
@@ -22,13 +23,6 @@ const list = <T extends z.ZodType>(item: T, max: number) =>
     .array(z.unknown())
     .transform((items) => items.slice(0, max))
     .pipe(z.array(item));
-
-/** Lines count from 1; columns from 0, in UTF-16 code units. */
-const SourcePosition = z.strictObject({
-  line: z.int().positive(),
-  column: z.int().nonnegative(),
-});
-export type SourcePosition = z.infer<typeof SourcePosition>;
 
 const at = { source: z.string(), line: z.int().positive(), column: z.int().nonnegative() };
 
@@ -93,7 +87,7 @@ export type SignatureHelp = z.infer<typeof SignatureHelp>;
 export const FormattedSource = z.string();
 
 const LanguageDiagnostic = z.strictObject({
-  severity: z.enum(["error", "warning", "info", "hint"]).catch("info"),
+  severity: Severity.catch("info"),
   message: text(MAX_TEXT),
   from: SourcePosition,
   to: SourcePosition.nullable(),

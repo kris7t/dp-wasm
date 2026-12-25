@@ -16,7 +16,7 @@ import {
 } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
 import { type LanguageSupport, syntaxTree } from "@codemirror/language";
-import { type Diagnostic, linter } from "@codemirror/lint";
+import { type Diagnostic, forceLinting, linter } from "@codemirror/lint";
 import { EditorState, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   EditorView,
@@ -27,7 +27,8 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { Completions, SignatureHelp, SourcePosition } from "@dp-wasm/core";
+import type { Completions, SignatureHelp } from "@dp-wasm/core";
+import type { CompileDiagnostic, SourcePosition } from "@dp-wasm/model";
 import { basicSetup } from "codemirror";
 
 import type { LanguageClient } from "./language-client.ts";
@@ -71,6 +72,12 @@ export interface EditorOptions {
 export interface Editor {
   /** The text as it is now: the student's, to check as any submission. */
   source(): string;
+  /**
+   * Marks what grading `source` told of it (`compile.diagnostics` of the
+   * result), such as errors that only compiling finds, until the next change.
+   * Does nothing if the text has changed since.
+   */
+  showDiagnostics(source: string, diagnostics: readonly CompileDiagnostic[]): void;
   /** Removes the editor and its language VM. */
   close(): void;
 }
@@ -245,20 +252,45 @@ function signatures(host: LanguageClient) {
   return [shown, plugin, close];
 }
 
-function checker(host: LanguageClient, language: EditorLanguage) {
-  return linter(
-    async (view): Promise<Diagnostic[]> => {
-      const { doc } = view.state;
-      const found = await host.check(doc.toString(), language.fileName);
-      return found.map(({ severity, message, from, to }) => {
-        const start = offset(doc, from);
-        // To the end of the line, unless the compiler tells.
-        const end = to === null ? doc.lineAt(start).to : offset(doc, to);
-        return { from: Math.min(start, end), to: Math.max(start, end), severity, message };
-      });
-    },
-    { delay: CHECK_DELAY_MS },
-  );
+const setCompiled = StateEffect.define<readonly CompileDiagnostic[]>();
+/** What grading told of the text as it is now. */
+const compiled = StateField.define<readonly CompileDiagnostic[]>({
+  create: () => [],
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setCompiled)) return effect.value;
+    return transaction.docChanged ? [] : value;
+  },
+});
+
+/** Marks what grading told of the text, and what the language VM does, if any. */
+function checker(host: LanguageClient | undefined, language: EditorLanguage | undefined) {
+  const source = async ({ state }: EditorView): Promise<Diagnostic[]> => {
+    const { doc } = state;
+    const checked = host && language ? await host.check(doc.toString(), language.fileName) : [];
+    const marks = new Map<string, Diagnostic>();
+    for (const { severity = "error", message, from, to } of [
+      ...state.field(compiled),
+      ...checked,
+    ]) {
+      // The page shows those that aren't about one place.
+      if (from === undefined) continue;
+      const start = offset(doc, from);
+      // To the end of the line, unless the compiler tells.
+      const end = to ? offset(doc, to) : doc.lineAt(start).to;
+      const key = `${String(start)} ${message}`;
+      // Both can find the same.
+      if (marks.has(key)) continue;
+      marks.set(key, { from: Math.min(start, end), to: Math.max(start, end), severity, message });
+    }
+    return [...marks.values()];
+  };
+  return [
+    compiled,
+    linter(source, {
+      delay: CHECK_DELAY_MS,
+      needsRefresh: ({ startState, state }) => startState.field(compiled) !== state.field(compiled),
+    }),
+  ];
 }
 
 /** Replaces only what formatting changes, so that the cursor stays where it is. */
@@ -306,7 +338,6 @@ function intelligence(host: LanguageClient, language: EditorLanguage) {
     autocompletion({ override: [completions(host, language)], filterStrict: true }),
     hover(host),
     signatures(host),
-    checker(host, language),
     keymap.of([
       {
         key: "Shift-Alt-f",
@@ -344,6 +375,7 @@ export function openEditor(options: EditorOptions): Editor {
       doc: source,
       extensions: [
         language && host ? intelligence(host, language) : [],
+        checker(host, language),
         language?.support() ?? [],
         basicSetup,
         keymap.of([indentWithTab]),
@@ -358,6 +390,11 @@ export function openEditor(options: EditorOptions): Editor {
   });
   return {
     source: () => view.state.doc.toString(),
+    showDiagnostics: (source, diagnostics) => {
+      if (view.state.doc.toString() !== source) return;
+      view.dispatch({ effects: setCompiled.of(diagnostics) });
+      forceLinting(view);
+    },
     close: () => {
       if (timer !== undefined) changed();
       host?.stop();

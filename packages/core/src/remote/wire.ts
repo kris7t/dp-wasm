@@ -3,6 +3,7 @@
  * The client validates everything it receives with these: the serving side
  * (e.g. a sandbox host process) is in the untrusted zone.
  */
+import { CompileDiagnostic } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { MAX_TEXT } from "../bounds.ts";
@@ -79,7 +80,7 @@ export const Failure = z.strictObject({
 export const outcome = <T extends z.ZodType>(value: T) =>
   z.union([z.strictObject({ ok: z.literal(true), value }), Failure]);
 
-export const Diagnostics = z.array(z.string());
+export const Diagnostics = z.array(CompileDiagnostic);
 export const CompileOutcomeSchema = outcome(
   z.union([
     z.strictObject({

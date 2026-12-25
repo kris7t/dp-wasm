@@ -3,7 +3,7 @@
  * submission, a line per test that didn't fully pass. Text from the
  * submission, its grading and its path is escaped for the terminal.
  */
-import type { JobResult, TestResult } from "@dp-wasm/model";
+import type { CompileResult, JobResult, TestResult } from "@dp-wasm/model";
 
 import { forTerminal } from "./terminal.ts";
 
@@ -46,7 +46,7 @@ function notes(result: JobResult, plannedTests: number): string {
       ...count("error", "couldn't run"),
     ].join(", ");
   }
-  const reason = firstLine(result.error ?? result.compile.diagnostics[0] ?? "");
+  const reason = firstLine(result.error ?? compileReason(result.compile));
   if (result.status === "compile_error") {
     return `0 of ${String(plannedTests)} tests run: ${reason}`;
   }
@@ -111,6 +111,14 @@ export function needsReview(result: JobResult): boolean {
     result.status === "input_error" ||
     result.tests.some((t) => NOT_THE_SUBMISSIONS.has(t.status))
   );
+}
+
+/** As compilers write it, with columns from 1. */
+function compileReason({ diagnostics }: CompileResult): string {
+  const first = diagnostics.find(({ severity }) => severity === "error") ?? diagnostics[0];
+  if (first === undefined) return "";
+  const { from, message } = first;
+  return from ? `${String(from.line)}:${String(from.column + 1)}: ${message}` : message;
 }
 
 function firstLine(text: string): string {

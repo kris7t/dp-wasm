@@ -92,6 +92,27 @@ describe("editor for Prolog", () => {
     expect(await vm?.format("a(1,2).\nb(X Y).\n")).toBe(null);
   });
 
+  it("marks what only compiling finds, until the next change", async () => {
+    const source = "fib(0, Unused).\natom_length(a, b).\n";
+    const { editor, runner } = await open(source);
+    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused"]);
+    const path = await commands.bundleExample(EXAMPLE);
+    const fib = await loadGradingPackage(new URL(path, location.href));
+    const { status, compile } = await runner.grade(fib, "submission", source);
+    expect(status).toBe("compile_error");
+    editor.showDiagnostics("other text", compile.diagnostics);
+    editor.showDiagnostics(source, compile.diagnostics);
+    expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["atom_length(a, b)."]);
+    // Both find this one.
+    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused"]);
+    await commands.typeInEditor("% changed", ["ControlOrMeta+End"]);
+    const marked = () =>
+      [...document.body.children].some((child) =>
+        child.shadowRoot?.querySelector(".cm-lintRange-error"),
+      );
+    await expect.poll(marked, { timeout: 10_000 }).toBe(false);
+  });
+
   it("grades what is in the editor", async () => {
     const [source, path] = await Promise.all([
       commands.exampleSubmission(EXAMPLE, "good.pl"),

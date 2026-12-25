@@ -69,7 +69,10 @@ void describe(
     void it("reports compile errors without running graders", () => {
       const result = results.get("broken");
       assert.equal(result?.status, "compile_error");
-      assert.match(result.compile.diagnostics.join("\n"), /solution\.exs:3/);
+      assert.match(
+        result.compile.diagnostics.map(({ message }) => message).join("\n"),
+        /solution\.exs:3/,
+      );
       assert.deepEqual(result.tests, []);
     });
 
@@ -121,13 +124,15 @@ void describe(
         const result = await runJob(pool, jobSpec(assignment, mod ?? "", source ?? ""));
         assert.equal(result.status, "compile_error");
         assert.deepEqual(result.compile.diagnostics, [
-          `error: the submission defines ${mod ?? ""}, which is reserved: use a module name of its own`,
+          {
+            message: `error: the submission defines ${mod ?? ""}, which is reserved: use a module name of its own`,
+          },
         ]);
       }
     });
 
     void it("says what failed in a submission's compile-time code, and where", async () => {
-      for (const [name, source, diagnostics] of [
+      for (const [name, source, message] of [
         [
           "raises",
           'defmodule Helper do\n  def boom(x), do: raise(ArgumentError, "boom #{x}")\nend\n' +
@@ -142,7 +147,7 @@ void describe(
       ]) {
         const result = await runJob(pool, jobSpec(assignment, name ?? "", source ?? ""));
         assert.equal(result.status, "compile_error");
-        assert.deepEqual(result.compile.diagnostics, [diagnostics]);
+        assert.deepEqual(result.compile.diagnostics, [{ message }]);
       }
     });
 
@@ -271,7 +276,7 @@ void describe(
       const result = await limited(64_000);
       assert.equal(result.status, "graded");
       assert.equal(result.compile.diagnostics.length, 50);
-      assert.match(result.compile.diagnostics[0] ?? "", /variable "x" is unused/);
+      assert.match(result.compile.diagnostics[0]?.message ?? "", /variable "x" is unused/);
       const [big] = result.tests;
       // The submission's answer, so not one for review.
       assert.equal(big?.status, "crashed");
@@ -279,7 +284,9 @@ void describe(
 
       const tiny = await limited(1_000);
       assert.equal(tiny.status, "compile_error");
-      assert.deepEqual(tiny.compile.diagnostics, ["The compiled submission exceeds 1000 bytes."]);
+      assert.deepEqual(tiny.compile.diagnostics, [
+        { severity: "error", message: "The compiled submission exceeds 1000 bytes." },
+      ]);
     });
 
     void it("bounds compiled graders by their own limit, not the payload size", async () => {

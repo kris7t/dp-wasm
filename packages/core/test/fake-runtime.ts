@@ -14,6 +14,7 @@
  *   isn't reusable) if the runtime can't reset (`canReset`), or if the
  *   grader's test says so (`reset`).
  */
+import type { CompileDiagnostic } from "@dp-wasm/model";
 import type { Required } from "@dp-wasm/model";
 import {
   type Artifact,
@@ -187,21 +188,21 @@ export class FakeVm implements Vm {
   ): Promise<
     | Outcome<never>
     | Outcome<
-        | { ok: true; artifact: Uint8Array; diagnostics: string[] }
-        | { ok: false; diagnostics: string[] }
+        | { ok: true; artifact: Uint8Array; diagnostics: CompileDiagnostic[] }
+        | { ok: false; diagnostics: CompileDiagnostic[] }
       >
   > {
     if (source.includes("SYNTAX ERROR")) {
       this.#output.push(["stderr", "compiler stderr\n"]);
       return Promise.resolve({
         ok: true,
-        value: { ok: false, diagnostics: ["line 1: syntax error"] },
+        value: { ok: false, diagnostics: [{ message: "syntax error" }] },
       });
     }
     if (source.includes("COMPILE HANG")) return new Promise(() => undefined);
     return Promise.resolve({
       ok: true,
-      value: { ok: true, artifact: bytes(source), diagnostics: ["warning"] },
+      value: { ok: true, artifact: bytes(source), diagnostics: [{ message: "warning" }] },
     });
   }
 

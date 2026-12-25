@@ -220,7 +220,9 @@ void describe("SWI-Prolog in sandbox host processes", () => {
   void it("rejects a syntax error even when qcompile emits an artifact", async () => {
     const result = await grade("broken", "double( .\n" + solution);
     assert.equal(result.status, "compile_error");
-    assert.match(result.compile.diagnostics.join("\n"), /syntax error|end of clause/i);
+    const [error] = result.compile.diagnostics;
+    assert.match(error?.message ?? "", /syntax error/i);
+    assert.equal(error?.from?.line, 1);
     assert.deepEqual(result.tests, []);
   });
 

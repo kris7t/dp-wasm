@@ -225,7 +225,7 @@ void describe("sandbox lifecycle under determined", () => {
         assert.equal(events.filter((e) => e === "spawn").length, 1);
       } else if ("ignore" in script && script.ignore === "compile") {
         assert.equal(result.status, "compile_error");
-        assert.match(result.compile.diagnostics.join(" "), /timed out/);
+        assert.match(result.compile.diagnostics[0]?.message ?? "", /timed out/);
         assert.equal(result.durationMs, 255);
       } else {
         assert.equal(result.status, "infrastructure_error");

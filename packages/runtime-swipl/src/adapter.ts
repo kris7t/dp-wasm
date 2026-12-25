@@ -192,12 +192,12 @@ export class SwiplVm implements Vm {
     if (!result.ok) return result;
     const diagnostics = result.value.diagnostics
       .slice(0, MAX_DIAGNOSTICS)
-      .map((text) => truncate(text, MAX_TEXT));
+      .map((d) => ({ ...d, message: truncate(d.message, MAX_TEXT) }));
     if (!result.value.ok) return { ok: true, value: { ok: false, diagnostics } };
     if (result.value.artifact.byteLength > this.#options.artifactBytes) {
       return {
         ok: true,
-        value: { ok: false, diagnostics: ["The compiled submission exceeds the artifact limit."] },
+        value: { ok: false, diagnostics: [wire.ARTIFACT_LIMIT] },
       };
     }
     return { ok: true, value: { ...result.value, diagnostics } };

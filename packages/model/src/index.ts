@@ -17,11 +17,14 @@ export {
 export type { DeepReadonly, GraderSpec } from "./assignment.ts";
 export { Timeout } from "./duration.ts";
 export {
+  CompileDiagnostic,
   CompileResult,
   GraderSummary,
   JobResult,
   JobStatus,
   Required,
+  Severity,
+  SourcePosition,
   TestResult,
   TestStatus,
   Verdict,

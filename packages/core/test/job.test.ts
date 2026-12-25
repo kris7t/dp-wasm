@@ -144,7 +144,7 @@ void describe("runJob", () => {
 
     assert.equal(result.status, "graded");
     assert.deepEqual(result.isolation, { student: "vm", grader: "reset" });
-    assert.deepEqual(result.compile, { ok: true, diagnostics: ["warning"] });
+    assert.deepEqual(result.compile, { ok: true, diagnostics: [{ message: "warning" }] });
     assert.deepEqual(
       result.tests.map((t) => [t.grader, t.name, t.status, t.score, t.maxScore, t.calls]),
       [
@@ -330,7 +330,7 @@ void describe("runJob", () => {
     });
     const result = await runJob(provider, spec("SYNTAX ERROR", ["g"]));
     assert.equal(result.status, "compile_error");
-    assert.deepEqual(result.compile.diagnostics, ["line 1: syntax error"]);
+    assert.deepEqual(result.compile.diagnostics, [{ message: "syntax error" }]);
     assert.equal(result.compile.stderr, "compiler stderr\n");
     assert.equal(ran, false);
   });
@@ -339,7 +339,7 @@ void describe("runJob", () => {
     const { provider } = setup({});
     const result = await runJob(provider, spec("COMPILE HANG", ["g"], { compileTimeoutMs: 50 }));
     assert.equal(result.status, "compile_error");
-    assert.match(result.compile.diagnostics[0] ?? "", /timed out/);
+    assert.match(result.compile.diagnostics[0]?.message ?? "", /timed out/);
   });
 
   void it("rejects oversized submissions", async () => {

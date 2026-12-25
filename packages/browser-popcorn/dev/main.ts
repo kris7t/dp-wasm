@@ -59,7 +59,9 @@ run.addEventListener("click", () => {
     run.disabled = true;
     results.textContent = "Running…";
     try {
-      const result = await runner.grade(assignment, "submission", editor.source());
+      const source = editor.source();
+      const result = await runner.grade(assignment, "submission", source);
+      editor.showDiagnostics(source, result.compile.diagnostics);
       results.textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       results.textContent = String(error);

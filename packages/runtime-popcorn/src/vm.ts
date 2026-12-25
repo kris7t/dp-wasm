@@ -139,14 +139,14 @@ export class PopcornVm implements Vm {
     // Bounded here, so that the message to the coordinator is.
     const diagnostics = reply.value.diagnostics
       .slice(0, MAX_DIAGNOSTICS)
-      .map((d) => truncate(d, MAX_TEXT));
+      .map((text) => ({ message: truncate(text, MAX_TEXT) }));
     if (!reply.value.ok) return { ok: true, value: { ok: false, diagnostics } };
     const artifact = decodeBase64(reply.value.artifact, this.#artifactBytes);
     switch (artifact.kind) {
       case "too_large": {
         const limit = String(this.#artifactBytes);
-        const tooLarge = `The compiled submission exceeds ${limit} bytes.`;
-        return { ok: true, value: { ok: false, diagnostics: [tooLarge] } };
+        const message = `The compiled submission exceeds ${limit} bytes.`;
+        return { ok: true, value: { ok: false, diagnostics: [{ severity: "error", message }] } };
       }
       case "invalid":
         return protocolError("invalid base64");

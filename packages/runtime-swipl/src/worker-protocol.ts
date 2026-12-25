@@ -1,5 +1,5 @@
 import { Bytes, ReportedTest, SourceFileSchema, VmOptionsSchema } from "@dp-wasm/core";
-import { Timeout } from "@dp-wasm/model";
+import { CompileDiagnostic, Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 export const WorkerBoot = z.strictObject({
@@ -34,9 +34,14 @@ export const Status = z.union([
   z.strictObject({ ok: z.literal(true) }),
   z.strictObject({ ok: z.literal(false), error: z.string() }),
 ]);
+const Diagnostics = z.array(CompileDiagnostic);
+export const ARTIFACT_LIMIT: CompileDiagnostic = {
+  severity: "error",
+  message: "The compiled submission exceeds the artifact limit.",
+};
 export const CompileResult = z.union([
-  z.strictObject({ ok: z.literal(true), artifact: Bytes, diagnostics: z.array(z.string()) }),
-  z.strictObject({ ok: z.literal(false), diagnostics: z.array(z.string()) }),
+  z.strictObject({ ok: z.literal(true), artifact: Bytes, diagnostics: Diagnostics }),
+  z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
 ]);
 export const GraderBuild = z.union([
   GraderFiles.extend({ ok: z.literal(true), tests: z.array(ReportedTest) }),
@@ -49,8 +54,8 @@ export const GraderValidation = z.union([
 export const OutputChunk = z.tuple([z.enum(["stdout", "stderr"]), z.string()]);
 
 export const StudentCompile = z.union([
-  z.tuple([z.literal("ok"), z.string().min(1)]),
-  z.tuple([z.literal("error"), z.string()]),
+  z.tuple([z.literal("ok"), z.string().min(1), Diagnostics]),
+  z.tuple([z.literal("error"), Diagnostics]),
 ]);
 export const StudentLoad = z.union([
   z.tuple([z.literal("ok")]),

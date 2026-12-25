@@ -159,8 +159,11 @@ async function attempt(
       }
       // The caller may have read only the first `maxBytes + 1` bytes.
       if (new TextEncoder().encode(spec.source).byteLength > spec.maxBytes) {
-        const diagnostics = [`The submission exceeds the limit of ${String(spec.maxBytes)} bytes.`];
-        return { status: "compile_error", compile: { ok: false, diagnostics } };
+        const message = `The submission exceeds the limit of ${String(spec.maxBytes)} bytes.`;
+        return {
+          status: "compile_error",
+          compile: { ok: false, diagnostics: [{ severity: "error", message }] },
+        };
       }
 
       const compiled = await compile(leases, spec, jobDeadline);

@@ -6,6 +6,7 @@ import {
   fitOutput,
   graderArtifactSize,
   LanguageRequest,
+  MAX_DIAGNOSTICS,
   MAX_TEXT,
   messagePortChannel,
   RejectReplyReply,
@@ -35,6 +36,7 @@ import * as wire from "./worker-protocol.ts";
 const codec = new TextEncoder();
 const text = new TextDecoder("utf-8", { fatal: true });
 const MAX_LOAD_REPLY = MAX_TEXT * 12 + 128;
+const MAX_COMPILE_REPLY = (MAX_DIAGNOSTICS + 1) * (MAX_LOAD_REPLY + 128);
 /** Largest reply of a language VM: completions with their documentation. */
 const MAX_LANGUAGE_REPLY = 8 * 1024 * 1024;
 /** Grading asks one thing at a time; the editor, several, which are answered in turn. */
@@ -167,15 +169,15 @@ class WorkerVm {
       const fileName = file.fileName.endsWith(".pl") ? file.fileName : `${file.fileName}.pl`;
       const path = this.#writeSource("/submission", { ...file, fileName });
       const result = wire.StudentCompile.parse(
-        decode(this.bridge.compileSubmission(codec.encode(path), MAX_LOAD_REPLY)),
+        decode(this.bridge.compileSubmission(codec.encode(path), MAX_COMPILE_REPLY)),
       );
-      if (result[0] === "error") return { ok: false, diagnostics: [result[1]] };
+      if (result[0] === "error") return { ok: false, diagnostics: result[1] };
       const qlfPath = path.slice(0, -3) + ".qlf";
       const artifact = this.#packQlf(qlfPath, [fileName, result[1]]);
       if (artifact === undefined) {
-        return { ok: false, diagnostics: ["The compiled submission exceeds the artifact limit."] };
+        return { ok: false, diagnostics: [wire.ARTIFACT_LIMIT] };
       }
-      return { ok: true, artifact, diagnostics: [] };
+      return { ok: true, artifact, diagnostics: result[2] };
     } finally {
       this.flush();
     }

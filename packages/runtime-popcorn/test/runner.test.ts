@@ -114,11 +114,15 @@ void describe("dp_runner replies", () => {
             const built = await grader.vm.compileGrader(code, timeout);
             assert.ok(compiled.ok && built.ok);
             if (bytes.length <= artifactBytes) {
-              assert.deepEqual(compiled.value, { ok: true, artifact: bytes, diagnostics });
+              assert.deepEqual(compiled.value, {
+                ok: true,
+                artifact: bytes,
+                diagnostics: [{ message: "warning" }],
+              });
               assert.deepEqual(built.value, { ok: true, artifact: bytes, tests: [] });
             } else {
               assert.ok(!compiled.value.ok && !built.value.ok);
-              assert.match(compiled.value.diagnostics.join(), /exceeds/);
+              assert.match(compiled.value.diagnostics[0]?.message ?? "", /exceeds/);
               assert.match(built.value.error, /exceeds/);
             }
             assert.ok((await vm.load(empty, timeout, timeout)).ok);
@@ -217,7 +221,7 @@ void describe("dp_runner replies", () => {
     const compile = await vm.compile("s", "s.ex", timeout);
     assert.ok(compile.ok && !compile.value.ok);
     assert.equal(compile.value.diagnostics.length, MAX_DIAGNOSTICS);
-    assert.ok(compile.value.diagnostics.every((message) => message.length === MAX_TEXT));
+    assert.ok(compile.value.diagnostics.every(({ message }) => message.length === MAX_TEXT));
 
     popcorn.tryCall = grader.popcorn.tryCall = () =>
       Promise.resolve({ ok: true, data: { ok: false, error } });

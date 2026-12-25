@@ -15,9 +15,12 @@ counts them.
 */
 
 :- use_module(bridge_io, [parse_message/2]).
-:- use_module(library(apply), [exclude/3, foldl/4, maplist/3]).
+:- use_module(diagnostics,
+              [character_column/3, line/3, locate/5, position/4, problem_diagnostic/6,
+               token_at/5, variable_start/1, word_before/3]).
+:- use_module(library(apply), [exclude/3, maplist/3]).
 :- use_module(library(json), [json_write_dict/3]).
-:- use_module(library(lists), [append/3, last/2, member/2, nth1/3, reverse/2, same_length/2]).
+:- use_module(library(lists), [append/3, member/2, reverse/2, same_length/2]).
 :- use_module(library(operators), [pop_operators/1, push_operators/2]).
 :- use_module(library(prolog_xref),
               [xref_called/5, xref_clean/1, xref_defined/3, xref_op/2, xref_source/2]).
@@ -372,28 +375,11 @@ check(Source, Diagnostics) :-
     analyse(Source, File, Problems),
     findall(Diagnostic,
             ( member(Line-Message, Problems),
-              problem_diagnostic(Message, Line, Source, Lines, Diagnostic)
+              problem_diagnostic(warning, Message, Line, Source, Lines, Diagnostic)
             ),
             Reported),
     findall(Diagnostic, undefined(File, Problems, Lines, Diagnostic), Undefined),
     append(Reported, Undefined, Diagnostics).
-
-problem_diagnostic(error(syntax_error(What), file(_, _, _, Offset)), _, Source, _,
-                   Diagnostic) :-
-    !,
-    offset_position(Source, Offset, Position),
-    message_to_string(error(syntax_error(What), _), Text),
-    Diagnostic = _{severity: "error", message: Text, from: Position, to: null}.
-problem_diagnostic(singletons(_, Names), Line, _, Lines, Diagnostic) :-
-    !,
-    member(Name, Names),
-    locate(Lines, Line, Name, From, To),
-    format(string(Text), "Singleton variable: ~w", [Name]),
-    Diagnostic = _{severity: "warning", message: Text, from: From, to: To}.
-problem_diagnostic(Message, Line, _, _, Diagnostic) :-
-    message_to_string(Message, Text),
-    Diagnostic = _{severity: "warning", message: Text,
-                   from: _{line: Line, column: 0}, to: null}.
 
 undefined(File, Problems, Lines, Diagnostic) :-
     findall(Line-(Name/Arity),
@@ -465,119 +451,6 @@ term_contents(Read, Read.term-Lines) :-
             ),
             Lines).
 
-
-                /*******************************
-                *           POSITIONS          *
-                *******************************/
-
-%!  locate(+Lines, +Line, +Name, -From, -To) is det.
-%
-%   The first token Name from Line on, or else that line.
-locate(Lines, Line, Name, From, To) :-
-    (   atom_length(Name, Length),
-        Length > 0,
-        nth1(Number, Lines, Text),
-        Number >= Line,
-        sub_string(Text, Start, Length, _, Found),
-        atom_string(Name, Found),
-        End is Start + Length,
-        token_at(Text, Start, Start, End, _)
-    ->  position(Number, Text, Start, From),
-        position(Number, Text, End, To)
-    ;   From = _{line: Line, column: 0},
-        To = null
-    ).
-
-line(Lines, Number, Line) :-
-    ( nth1(Number, Lines, Line0) -> Line = Line0 ; Line = "" ).
-
-%!  token_at(+Line, +Index, -From, -To, -Token) is semidet.
-%
-%   The word or the symbol-character atom the character at Index is in.
-token_at(Line, Index, From, To, Token) :-
-    string_codes(Line, Codes),
-    nth0_code(Index, Codes, Code),
-    member(Class, [word, symbol]),
-    in_class(Class, Code),
-    !,
-    same_class_before(Class, Codes, Index, From0),
-    same_class_after(Class, Codes, Index, To0),
-    From = From0,
-    To = To0,
-    Length is To - From,
-    sub_string(Line, From, Length, _, Token).
-
-nth0_code(Index, Codes, Code) :-
-    Number is Index + 1,
-    nth1(Number, Codes, Code),
-    !.
-
-in_class(word, Code) :- code_type(Code, prolog_identifier_continue).
-in_class(symbol, Code) :- code_type(Code, prolog_symbol).
-
-same_class_before(Class, Codes, Index, From) :-
-    (   Index > 0,
-        Previous is Index - 1,
-        nth0_code(Previous, Codes, Code),
-        in_class(Class, Code)
-    ->  same_class_before(Class, Codes, Previous, From)
-    ;   From = Index
-    ).
-
-same_class_after(Class, Codes, Index, To) :-
-    (   nth0_code(Index, Codes, Code),
-        in_class(Class, Code)
-    ->  Next is Index + 1,
-        same_class_after(Class, Codes, Next, To)
-    ;   To = Index
-    ).
-
-word_before(Line, Index, Word) :-
-    string_codes(Line, Codes),
-    same_class_before(word, Codes, Index, From),
-    Length is Index - From,
-    sub_string(Line, From, Length, _, Word).
-
-variable_start(Token) :-
-    sub_string(Token, 0, 1, _, First),
-    char_type(First, prolog_var_start).
-
-%!  character_column(+Line, +Column, -Index) is det.
-%
-%   Characters outside the BMP are two UTF-16 code units.
-character_column(Line, Column, Index) :-
-    string_codes(Line, Codes),
-    character_column(Codes, Column, 0, Index).
-
-character_column([Code|Codes], Column, Index0, Index) :-
-    units(Code, Units),
-    Column >= Units,
-    !,
-    Column1 is Column - Units,
-    Index1 is Index0 + 1,
-    character_column(Codes, Column1, Index1, Index).
-character_column(_, _, Index, Index).
-
-units(Code, Units) :- ( Code > 0xffff -> Units = 2 ; Units = 1 ).
-
-position(Number, Line, Index, _{line: Number, column: Column}) :-
-    sub_string(Line, 0, Index, _, Before),
-    string_codes(Before, Codes),
-    foldl(add_units, Codes, 0, Column).
-
-add_units(Code, Column0, Column) :-
-    units(Code, Units),
-    Column is Column0 + Units.
-
-offset_position(Source, Offset, Position) :-
-    string_length(Source, Length),
-    Offset1 is min(Offset, Length),
-    sub_string(Source, 0, Offset1, _, Before),
-    split_string(Before, "\n", "", Lines),
-    length(Lines, Number),
-    last(Lines, Line),
-    string_length(Line, Index),
-    position(Number, Line, Index, Position).
 
 first(Count, List, First) :-
     (   length(First, Count),

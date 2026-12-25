@@ -325,6 +325,78 @@ void describe("SWI-Prolog worker", () => {
     );
   }
 
+  async function diagnose(source: string) {
+    // Any output would fail: it has no handler.
+    const { ok, diagnostics } = await withWorker("student", async (peer) => {
+      return wire.CompileResult.parse(
+        await peer.request("compile", { fileName: "solution.pl", source }),
+      );
+    });
+    const lines = source.split("\n");
+    return {
+      ok,
+      // With what each marks.
+      diagnostics: diagnostics.map(({ severity, message, from, to }) => [
+        severity,
+        message,
+        from?.line,
+        from && to && lines[from.line - 1]?.slice(from.column, to.column),
+      ]),
+    };
+  }
+
+  void it("reports every error and warning, and where", async () => {
+    const source = [
+      "p('😀', Unused).",
+      "q(1).",
+      "r(1).",
+      "q(2).",
+      "atom_length(a, b).",
+      "s(X Y).",
+      ":- use_module(library(nosuch)).",
+      ":- fail.",
+    ];
+    const { ok, diagnostics } = await diagnose(source.join("\n"));
+    assert.equal(ok, false);
+    assert.deepEqual(
+      diagnostics.map(([severity, message, ...where]) => [
+        severity,
+        String(message).split("\n")[0],
+        ...where,
+      ]),
+      [
+        [
+          "error",
+          "'$record_clause'/4: No permission to modify static procedure atom_length/2",
+          5,
+          undefined,
+        ],
+        ["error", "Syntax error: Operator expected", 6, undefined],
+        ["error", "source_sink `library(nosuch)' does not exist", 7, undefined],
+        ["warning", "Singleton variable: Unused", 1, "Unused"],
+        ["warning", "Clauses of q/1 are not together in the source-file", 4, undefined],
+        ["warning", "Goal (directive) failed: use_module(library(nosuch))", 7, undefined],
+        ["warning", "Goal (directive) failed: fail", 8, undefined],
+      ],
+    );
+  });
+
+  void it("accepts a submission with warnings, and keeps errors after many", async () => {
+    const warned = await diagnose("p(Unused).\n");
+    assert.ok(warned.ok);
+    assert.deepEqual(warned.diagnostics, [["warning", "Singleton variable: Unused", 1, "Unused"]]);
+
+    const clauses = Array.from({ length: 60 }, (_, i) => `p${String(i)}(X).`);
+    const many = await diagnose([...clauses, "a b."].join("\n"));
+    assert.ok(!many.ok);
+    assert.equal(many.diagnostics.length, 50);
+    assert.deepEqual(many.diagnostics[0]?.slice(0, 3), [
+      "error",
+      "Syntax error: Operator expected",
+      61,
+    ]);
+  });
+
   void it("counts the submission header in the artifact limit and rejects malformed envelopes", async () => {
     const built = await compileSubmission();
     assert.ok(built.ok);
@@ -333,7 +405,7 @@ void describe("SWI-Prolog worker", () => {
     assert.ok((await compileSubmission(limit)).ok);
     const small = await compileSubmission(limit - 1);
     assert.ok(!small.ok);
-    assert.match(small.diagnostics.join(), /artifact limit/);
+    assert.match(small.diagnostics[0]?.message ?? "", /artifact limit/);
 
     await withWorker(
       "student",

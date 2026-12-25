@@ -1,3 +1,5 @@
+import type { CompileDiagnostic } from "@dp-wasm/model";
+
 import type { GraderHost, ReportedTest } from "./grader.ts";
 
 export type VmRole = "student" | "grader";
@@ -62,7 +64,8 @@ export interface Artifact {
 }
 
 export type CompileOutcome =
-  { ok: true; artifact: Artifact; diagnostics: string[] } | { ok: false; diagnostics: string[] };
+  | { ok: true; artifact: Artifact; diagnostics: CompileDiagnostic[] }
+  | { ok: false; diagnostics: CompileDiagnostic[] };
 
 /** How a grader ran a test; `error` if it failed. */
 export type GraderRun = { ok: true } | { ok: false; error: string };

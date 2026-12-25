@@ -5,31 +5,39 @@
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles, [save_snapshot/2, load_snapshot/2, clear_snapshots/0]).
+:- use_module(diagnostics, [problem_diagnostic/6]).
 :- use_module(library(assoc), [get_assoc/3]).
+:- use_module(library(lists), [member/2]).
 
-:- thread_local submission_module/1, cursor/2, loading/0, load_problem/1.
+:- thread_local submission_module/1, cursor/2, loading/2, load_problem/3.
 :- multifile user:message_hook/3.
 
+%!  compile_submission(+Source, -Output) is det.
+%
+%   Output has all errors and warnings of the loader: any error fails.
 compile_submission(Source, Output) :-
     absolute_file_name(Source, File, [access(read)]),
-    checked_load(qcompile(dp_submission:File, [imports([])]), Error),
-    (   Error == none
-    ->  file_module(File, Module),
+    checked_load(qcompile(dp_submission:File, [imports([])]), File, quiet, Problems),
+    diagnostics(File, Problems, Diagnostics),
+    (   memberchk(problem(error, _, _), Problems)
+    ->  Result = ["error", Diagnostics]
+    ;   file_module(File, Module),
         atom_string(Module, Name),
-        Result = ["ok", Name]
-    ;   Result = ["error", Error]
+        Result = ["ok", Name, Diagnostics]
     ),
     format_message(Result, Output).
 
 load_qlf(Input, Output) :-
     parse_message(Input, [File, ModuleName]),
     stop,
-    checked_load(load_files(dp_submission:File, [imports([])]), Error),
-    (   Error == none
-    ->  atom_string(Module, ModuleName),
+    checked_load(load_files(dp_submission:File, [imports([])]), File, print, Problems),
+    (   memberchk(problem(error, _, Error), Problems)
+    ->  message_to_string(Error, Text),
+        limit_text(Text, 10000, Bounded),
+        Result = ["error", Bounded]
+    ;   atom_string(Module, ModuleName),
         assertz(submission_module(Module)),
         Result = ["ok"]
-    ;   Result = ["error", Error]
     ),
     format_message(Result, Output).
 
@@ -45,35 +53,94 @@ file_module(File, Module) :-
     ;   Module = dp_submission
     ).
 
-checked_load(Goal, Error) :-
+%!  checked_load(:Goal, +File, +Mode, -Problems) is det.
+%
+%   Problems are the messages while Goal loads File, as
+%   problem(Severity, Line, Message), errors first. With Mode `quiet`, they
+%   aren't printed, too, which would count towards the output limit.
+checked_load(Goal, File, Mode, Problems) :-
     setup_call_cleanup(
-        assertz(loading, Ref),
-        (   ( catch(call(Goal), Exception, caught_load_error(Exception)) -> Succeeded = true
-            ; Succeeded = false
+        assertz(loading(File, Mode), Ref),
+        (   (   catch(call(Goal), Exception, note_problem(error, none, Exception))
+            ->  true
+            ;   load_problem(error, _, _)
+            ->  true
+            ;   note_problem(error, none, format("SWI-Prolog could not load the submission.", []))
             ),
-            (   load_problem(Text)
-            ->  Error = Text
-            ;   Succeeded == true
-            ->  Error = none
-            ;   Error = "SWI-Prolog could not load the submission."
-            )
+            findall(problem(Severity, Line, Message),
+                    ( member(Severity, [error, warning]),
+                      load_problem(Severity, Line, Message) ),
+                    Problems)
         ),
-        ( erase(Ref), retractall(load_problem(_)) )).
-
-caught_load_error(Exception) :-
-    message_to_string(Exception, Text),
-    limit_text(Text, 10000, Bounded),
-    assertz(load_problem(Bounded)).
+        ( erase(Ref), retractall(load_problem(_, _, _)) )).
 
 % The loader can return success even when it reports a syntax error.
-user:message_hook(Message, Kind, _) :-
-    dp_swipl_student:note_load_problem(Kind, Message),
-    fail.
+user:message_hook(Message, Severity, _) :-
+    memberchk(Severity, [error, warning]),
+    dp_swipl_student:loading(File, Mode),
+    dp_swipl_student:message_line(Message, File, Line),
+    dp_swipl_student:note_problem(Severity, Line, Message),
+    Mode == quiet.
 
-note_load_problem(error, Message) :-
-    loading,
-    \+ load_problem(_),
-    caught_load_error(Message).
+%   Messages can be about a file that the submission loads, too.
+message_line(Message, File, Line) :-
+    subsumes_term(error(syntax_error(_), file(_, _, _, _)), Message),
+    !,
+    Message = error(_, file(Path, Line0, _, _)),
+    ( Path == File -> Line = Line0 ; Line = none ).
+message_line(_, File, Line) :-
+    ( source_location(File, Line0) -> Line = Line0 ; Line = none ).
+
+max_diagnostics(50).
+
+note_problem(Severity, Line, Message) :-
+    findall(x, load_problem(Severity, _, _), Noted),
+    length(Noted, Count),
+    max_diagnostics(Max),
+    (   Count < Max
+    ->  worded(Message, Worded),
+        assertz(load_problem(Severity, Line, Worded))
+    ;   true
+    ).
+
+%   Wording a message can need the loader's state. The two that
+%   problem_diagnostic/6 finds the places of stay as they are.
+worded(Message, Message) :-
+    (   subsumes_term(singletons(_, _), Message)
+    ;   subsumes_term(error(syntax_error(_), file(_, _, _, _)), Message)
+    ),
+    !.
+worded(Message, format("~w", [Text])) :-
+    message_to_string(Message, Text0),
+    % The module of a submission that declares none.
+    atomic_list_concat(Parts, 'dp_submission:', Text0),
+    atomic_list_concat(Parts, Text1),
+    limit_text(Text1, 10000, Text).
+
+diagnostics(_, [], []) :- !.
+diagnostics(File, Problems, Diagnostics) :-
+    setup_call_cleanup(
+        open(File, read, In, [encoding(utf8), newline(posix)]),
+        read_string(In, _, Source),
+        close(In)),
+    split_string(Source, "\n", "", Lines),
+    max_diagnostics(Max),
+    findnsols(Max, Diagnostic,
+              ( member(problem(Severity, Line, Message), Problems),
+                problem_diagnostic(Severity, Message, Line, Source, Lines, Full),
+                json_diagnostic(Full, Diagnostic) ),
+              Diagnostics),
+    !.
+
+%   Without what isn't known.
+json_diagnostic(Full, json(Fields)) :-
+    limit_text(Full.message, 10000, Message),
+    dict_pairs(Full.put(message, Message), _, Pairs),
+    findall(Key=Value, ( member(Key-Value0, Pairs), Value0 \== null, json_value(Value0, Value) ),
+            Fields).
+
+json_value(_{line: Line, column: Column}, json([line=Line, column=Column])) :- !.
+json_value(Value, Value).
 
 step(Input, Output) :-
     parse_message(Input, Request),

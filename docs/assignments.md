@@ -643,7 +643,17 @@ interface JobResult {
   status: "graded" | "compile_error" | "grader_error" | "infrastructure_error" | "input_error";
   error?: string; // for grader_error, infrastructure_error and input_error (unreadable)
   retried?: string; // why the job was graded again (a host process was lost)
-  compile: { ok: boolean; diagnostics: string[]; stdout?: string; stderr?: string };
+  compile: {
+    ok: boolean;
+    diagnostics: {
+      message: string;
+      severity?: "error" | "warning" | "info" | "hint";
+      from?: { line: number; column: number }; // lines from 1, columns from 0 (UTF-16)
+      to?: { line: number; column: number };
+    }[];
+    stdout?: string;
+    stderr?: string;
+  };
   log?: string; // grader VM output, for assignment authors
   tests: {
     grader: string;

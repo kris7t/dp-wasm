@@ -46,7 +46,7 @@ void describe("SWI-Prolog Wasm", () => {
     const { module } = await runtime.boot(initialize, bootOptions(64 * MiB));
     module.FS.mkdir("/dp");
     for (const [entry, files] of [
-      ["student_bridge", [...shared, "student_bridge"]],
+      ["student_bridge", [...shared, "diagnostics", "student_bridge"]],
       [
         "grader",
         [

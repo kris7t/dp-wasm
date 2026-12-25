@@ -56,7 +56,6 @@ export {
   LanguageRequest,
   type LanguageVm,
   SignatureHelp,
-  type SourcePosition,
 } from "./language.ts";
 export { LocalVmProvider } from "./local-provider.ts";
 export type { LocalVmProviderOptions } from "./local-provider.ts";

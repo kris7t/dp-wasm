@@ -73,10 +73,35 @@ export const TestResult = z.object({
 });
 export type TestResult = z.infer<typeof TestResult>;
 
+/** Lines count from 1; columns from 0, in UTF-16 code units. */
+export const SourcePosition = z.strictObject({
+  line: z.int().positive(),
+  column: z.int().nonnegative(),
+});
+export type SourcePosition = z.infer<typeof SourcePosition>;
+
+export const Severity = z.enum(["error", "warning", "info", "hint"]);
+export type Severity = z.infer<typeof Severity>;
+
+/**
+ * What the compiler says of the submission: untrusted, as it comes from the
+ * student VM. Or why the host refused it.
+ */
+export const CompileDiagnostic = z.strictObject({
+  message: z.string(),
+  /** Missing if only the message tells, as Elixir's does. */
+  severity: Severity.optional(),
+  /** Where in the submission. Missing if it isn't about one place, or if only the message tells. */
+  from: SourcePosition.optional(),
+  /** Missing if the compiler only tells where it starts. */
+  to: SourcePosition.optional(),
+});
+export type CompileDiagnostic = z.infer<typeof CompileDiagnostic>;
+
 export const CompileResult = z.object({
   ok: z.boolean(),
-  /** Untrusted text produced in the student VM. */
-  diagnostics: z.array(z.string()),
+  /** Errors and warnings. */
+  diagnostics: z.array(CompileDiagnostic),
   ...studentOutput,
 });
 export type CompileResult = z.infer<typeof CompileResult>;

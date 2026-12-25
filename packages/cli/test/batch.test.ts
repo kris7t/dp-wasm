@@ -379,7 +379,10 @@ void describe("report", () => {
     const broken: JobResult = {
       ...graded("broken.ex"),
       status: "compile_error",
-      compile: { ok: false, diagnostics: ["\u001b[31minvalid\u202e syntax\nat line 3"] },
+      compile: {
+        ok: false,
+        diagnostics: [{ message: "\u001b[31minvalid\u202e syntax\nat line 3" }],
+      },
     };
     assert.match(
       summary(broken, { width: 9, plannedTests: 1 }),
@@ -391,13 +394,19 @@ void describe("report", () => {
     const broken: JobResult = {
       ...graded("broken.ex"),
       status: "compile_error",
-      compile: { ok: false, diagnostics: ["invalid syntax\nat line 3"] },
+      compile: {
+        ok: false,
+        diagnostics: [
+          { message: "unused", severity: "warning" },
+          { message: "invalid syntax\nhere", severity: "error", from: { line: 3, column: 4 } },
+        ],
+      },
       score: 0,
       maxScore: 14,
     };
     assert.match(
       summary(broken, { width: 9, plannedTests: 11 }),
-      /compile_error .* 0\/14 .* 0 of 11 tests run: invalid syntax$/,
+      /compile_error .* 0\/14 .* 0 of 11 tests run: 3:5: invalid syntax$/,
     );
   });
 

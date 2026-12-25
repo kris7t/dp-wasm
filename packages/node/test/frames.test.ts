@@ -47,7 +47,13 @@ void describe("host message bounds", () => {
   });
 
   void it("fits a full exported submission with maximally escaped diagnostics", () => {
-    const diagnostics = Array<string>(MAX_DIAGNOSTICS).fill("\0".repeat(MAX_TEXT));
+    const position = { line: 2 ** 31, column: 2 ** 31 };
+    const diagnostics = Array<unknown>(MAX_DIAGNOSTICS).fill({
+      message: "\0".repeat(MAX_TEXT),
+      severity: "warning",
+      from: position,
+      to: position,
+    });
     const artifact = new Uint8Array(DEFAULT_LIMITS.payloadBytes);
     const value = { ok: true, artifact, diagnostics };
     const frame = encodeFrame({ t: "res", id: 1, ok: true, result: { ok: true, value } });
