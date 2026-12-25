@@ -46,6 +46,8 @@ export class LanguageHost {
   #running: { host: HostWorker; started: Promise<unknown> } | undefined;
   /** The sandbox has no language VM for the runtime: nothing to try again. */
   #unavailable = false;
+  /** How often it was stopped on purpose. */
+  #stops = 0;
 
   constructor(runtime: string) {
     this.#runtime = runtime;
@@ -53,11 +55,13 @@ export class LanguageHost {
 
   /** The reply to `request`, or the one for its failure (see `LanguageReplies`). */
   async request(request: LanguageRequest): Promise<unknown> {
+    const stops = this.#stops;
     let reply = await this.#ask(request);
     // Another VM may answer: this one is stopped if a request beside takes too
     // long. Not for checks, which are the likeliest to, and which the editor's
-    // next one replaces anyway.
-    if (reply === LOST && request.op !== "check") reply = await this.#ask(request);
+    // next one replaces anyway, nor if nobody needs the VM any more.
+    if (reply === LOST && request.op !== "check" && stops === this.#stops)
+      reply = await this.#ask(request);
     if (reply !== undefined && reply !== LOST) return reply;
     if (request.op === "check") return this.#unavailable ? [] : null;
     return request.op === "complete" ? [] : null;
@@ -71,7 +75,10 @@ export class LanguageHost {
 
   /** Stops the VM; the next request starts another. */
   stop(): void {
-    this.#running?.host.kill();
+    this.#stops++;
+    const host = this.#running?.host;
+    this.#running = undefined;
+    host?.kill();
   }
 
   /**

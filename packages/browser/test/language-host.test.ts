@@ -104,6 +104,24 @@ void describe("a request whose VM stopped", () => {
     assert.deepEqual(await host.request(CHECK), []);
   });
 
+  void it("is not asked again if the VM was stopped on purpose", async (t) => {
+    const { host, asked } = language(t, { complete: NEVER }, { complete: answered(COMPLETIONS) });
+    const stopped = host.request(COMPLETE);
+    await until(() => asked[0]?.length === 1);
+    host.stop();
+    assert.deepEqual(await stopped, []);
+    assert.equal(asked.length, 1);
+    assert.deepEqual(await host.request(COMPLETE), COMPLETIONS);
+  });
+
+  void it("is not asked again if the VM was stopped while it started", async (t) => {
+    const { host } = language(t, {}, { complete: answered(COMPLETIONS) });
+    const stopped = host.request(COMPLETE);
+    host.stop();
+    assert.deepEqual(await stopped, []);
+    assert.deepEqual(await host.request(COMPLETE), COMPLETIONS);
+  });
+
   void it("is answered by another if one beside it took too long, which is not", async (t) => {
     const started = timeouts(t);
     const { host, asked } = language(
