@@ -381,6 +381,21 @@ void describe("SWI-Prolog worker", () => {
     );
   });
 
+  void it("reports files that don't exist", async () => {
+    for (const load of ["include", "consult", "ensure_loaded", "use_module"]) {
+      const { ok, diagnostics } = await diagnose(`p.\n:- ${load}(nosuch).\nq r.\n`);
+      assert.equal(ok, false);
+      // And goes on.
+      assert.deepEqual(diagnostics[1]?.slice(1, 3), ["Syntax error: Operator expected", 3]);
+      assert.deepEqual(diagnostics[0], [
+        "error",
+        "source_sink `nosuch' does not exist",
+        2,
+        undefined,
+      ]);
+    }
+  });
+
   void it("accepts a submission with warnings, and keeps errors after many", async () => {
     const warned = await diagnose("p(Unused).\n");
     assert.ok(warned.ok);

@@ -10,7 +10,8 @@
 :- use_module(library(lists), [member/2]).
 
 :- thread_local submission_module/1, cursor/2, loading/2, load_problem/3.
-:- multifile user:message_hook/3.
+:- multifile user:message_hook/3, system:term_expansion/2.
+:- dynamic system:term_expansion/2.
 
 %!  compile_submission(+Source, -Output) is det.
 %
@@ -81,6 +82,13 @@ user:message_hook(Message, Severity, _) :-
     dp_swipl_student:message_line(Message, File, Line),
     dp_swipl_student:note_problem(Severity, Line, Message),
     Mode == quiet.
+
+%   The loader would throw, which ends the load without telling the line.
+system:term_expansion((:- include(File)), []) :-
+    dp_swipl_student:loading(_, _),
+    ground(File),
+    \+ absolute_file_name(File, _, [file_type(prolog), access(read), file_errors(fail)]),
+    print_message(error, error(existence_error(source_sink, File), _)).
 
 %   Messages can be about a file that the submission loads, too.
 message_line(Message, File, Line) :-

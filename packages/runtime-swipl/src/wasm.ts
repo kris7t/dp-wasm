@@ -11,6 +11,16 @@ import { foreignBridge } from "./foreign-bridge.ts";
 
 const FLUSH_STD_STREAM = 480998;
 
+/**
+ * SWI-Prolog's `library(wasm)` fetches source files that don't exist from
+ * the page's URL, with imports that are disabled here, so that a wrong file
+ * name would end the VM. Without its hooks, that is an error as elsewhere.
+ */
+const REMOVE_FETCH_HOOKS = [
+  "clause(user:prolog_load_file(_, _), wasm:_, Load), erase(Load)",
+  "clause(system:term_expansion((:- include(_)), _), wasm:_, Include), erase(Include).",
+].join(", ");
+
 export interface SwiplBootOptions {
   readonly memoryBytes: number;
   readonly stdout: (text: string) => void;
@@ -70,7 +80,10 @@ export class SwiplWasm {
    * Start a VM in the current realm. Use for trusted code until a worker
    * adapter provides deadlines, output limits, and teardown.
    */
-  async boot<T>(initialize: SwiplFactory<T>, options: SwiplBootOptions) {
+  async boot<T extends Pick<SwiplWorkerModule, "prolog">>(
+    initialize: SwiplFactory<T>,
+    options: SwiplBootOptions,
+  ) {
     const maximum = options.memoryBytes / WASM_PAGE_BYTES;
     if (!Number.isInteger(maximum) || maximum < MIN_PAGES || maximum > MAX_PAGES) {
       throw new RangeError("SWI-Prolog memory must be a whole number of pages within its limits");
@@ -107,6 +120,9 @@ export class SwiplWasm {
         return instance.exports;
       },
     });
+    if (module.prolog.call(REMOVE_FETCH_HOOKS) !== true) {
+      throw new Error("SWI-Prolog's hooks to fetch source files aren't as expected");
+    }
     return {
       module,
       memory,
