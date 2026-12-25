@@ -25,6 +25,7 @@
     "dist"
   ],
   "scripts": {
+    "predev": "node --conditions=source ../cli/src/main.ts ../../examples/elixir/fib --bundle dist/dev/fib",
     "dev": "node --conditions=source ../../node_modules/vite/bin/vite.js dev --configLoader native"
   },
   "dependencies": {
@@ -34,7 +35,6 @@
     "codemirror-lang-elixir": "^4.0.1"
   },
   "devDependencies": {
-    "@dp-wasm/browser-swipl": "0.0.0",
     "@dp-wasm/node": "0.0.0",
     "@vitest/browser-playwright": "^5.1.2",
     "playwright": "^1.66.1",
