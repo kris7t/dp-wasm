@@ -1,8 +1,8 @@
 /**
- * What the editor asks a runtime's language VM, and its replies. Like
- * student VMs, language VMs may run the student's code (ElixirSense evaluates
- * computed documentation), so the editor checks each reply with these schemas,
- * which cut texts to size, and shows the texts as nothing but text.
+ * What the editor asks a runtime's language VM, and its replies. Language VMs
+ * aren't meant to run the student's code, but are as untrusted as student VMs,
+ * which do: the editor checks each reply with these schemas, which cut texts to
+ * size, and shows the texts as nothing but text.
  */
 import { DiagnosticCode, Severity, SourcePosition } from "@dp-wasm/model";
 import * as z from "zod";

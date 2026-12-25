@@ -27,6 +27,7 @@ WORKDIR /src/elixir
 RUN mix local.hex --force && mix local.rebar --force
 COPY packages/runtime-popcorn/elixir/mix.exs packages/runtime-popcorn/elixir/mix.lock ./
 COPY packages/runtime-popcorn/elixir/config config
+COPY packages/runtime-popcorn/elixir/patches patches
 RUN mix deps.get
 COPY packages/runtime-popcorn/elixir/lib lib
 # Only the uncompressed assets are loaded from disk.

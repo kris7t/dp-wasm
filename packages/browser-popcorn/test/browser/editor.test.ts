@@ -138,14 +138,20 @@ describe.skipIf(!cooked)("editor", () => {
     expect(await last).toEqual([]);
   });
 
-  it("goes on after the student's code took the VM down", async () => {
+  it("shows computed documentation without running its code", async () => {
     const { runner } = await open("");
     const vm = runner.language(elixir.runtime);
-    // More memory than the VM has, at once rather than by looping.
+    // Running it would take more memory than the VM has.
     const grow = 'Enum.reduce(1..40, "x", fn _, s -> s <> s end)';
-    const source = `defmodule Solution do\n  @doc ${grow}\n  def f(x), do: x\n  def g, do: f(1)\nend\n`;
-    expect(await vm.hover(source, 4, 13)).toBe(null);
-    expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
+    const source = `defmodule Solution do
+  @moduledoc ${grow}
+  @doc "Adds #{${grow}} two"
+  def f(x), do: x
+  def g, do: f(1)
+end
+`;
+    const hover = await vm.hover(source, 5, 13);
+    expect(hover?.items.map(({ doc }) => doc)).toEqual(["Adds … two"]);
   });
 
   it("grades what is in the editor, while it keeps completing", async () => {

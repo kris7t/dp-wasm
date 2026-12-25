@@ -15,8 +15,8 @@ defmodule DpPopcorn.Language.Server do
   Each request carries the whole source and runs in a process of its own, so
   that none holds up another. See `DpPopcorn.Language`.
 
-  None of this is trusted by the host: the student's code may run in this VM
-  when it is analysed (ElixirSense evaluates computed documentation).
+  None of this runs the student's code (ElixirSense is patched not to evaluate
+  documentation), but the host doesn't rely on that: it trusts no reply.
   """
   use GenServer
 

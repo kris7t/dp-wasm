@@ -10,7 +10,8 @@ defmodule DpPopcorn.MixProject do
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
-      deps: deps()
+      deps: deps(),
+      aliases: ["deps.get": ["deps.get", &patch_deps/1]]
     ]
   end
 
@@ -35,11 +36,37 @@ defmodule DpPopcorn.MixProject do
       # Pinned: the host relies on Popcorn internals (see docs/architecture.md).
       {:popcorn, "== 1.0.2"},
       {:stream_data, "~> 1.1", only: :test},
-      # Not on Hex.
+      # Not on Hex. Patched (see `patch_deps/1`).
       {:elixir_sense,
        github: "elixir-lsp/elixir_sense",
        ref: "42247bf0e29bd770e2ed2bedbb0dc5e2fc442557",
        only: :language}
     ]
+  end
+
+  # Applies `patches/<dependency>.patch` to what `mix deps.get` fetched, and
+  # has a dependency whose patch changed compiled again.
+  defp patch_deps(_args) do
+    for patch <- Path.wildcard(Path.expand("patches/*.patch", __DIR__)) do
+      name = Path.basename(patch, ".patch")
+      dir = Path.join(Mix.Project.deps_path(), name)
+      before = git!(dir, ["diff"])
+      git!(dir, ["checkout", "--quiet", "--", "."])
+      git!(dir, ["apply", patch])
+
+      if git!(dir, ["diff"]) != before do
+        Mix.shell().info("Patched #{name}")
+        # Of every environment: each is a directory beside this one's.
+        builds = Path.join([Path.dirname(Mix.Project.build_path()), "*", "lib", name])
+        for build <- Path.wildcard(builds), do: File.rm_rf!(build)
+      end
+    end
+  end
+
+  defp git!(dir, args) do
+    case System.cmd("git", args, cd: dir, stderr_to_stdout: true) do
+      {output, 0} -> output
+      {output, _} -> Mix.raise("git #{Enum.join(args, " ")} failed in #{dir}:\n#{output}")
+    end
   end
 end

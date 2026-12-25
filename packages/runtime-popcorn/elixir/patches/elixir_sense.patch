@@ -1,0 +1,69 @@
+Don't evaluate documentation
+
+ElixirSense evaluates a `@doc`, `@moduledoc` or `@typedoc` that isn't plain
+text, with whatever it calls, for each request about the source. In the
+editor, that would run the student's code as it is typed. Gives its literal
+text instead, with "…" for what is computed.
+
+`mix deps.get` applies this (see mix.exs).
+
+diff --git a/lib/elixir_sense/core/compiler/state.ex b/lib/elixir_sense/core/compiler/state.ex
+index bbb46ae3..e947fc2e 100644
+--- a/lib/elixir_sense/core/compiler/state.ex
++++ b/lib/elixir_sense/core/compiler/state.ex
+@@ -1743,46 +1743,15 @@ defmodule ElixirSense.Core.Compiler.State do
+   defp format_doc_arg(false), do: {:meta, %{hidden: true}}
+   defp format_doc_arg(:impl), do: {:meta, %{hidden: :impl}}
+ 
+-  defp format_doc_arg(quoted) do
+-    try do
+-      # TODO pass env to eval
+-      case Code.eval_quoted(quoted) do
+-        {binary, _} when is_binary(binary) ->
+-          binary
+-
+-        {list, _} when is_list(list) ->
+-          if Keyword.keyword?(list) do
+-            {:meta, Map.new(list)}
+-          else
+-            to_string(list)
+-          end
+-
+-        _other ->
+-          # Logger.warning("""
+-          # Unable to format docstring expression:
+-
+-          # #{inspect(quoted, pretty: true)}
+-
+-          # Eval resulted in:
+-
+-          # #{inspect(other)}
+-          # """)
+-
+-          ""
+-      end
+-    rescue
+-      _e ->
+-        # Logger.warning("""
+-        # Unable to format docstring expression:
+-
+-        # #{inspect(quoted, pretty: true)}
+-
+-        # #{Exception.format(:error, e, __STACKTRACE__)}
+-        # """)
+-
+-        ""
+-    end
+-  end
++  # Changed for dp-wasm: gives the literal text of computed documentation,
++  # where ElixirSense evaluates it, which runs the edited code.
++  defp format_doc_arg({:<<>>, _, _} = quoted), do: literal_text(quoted)
++  defp format_doc_arg(_computed), do: ""
++
++  defp literal_text(text) when is_binary(text), do: text
++  defp literal_text({:"::", _, [value, _type]}), do: literal_text(value)
++  defp literal_text({:<<>>, _, segments}), do: Enum.map_join(segments, &literal_text/1)
++  defp literal_text(_computed), do: "…"
+ 
+   defp maybe_move_vars_to_outer_scope(
+          %__MODULE__{vars_info: [current_scope_vars, outer_scope_vars | other_scopes_vars]} =
