@@ -57,6 +57,35 @@ describe("editor for Prolog", () => {
     expect((await commands.editorTexts(".cm-completionInfo"))[0]).toMatch(/^True if Atom is an/);
   });
 
+  it("indents clauses as they are typed", async () => {
+    const { editor } = await open("");
+    const lines = [
+      "sign(X, S) :-",
+      "    integer(X),",
+      "    (   X > (0)",
+      "    ->  S = (1),",
+      "        true(S)",
+      "    ;   S = [0,",
+      "             1]",
+      "    ),",
+      "    format(",
+      "        S",
+      "    ),",
+      "    member(S, [1],",
+      "           2).",
+      "next(1).",
+      "last(2) -->",
+      "    [].",
+    ];
+    const typed = lines.map((line) => line.trimStart()).join("\n");
+    // Enter between brackets already moves the closing one to its own line.
+    // The space keeps completions from taking the arrow key.
+    const [before = "", after = ""] = typed.split("S\n)");
+    await commands.typeInEditor(`${before}S `);
+    await commands.typeInEditor(after, ["ArrowDown", "End"]);
+    expect(editor.source().replace(/ +$/gm, "")).toBe(lines.join("\n"));
+  });
+
   it("shows comments as text", async () => {
     await open(`${SOURCE}x :- nosuch, helper_one(1, _).\n`);
     // The VM runs by then: a hover is asked for only once.
