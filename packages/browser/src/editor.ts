@@ -395,8 +395,9 @@ function intelligence(host: LanguageClient, language: EditorLanguage) {
 export function openEditor(options: EditorOptions): Editor {
   const { parent, source, language, runner, onChange } = options;
   const host = language && runner?.language(language.runtime);
-  // The first completions load much of the VM's code.
-  const ready = Promise.resolve(host?.complete("", 1, 0)).then(() => undefined);
+  // The first completions load much of the VM's code. After a letter, they are
+  // much faster than after nothing, which everything completes.
+  const ready = Promise.resolve(host?.complete("a", 1, 1)).then(() => undefined);
 
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
