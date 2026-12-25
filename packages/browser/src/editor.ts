@@ -197,7 +197,10 @@ function signatureDom({ active, signatures }: NonNullable<SignatureHelp>): HTMLE
   );
 }
 
-/** Shows the signatures of the call the cursor is in, once something is typed there. */
+/** What opens signature help, as in ElixirLS. */
+const SIGNATURE_TRIGGER = /[(,]/;
+
+/** Shows the signatures of the call the cursor is in, from a trigger until it leaves the call. */
 function signatures(host: LanguageClient) {
   const setSignature = StateEffect.define<Tooltip | null>();
   const shown = StateField.define<Tooltip | null>({
@@ -219,8 +222,13 @@ function signatures(host: LanguageClient) {
 
       update(update: ViewUpdate) {
         const visible = update.state.field(shown) !== null;
-        const typed = update.docChanged && update.transactions.some((t) => t.isUserEvent("input"));
-        if (!typed && !(visible && (update.docChanged || update.selectionSet))) return;
+        let typed = "";
+        if (update.transactions.some((t) => t.isUserEvent("input")))
+          update.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+            typed += inserted.toString();
+          });
+        const triggered = SIGNATURE_TRIGGER.test(typed);
+        if (!triggered && !(visible && (update.docChanged || update.selectionSet))) return;
         clearTimeout(this.#timer);
         this.#timer = setTimeout(() => void this.#ask(), SIGNATURE_DELAY_MS);
       }

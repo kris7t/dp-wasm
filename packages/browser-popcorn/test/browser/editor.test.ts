@@ -61,6 +61,20 @@ describe.skipIf(!cooked)("editor", () => {
     await expect.poll(() => changes.at(-1)).toBe(`${UNFINISHED}helper_one()`);
   });
 
+  it("shows signatures only once a parenthesis or a comma is typed", async () => {
+    await open(UNFINISHED);
+    const shown = () =>
+      [...document.body.children].some((child) =>
+        child.shadowRoot?.querySelector(".cm-dp-signature"),
+      );
+    await commands.typeInEditor("if total", ["ControlOrMeta+End"]);
+    // Longer than it takes to show.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(shown()).toBe(false);
+    await commands.typeInEditor(" == helper_one(");
+    await expect.poll(shown).toBe(true);
+  });
+
   it("offers only what starts with what is typed, so that Enter leaves it alone", async () => {
     const { editor } = await open(UNFINISHED);
     await commands.typeInEditor(":", ["ControlOrMeta+End"]);
