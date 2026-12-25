@@ -17,6 +17,7 @@ import { type BrowserRuntimeBuild, MEDIA_TYPES, type SandboxFile } from "@dp-was
 import { SWIPL_RUNTIME, verifySwiplEngine } from "@dp-wasm/runtime-swipl";
 
 const dist = new URL("../dist/", import.meta.resolve("@dp-wasm/runtime-swipl"));
+const prolog = new URL("../prolog/", dist);
 const upstream = new URL(".", import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
 
 export function swiplBrowserRuntime(): BrowserRuntimeBuild {
@@ -50,7 +51,7 @@ export function swiplBrowserRuntime(): BrowserRuntimeBuild {
     },
     // Graders don't depend on them. The manual is there after `npm run build:manual`.
     async languageFiles() {
-      const { runtime, manual, manualLicense } = SWIPL_LANGUAGE_FILES;
+      const { runtime, manual, runtimeLicense, manualLicense } = SWIPL_LANGUAGE_FILES;
       const file = async (name: string, from: URL, type: string) =>
         [SWIPL_LANGUAGE_DIR + name, { type, bytes: await readFile(from) }] satisfies [
           string,
@@ -58,6 +59,7 @@ export function swiplBrowserRuntime(): BrowserRuntimeBuild {
         ];
       return Promise.all([
         file(runtime, new URL(runtime, dist), "application/octet-stream"),
+        file(runtimeLicense, new URL("vendor/lsp_server/LICENSE", prolog), "text/plain"),
         ...(existsSync(new URL(manual, dist))
           ? [
               file(manual, new URL(manual, dist), "application/octet-stream"),

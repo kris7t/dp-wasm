@@ -26,10 +26,14 @@ export const SWIPL_FILES = Object.freeze({
   student: "student_bridge.qlf",
 });
 
-/** The editor's language support, and the manual, if it was built, with its license. */
+/**
+ * The editor's language support, and the manual, if it was built; both have
+ * others' work, with its license.
+ */
 export const SWIPL_LANGUAGE_FILES = Object.freeze({
   runtime: "language.qlf",
   manual: "manual.qlf",
+  runtimeLicense: "lsp_server.LICENSE.txt",
   manualLicense: "manual.LICENSE.txt",
 });
 

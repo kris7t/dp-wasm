@@ -186,7 +186,7 @@ frame's script, and `worker-src blob:`.
 
 The page can also open an editor, with completion, documentation, signatures,
 compile errors and formatting (Shift+Alt+F) for Elixir, and completion,
-documentation, syntax errors and warnings for Prolog. This is a prototype:
+documentation, syntax errors, warnings and formatting for Prolog. This is a prototype:
 
 ```ts
 import { openEditor } from "@dp-wasm/browser/editor";
@@ -271,3 +271,7 @@ Copyright 2026 Kristóf Marussy. Licensed under the [Apache License 2.0](LICENSE
 The excerpts from the SWI-Prolog manual that `npm run build:manual` makes for the
 editor are by Jan Wielemaker and others, under
 [CC BY-SA 3.0](packages/runtime-swipl/prolog/vendor/manual/LICENSE.txt).
+The Prolog formatter in
+[`packages/runtime-swipl/prolog/vendor/lsp_server`](packages/runtime-swipl/prolog/vendor/lsp_server)
+is from James Cash's [lsp_server](https://github.com/jamesnvc/lsp_server), under
+the [BSD 2-Clause License](packages/runtime-swipl/prolog/vendor/lsp_server/LICENSE).

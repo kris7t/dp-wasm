@@ -365,9 +365,8 @@ export function answerLanguage(bridge: SwiplBridgeModule, request: LanguageReque
     case "signature":
       return { ok: true, value: null };
     case "format":
-      return { ok: false, error: "There is no formatter for Prolog." };
     case "check":
-      return ask(["check", request.source]);
+      return ask([request.op, request.source]);
     default:
       return ask([request.op, request.source, request.line, request.column]);
   }

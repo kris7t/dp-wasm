@@ -18,8 +18,11 @@ counts them.
 :- use_module(library(apply), [exclude/3, foldl/4, maplist/3]).
 :- use_module(library(json), [json_write_dict/3]).
 :- use_module(library(lists), [append/3, last/2, member/2, nth1/3, reverse/2, same_length/2]).
+:- use_module(library(operators), [pop_operators/1, push_operators/2]).
 :- use_module(library(prolog_xref),
-              [xref_called/5, xref_clean/1, xref_defined/3, xref_source/2]).
+              [xref_called/5, xref_clean/1, xref_defined/3, xref_op/2, xref_source/2]).
+:- use_module(lsp_formatter, [formatted/3]).
+:- use_module(lsp_reading_source, [read_term_positions/3]).
 
 :- dynamic analysed/2, offered/3.
 :- thread_local collecting/0, problem/2.
@@ -49,6 +52,8 @@ request(["complete", Source, Line, Column], Completions) :-
     complete(Source, Line, Column, Completions).
 request(["hover", Source, Line, Column], Hover) :-
     ( hover(Source, Line, Column, Hover0) -> Hover = Hover0 ; Hover = null ).
+request(["format", Source], Formatted) :-
+    format_source(Source, Formatted).
 request(["check", Source], Diagnostics) :-
     check(Source, Diagnostics).
 
@@ -390,6 +395,45 @@ broken(Problems, Lines, Name) :-
     atom_string(Name, Start),
     token_at(Line, 0, 0, Length, _),
     !.
+
+
+                /*******************************
+                *          FORMATTING          *
+                *******************************/
+
+%!  format_source(+Source, -Formatted) is det.
+%
+%   Throws if Source has a syntax error: it can't be formatted, as in Elixir.
+%   Formatting moves only white space. As a mistake there would change the
+%   student's program, the result must have the same clauses and comments.
+format_source(Source, Formatted) :-
+    analyse(Source, File, _),
+    findall(Op, xref_op(File, Op), Ops),
+    Module = dp_swipl_format,
+    setup_call_cleanup(
+        push_operators(Module:Ops, Undo),
+        ( formatted(Source, Module, Text),
+          contents(Source, Module, Before),
+          contents(Text, Module, After)
+        ),
+        pop_operators(Undo)),
+    (   Before =@= After
+    ->  Formatted = Text
+    ;   throw(error(system_error("formatting would change the program"), _))
+    ).
+
+contents(Text, Module, Contents) :-
+    read_term_positions(Text, Module, Terms),
+    maplist(term_contents, Terms, Contents).
+
+%   Lines of comments can move apart, or a block comment's with the first.
+term_contents(Read, Read.term-Lines) :-
+    findall(Line,
+            ( member(_-Comment, Read.comments),
+              split_string(Comment, "\n", " \t\r", Lines0),
+              member(Line, Lines0)
+            ),
+            Lines).
 
 
                 /*******************************

@@ -122,13 +122,22 @@ const loader = import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js");
 const data = await readFile(new URL("swipl-web.data", loader));
 await verifySwiplEngine(patched, data);
 const runtime = await SwiplWasm.compile(patched, data);
-const library = new URL("../prolog/lib/", import.meta.url);
-const files = (await readdir(library)).filter((name) => name.endsWith(".pl")).sort();
 const read = async (fileName, dir) => ({
   fileName,
   source: await readFile(new URL(fileName, dir), "utf8"),
 });
-const sources = await Promise.all(files.map((fileName) => read(fileName, library)));
+// The second is the formatter's, from lsp_server.
+const libraries = ["../prolog/lib/", "../prolog/vendor/lsp_server/"].map(
+  (dir) => new URL(dir, import.meta.url),
+);
+const sources = (
+  await Promise.all(
+    libraries.map(async (dir) => {
+      const files = (await readdir(dir)).filter((name) => name.endsWith(".pl")).sort();
+      return Promise.all(files.map((fileName) => read(fileName, dir)));
+    }),
+  )
+).flat();
 for (const entry of ["student_bridge", "grader", "language"]) {
   const qlf = await cookRuntime(runtime, initialize, entry, sources);
   await writeFile(new URL(entry + ".qlf", outDir), qlf);

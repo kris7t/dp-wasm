@@ -10,6 +10,7 @@ import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 import {
   Completions,
   Diagnostics,
+  FormattedSource,
   Hover,
   type LanguageDiagnostic,
   type LanguageRequest,
@@ -168,6 +169,54 @@ void describe("language support", () => {
     assert.equal(own?.detail, "p(+X) is det");
     const problems = Diagnostics.parse(ask({ op: "check", source, fileName: "solution.pl" }));
     assert.equal(problems.length, 1);
+  });
+
+  void describe("formatting", () => {
+    const format = (source: string) => FormattedSource.parse(ask({ op: "format", source }));
+
+    void it("indents bodies, and spaces arguments and operators", () => {
+      const source =
+        "fib(0,0).\nfib(N,F):-N>1,\nN1 is N-1,   N2 is N-2, % both\n" +
+        "      fib(N1,F1),fib(N2,F2),\n  F is F1+F2.\n\n\nmax(X,Y,Z):-(X>=Y->Z=X;Z=Y).\n";
+      const formatted =
+        "fib(0, 0).\nfib(N, F) :- N > 1,\n    N1 is N-1, N2 is N-2, % both\n" +
+        "    fib(N1, F1), fib(N2, F2),\n    F is F1+F2.\n\n\nmax(X, Y, Z) :- (X >= Y -> Z = X ; Z = Y).\n";
+      assert.equal(format(source), formatted);
+      assert.equal(format(formatted), formatted);
+    });
+
+    // As it is in lsp_server, the formatter leaves out clauses it can't read.
+    void it("knows the operators of the source and its libraries", () => {
+      const source = ":- use_module(library(clpfd)).\np(X) :-\n  X ins 0..9,\n    X#\\=1.\n";
+      assert.equal(
+        format(source),
+        ":- use_module(library(clpfd)).\np(X) :-\n    X ins 0..9,\n    X #\\= 1.\n",
+      );
+      const own = ":- op(700, xfx, likes).\nmary likes wine.\n";
+      assert.equal(format(own), own);
+    });
+
+    void it("doesn't keep the operators for other sources", () => {
+      assert.throws(() => format("mary likes wine.\n"), /Operator expected/);
+    });
+
+    void it("refuses source with a syntax error, as a whole", () => {
+      assert.throws(() => format("a(1,2).\nb(X Y).\nc(1,2).\n"), /Operator expected/);
+      assert.throws(() => format("a(1,2).\nb('x"), /syntax/i);
+    });
+
+    void it("keeps literals, comments and signs as written", () => {
+      const source =
+        "/* A box\n   of text */\n\n                /*******\n                * Part *\n                *******/\n\n" +
+        ":- dynamic seen/1, 'odd name'/2.\na(\"tab\\t, \\x41\\\", 'it''s', 0'a, 0' , `co`, 0xff, 1.0e3).\n" +
+        "b(X) :- X = -1, Y = - 1, \\+ X = Y, print({a, b}), c:d([1, 2|_]). % árvíz 😀\n" +
+        'f(a).    % aligned\nfoo(b).  % too\ns --> "x", [y], {t}, !.\n';
+      assert.equal(format(source), source);
+    });
+
+    void it("formats an empty source", () => {
+      assert.equal(format("").trim(), "");
+    });
   });
 
   void describe("diagnostics", () => {

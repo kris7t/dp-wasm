@@ -75,6 +75,7 @@ COPY --from=bundle-language /src/elixir/deps/elixir_sense/LICENSE /sandbox/licen
 COPY --from=bundle-language /src/elixir/deps/toxic2/LICENSE /sandbox/licenses/toxic2.txt
 RUN cp node_modules/swipl-wasm/LICENSE.txt /sandbox/licenses/swipl-wasm.txt \
     && cp packages/runtime-swipl/prolog/vendor/manual/LICENSE.txt /sandbox/licenses/swipl-manual.txt \
+    && cp packages/runtime-swipl/prolog/vendor/lsp_server/LICENSE /sandbox/licenses/lsp_server.txt \
     && cp node_modules/zod/LICENSE /sandbox/licenses/zod.txt
 
 # ---- The sandbox files alone, to export with --output (not part of the image) ----

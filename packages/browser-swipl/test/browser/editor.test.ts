@@ -79,8 +79,17 @@ describe("editor for Prolog", () => {
       Array.from({ length: 10 }, () => vm.complete("x :- atom_len", 1, 13)),
     );
     for (const reply of replies) expect(reply.map(({ label }) => label)).toEqual(["atom_length"]);
-    expect(await vm.format("a.")).toBe(null);
     expect(await vm.signature("a(", 1, 2)).toBe(null);
+  });
+
+  it("formats with the shortcut, unless the code has a syntax error", async () => {
+    const { editor } = await open("a(X,Y):-X=Y.\nb(1,2).\n");
+    // The VM runs by then.
+    await runner?.language(prolog.runtime).check("", prolog.fileName);
+    await commands.typeInEditor("", ["Shift+Alt+F"]);
+    await expect.poll(() => editor.source()).toBe("a(X, Y) :- X = Y.\nb(1, 2).\n");
+    const vm = runner?.language(prolog.runtime);
+    expect(await vm?.format("a(1,2).\nb(X Y).\n")).toBe(null);
   });
 
   it("grades what is in the editor", async () => {
