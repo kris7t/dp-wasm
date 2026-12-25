@@ -10,6 +10,7 @@ import {
   SwiplWasm,
   verifySwiplEngine,
 } from "@dp-wasm/runtime-swipl";
+import { type Entry, GRADER_LIBRARY, installQlf } from "../src/qlf.ts";
 
 export const loader = new URL(import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js"));
 export const [wasm, data] = await Promise.all([
@@ -42,16 +43,14 @@ export function bootOptions(memoryBytes: number, stdout: string[] = [], stderr: 
 
 export async function installLibrary(
   module: initialize.SWIPLModule,
-  name = "grader",
+  entry: Entry = "grader",
 ): Promise<void> {
   module.FS.mkdirTree("/dp");
-  module.FS.writeFile(
-    "/dp/" + name + ".qlf",
-    await readFile(new URL("../dist/" + name + ".qlf", import.meta.url)),
-  );
+  const qlf = await readFile(new URL("../dist/" + entry + ".qlf", import.meta.url));
+  const path = installQlf(module.FS, entry, qlf);
   assert.equal(
     module.prolog.call(
-      "asserta(user:file_search_path(library, '/dp')), use_module('/dp/" + name + ".qlf', []).",
+      `asserta(user:file_search_path(library, '${GRADER_LIBRARY}')), use_module('${path}', []).`,
     ),
     true,
   );

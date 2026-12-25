@@ -5,7 +5,7 @@
             student_exception_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).
-:- use_module(bridge_io).
+:- use_module('../shared/bridge_io').
 :- use_module(bridge_term).
 :- use_module(bridge_handles).
 :- use_module(grader_verdict, [action_goal/2, finish_test/1, with_diagnostic/2]).

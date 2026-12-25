@@ -27,9 +27,9 @@ defmodule DpPopcorn.MixProject do
   defp application(:language), do: DpPopcorn.Language.Application
   defp application(_env), do: DpPopcorn.Application
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
-  defp elixirc_paths(:language), do: ["lib", "language"]
-  defp elixirc_paths(_env), do: ["lib"]
+  defp elixirc_paths(:test), do: ["lib/shared", "lib/grading", "test/support"]
+  defp elixirc_paths(:language), do: ["lib/shared", "lib/language"]
+  defp elixirc_paths(_env), do: ["lib/shared", "lib/grading"]
 
   defp deps do
     [

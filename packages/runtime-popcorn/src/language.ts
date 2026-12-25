@@ -19,7 +19,7 @@ export interface PopcornLanguageOptions {
 }
 
 /**
- * Boots a VM with ElixirSense, from a bundle of its own (`elixir/language/`),
+ * Boots a VM with ElixirSense, from a bundle of its own (`elixir/lib/language/`),
  * so that graders don't depend on it. Its host stops it by going away.
  */
 export async function bootPopcornLanguage(

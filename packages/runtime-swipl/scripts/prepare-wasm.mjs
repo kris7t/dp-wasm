@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 import { cookRuntime } from "../src/qlf.ts";
 import { SwiplWasm, verifySwiplEngine } from "../src/wasm.ts";
 import { prepareManual } from "./prepare-manual.mjs";
+import { prologSources } from "./prolog-sources.ts";
 
 import {
   MAX_PAGES,
@@ -122,22 +123,7 @@ const loader = import.meta.resolve("swipl-wasm/dist/swipl/swipl-web.js");
 const data = await readFile(new URL("swipl-web.data", loader));
 await verifySwiplEngine(patched, data);
 const runtime = await SwiplWasm.compile(patched, data);
-const read = async (fileName, dir) => ({
-  fileName,
-  source: await readFile(new URL(fileName, dir), "utf8"),
-});
-// The second is the formatter's, from lsp_server.
-const libraries = ["../prolog/lib/", "../prolog/vendor/lsp_server/"].map(
-  (dir) => new URL(dir, import.meta.url),
-);
-const sources = (
-  await Promise.all(
-    libraries.map(async (dir) => {
-      const files = (await readdir(dir)).filter((name) => name.endsWith(".pl")).sort();
-      return Promise.all(files.map((fileName) => read(fileName, dir)));
-    }),
-  )
-).flat();
+const sources = await prologSources(["lib", "vendor/lsp_server"]);
 for (const entry of ["student_bridge", "grader", "language"]) {
   const qlf = await cookRuntime(runtime, initialize, entry, sources);
   await writeFile(new URL(entry + ".qlf", outDir), qlf);

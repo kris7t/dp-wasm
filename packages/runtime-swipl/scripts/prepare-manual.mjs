@@ -22,7 +22,7 @@ export async function prepareManual(runtime) {
     return;
   }
   await verifyVersion(runtime, source);
-  const manual = [{ fileName: "manual.pl", source }];
+  const manual = [{ fileName: "vendor/manual/manual.pl", source }];
   await writeFile(cooked, await cookRuntime(runtime, initialize, "manual", manual));
 }
 

@@ -7,6 +7,6 @@
     "lib": ["es2024", "dom"],
     "types": ["node"]
   },
-  "include": [".", "../../core/test/simulation.ts"],
+  "include": [".", "../scripts/*.ts", "../../core/test/simulation.ts"],
   "references": [{ "path": ".." }]
 }

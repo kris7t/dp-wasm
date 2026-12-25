@@ -14,7 +14,7 @@ export interface SwiplLanguageOptions {
 }
 
 /**
- * Boots a VM with the language support (`prolog/lib/language.pl`) and the
+ * Boots a VM with the language support (`prolog/lib/language/language.pl`) and the
  * manual, which graders don't depend on. Its host stops it by going away.
  */
 export async function bootSwiplLanguage(options: SwiplLanguageOptions): Promise<LanguageVm> {

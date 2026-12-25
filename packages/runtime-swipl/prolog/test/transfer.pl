@@ -7,9 +7,9 @@
 :- use_module(library(random)).
 :- use_module(library(random_terms)).
 :- use_module(property).
-:- use_module('../lib/bridge_handles').
-:- use_module('../lib/bridge_io').
-:- use_module('../lib/bridge_term').
+:- use_module('../lib/grading/bridge_handles').
+:- use_module('../lib/shared/bridge_io').
+:- use_module('../lib/grading/bridge_term').
 
 % random_term generates shared subterms and copies, including zero-arity
 % compounds. Add open lists, dicts and sharing across the answer slots.

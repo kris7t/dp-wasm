@@ -29,7 +29,7 @@ import * as z from "zod";
 import { callSwiplStudent } from "./bridge.ts";
 import { SwiplBridgeMessageLimitError, type SwiplBridgeModule } from "./foreign-bridge.ts";
 import { gradeSwiplCase } from "./grader-cases.ts";
-import { writeBuildFile } from "./qlf.ts";
+import { GRADER_LIBRARY, installQlf, writeBuildFile } from "./qlf.ts";
 import { SwiplWasm, type SwiplFactory, type SwiplWorkerModule } from "./wasm.ts";
 import * as wire from "./worker-protocol.ts";
 
@@ -156,33 +156,27 @@ class WorkerVm {
   }
 
   install(runtime: Uint8Array): void {
+    // For what it compiles.
     this.module.FS.mkdirTree("/dp");
     const role = this.options.role;
-    writeBuildFile(
-      this.module.FS,
-      role === "student" ? "/dp/student_bridge.qlf" : "/dp/grader.qlf",
-      runtime,
-    );
+    const { FS } = this.module;
+    const path = installQlf(FS, role === "student" ? "student_bridge" : "grader", runtime);
     const root = rootOf(role);
-    this.module.FS.mkdirTree(root);
+    FS.mkdirTree(root);
     const entry =
-      role === "student"
-        ? "working_directory(_, '/submission'), use_module('/dp/student_bridge.qlf', [])."
-        : "asserta(user:file_search_path(library, '/dp'))," +
-          "working_directory(_, '/grader'), use_module('/dp/grader.qlf', []).";
+      (role === "grader" ? `asserta(user:file_search_path(library, '${GRADER_LIBRARY}')), ` : "") +
+      `working_directory(_, '${root}'), use_module('${path}', []).`;
     if (this.module.prolog.call(entry) !== true)
       throw new Error("Could not load the SWI-Prolog stub");
   }
 
   /** The editor's language VM: it reads the student's source, and never loads it. */
   installLanguage(runtime: Uint8Array, manual: Uint8Array | null): void {
-    this.module.FS.mkdirTree("/dp");
-    this.module.FS.mkdirTree(rootOf("student"));
-    writeBuildFile(this.module.FS, "/dp/language.qlf", runtime);
-    if (manual !== null) writeBuildFile(this.module.FS, "/dp/manual.qlf", manual);
-    const entry =
-      (manual === null ? "" : "use_module('/dp/manual.qlf', []), ") +
-      "use_module('/dp/language.qlf', []).";
+    const { FS } = this.module;
+    FS.mkdirTree(rootOf("student"));
+    const paths = manual === null ? [] : [installQlf(FS, "manual", manual)];
+    paths.push(installQlf(FS, "language", runtime));
+    const entry = paths.map((path) => `use_module('${path}', [])`).join(", ") + ".";
     if (this.module.prolog.call(entry) !== true)
       throw new Error("Could not load the SWI-Prolog language support");
   }
@@ -394,7 +388,7 @@ class WorkerVm {
   }
 }
 
-/** The language module's answer (see `prolog/lib/language.pl`). */
+/** The language module's answer (see `prolog/lib/language/language.pl`). */
 export function answerLanguage(bridge: SwiplBridgeModule, request: LanguageRequest): LanguageReply {
   switch (request.op) {
     // Completions and hovers show the arguments.

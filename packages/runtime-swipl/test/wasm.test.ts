@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
 import { verifySwiplEngine } from "@dp-wasm/runtime-swipl";
-import { cookRuntime } from "../src/qlf.ts";
+import { prologSources } from "../scripts/prolog-sources.ts";
+import { cookRuntime, installQlf } from "../src/qlf.ts";
 import { assertQlfSources, bootOptions, data, loader, MiB, runtime, wasm } from "./vm-harness.ts";
 
 const page = 64 * 1024;
@@ -21,14 +22,7 @@ void describe("SWI-Prolog Wasm", () => {
   });
 
   void it("reproduces each role's runtime QLF across clocks and source enumeration orders", async (t) => {
-    const dir = new URL("../prolog/lib/", import.meta.url);
-    const files = (await readdir(dir)).filter((file) => file.endsWith(".pl")).sort();
-    const library = await Promise.all(
-      files.map(async (fileName) => ({
-        fileName,
-        source: await readFile(new URL(fileName, dir), "utf8"),
-      })),
-    );
+    const library = await prologSources(["lib/shared", "lib/grading"]);
     let now = Date.UTC(2001, 0, 1);
     t.mock.method(Date, "now", () => now);
     for (const entry of ["student_bridge", "grader"] as const) {
@@ -42,39 +36,35 @@ void describe("SWI-Prolog Wasm", () => {
   });
 
   void it("cooks only the support files needed by each role and fails on source errors", async () => {
-    const shared = ["bridge_io", "bridge_term", "bridge_handles"];
+    const shared = ["shared/bridge_io", "grading/bridge_term", "grading/bridge_handles"];
     const { module } = await runtime.boot(initialize, bootOptions(64 * MiB));
-    module.FS.mkdir("/dp");
     for (const [entry, files] of [
-      ["student_bridge", [...shared, "diagnostics", "student_bridge"]],
+      ["student_bridge", [...shared, "shared/diagnostics", "grading/student_bridge"]],
       [
         "grader",
         [
           ...shared,
-          "grader",
-          "grader_bridge",
-          "grader_verdict",
-          "grader_compiler",
-          "grader_qlf",
-          "grader_cases",
-          "grader_validator",
+          "grading/grader",
+          "grading/grader_bridge",
+          "grading/grader_verdict",
+          "grading/grader_compiler",
+          "grading/grader_qlf",
+          "grading/grader_cases",
+          "grading/grader_validator",
         ],
       ],
     ] as const) {
-      const path = "/dp/" + entry + ".qlf";
-      module.FS.writeFile(
-        path,
-        await readFile(new URL("../dist/" + entry + ".qlf", import.meta.url)),
-      );
+      const qlf = await readFile(new URL("../dist/" + entry + ".qlf", import.meta.url));
+      const path = installQlf(module.FS, entry, qlf);
       assertQlfSources(
         module,
         path,
-        files.map((name) => "/dp/" + name + ".pl"),
+        files.map((name) => "/dp/lib/" + name + ".pl"),
       );
     }
     await assert.rejects(
       cookRuntime(runtime, initialize, "student_bridge", [
-        { fileName: "student_bridge.pl", source: ":- module(broken, []).\nbroken(." },
+        { fileName: "lib/grading/student_bridge.pl", source: ":- module(broken, []).\nbroken(." },
       ]),
       /Could not compile student_bridge.qlf: .*Syntax error/is,
     );

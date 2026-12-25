@@ -2,10 +2,10 @@
           [ compile_submission/2, load_qlf/2, halted_reply/1, load_submission/1,
             step/2, finish_session/0, stop/0 ]).
 
-:- use_module(bridge_io).
+:- use_module('../shared/bridge_io').
 :- use_module(bridge_term).
 :- use_module(bridge_handles, [save_snapshot/2, load_snapshot/2, clear_snapshots/0]).
-:- use_module(diagnostics, [problem_code/2, problem_diagnostic/6]).
+:- use_module('../shared/diagnostics', [problem_code/2, problem_diagnostic/6]).
 :- use_module(library(assoc), [get_assoc/3]).
 :- use_module(library(lists), [member/2]).
 :- use_module(library(prolog_wrap), [wrap_predicate/4]).

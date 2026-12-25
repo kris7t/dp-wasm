@@ -8,12 +8,12 @@
 :- use_module(library(random)).
 :- use_module(property).
 :- use_module(source, [take_events/1]).
-:- use_module('../lib/bridge_io').
-:- use_module('../lib/bridge_term').
-:- use_module('../lib/bridge_handles', [load_snapshot/2]).
-:- use_module('../lib/grader_bridge', [start/1, student_call/1, student_call/2,
+:- use_module('../lib/shared/bridge_io').
+:- use_module('../lib/grading/bridge_term').
+:- use_module('../lib/grading/bridge_handles', [load_snapshot/2]).
+:- use_module('../lib/grading/grader_bridge', [start/1, student_call/1, student_call/2,
                                        student_fetch/2, detach/2]).
-:- use_module('../lib/student_bridge', []).
+:- use_module('../lib/grading/student_bridge', []).
 
 load_source :-
     module_property(test_submission, file(File)),

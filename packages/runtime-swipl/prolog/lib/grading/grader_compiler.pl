@@ -4,7 +4,7 @@
 
 :- use_module(library(apply), [maplist/2, maplist/3]).
 :- use_module(library(json), [json_write_dict/3]).
-:- use_module(bridge_io, [parse_message/2]).
+:- use_module('../shared/bridge_io', [parse_message/2]).
 :- use_module(grader, []).
 :- use_module(grader_qlf, [runtime_declaration/4, runtime_helpers/4, save_grader_qlf/2,
                            save_include_qlf/2]).

@@ -29,14 +29,15 @@ COPY packages/runtime-popcorn/elixir/mix.exs packages/runtime-popcorn/elixir/mix
 COPY packages/runtime-popcorn/elixir/config config
 COPY packages/runtime-popcorn/elixir/patches patches
 RUN mix deps.get
-COPY packages/runtime-popcorn/elixir/lib lib
+COPY packages/runtime-popcorn/elixir/lib/shared lib/shared
+COPY packages/runtime-popcorn/elixir/lib/grading lib/grading
 # Only the uncompressed assets are loaded from disk.
 RUN MIX_ENV=prod mix popcorn.cook --out-dir /src/bundle \
     && find /src/bundle \( -name '*.br' -o -name '*.gz' \) -delete
 
 # ---- Cook the editor's language bundle, with ElixirSense ----
 FROM bundle AS bundle-language
-COPY packages/runtime-popcorn/elixir/language language
+COPY packages/runtime-popcorn/elixir/lib/language lib/language
 RUN MIX_ENV=language mix popcorn.cook --out-dir /src/bundle-language \
     && find /src/bundle-language \( -name '*.br' -o -name '*.gz' \) -delete
 

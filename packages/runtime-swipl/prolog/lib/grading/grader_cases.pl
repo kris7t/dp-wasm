@@ -1,7 +1,7 @@
 :- module(dp_swipl_cases, [load_cases/1, load_files_for_cases/2, start_case/1, restore_imports/5]).
 
 :- use_module(library(error), [must_be/2]).
-:- use_module(bridge_io, [parse_message/2, term_preview/2, limit_text/3]).
+:- use_module('../shared/bridge_io', [parse_message/2, term_preview/2, limit_text/3]).
 :- use_module(grader, []).
 :- use_module(grader_bridge, [body_status/2, drain_closes/1, flush_closes/0, start_result/1,
                               student_exception_diagnostic/2]).

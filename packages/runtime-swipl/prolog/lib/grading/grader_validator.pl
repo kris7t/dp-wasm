@@ -3,7 +3,7 @@
 :- use_module(library(prolog_codewalk), [prolog_walk_code/1]).
 :- use_module(library(json), [json_write_dict/3]).
 :- use_module(grader_cases, [load_files_for_cases/2]).
-:- use_module(bridge_io, [parse_message/2]).
+:- use_module('../shared/bridge_io', [parse_message/2]).
 :- use_module(grader_compiler, [checked_load/1]).
 
 :- multifile prolog:called_by/4, prolog:error_message//1.

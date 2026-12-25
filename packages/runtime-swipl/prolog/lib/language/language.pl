@@ -14,8 +14,8 @@ Lines count from 1; columns from 0, in UTF-16 code units, as the editor
 counts them.
 */
 
-:- use_module(bridge_io, [parse_message/2]).
-:- use_module(diagnostics,
+:- use_module('../shared/bridge_io', [parse_message/2]).
+:- use_module('../shared/diagnostics',
               [character_column/3, line/3, locate/5, position/4, problem_code/2, problem_diagnostic/6,
                token_at/5, variable_start/1, word_before/3]).
 :- use_module(library(apply), [exclude/3, maplist/3]).
@@ -24,8 +24,8 @@ counts them.
 :- use_module(library(operators), [pop_operators/1, push_operators/2]).
 :- use_module(library(prolog_xref),
               [xref_called/5, xref_clean/1, xref_defined/3, xref_op/2, xref_source/2]).
-:- use_module(lsp_formatter, [formatted/3]).
-:- use_module(lsp_reading_source, [read_term_positions/3]).
+:- use_module('../../vendor/lsp_server/lsp_formatter', [formatted/3]).
+:- use_module('../../vendor/lsp_server/lsp_reading_source', [read_term_positions/3]).
 
 :- dynamic analysed/2, offered/3.
 :- thread_local checking/0, collecting/0, problem/2.

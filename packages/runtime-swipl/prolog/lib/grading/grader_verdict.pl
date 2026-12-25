@@ -5,7 +5,7 @@
             feedback_value/2, action_goal/2, with_diagnostic/2 ]).
 
 :- use_module(library(error), [must_be/2]).
-:- use_module(bridge_io, [term_preview/2]).
+:- use_module('../shared/bridge_io', [term_preview/2]).
 
 :- meta_predicate require(0), require(0, :), with_verdict_context(+, 0),
                   with_diagnostic(+, 0).

@@ -4,13 +4,12 @@
  * `DP_PROLOG_SEED=N` to replay a failure reported as `trial(N)`.
  */
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
+import { prologSources } from "../scripts/prolog-sources.ts";
 import { bootOptions, MiB, runtime } from "./vm-harness.ts";
 
-const prolog = new URL("../prolog/", import.meta.url);
 const root = "/dp-test";
 
 function replaySeed(): number | undefined {
@@ -21,24 +20,17 @@ function replaySeed(): number | undefined {
   return seed;
 }
 
-async function copySources(module: initialize.SWIPLModule, dir: string): Promise<void> {
-  module.FS.mkdirTree(`${root}/${dir}`);
-  for (const file of await readdir(new URL(dir + "/", prolog))) {
-    if (!file.endsWith(".pl")) continue;
-    module.FS.writeFile(
-      `${root}/${dir}/${file}`,
-      await readFile(new URL(`${dir}/${file}`, prolog), "utf8"),
-    );
-  }
-}
-
 async function runSuite(file: string, unit: string): Promise<void> {
   const output: string[] = [];
   const { module } = await runtime.boot(initialize, bootOptions(256 * MiB, output, output));
-  await Promise.all([copySources(module, "lib"), copySources(module, "test")]);
+  for (const { fileName, source } of await prologSources(["lib", "test"])) {
+    const path = `${root}/${fileName}`;
+    module.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
+    module.FS.writeFile(path, source);
+  }
   const seed = replaySeed();
   const goals = [
-    `asserta(user:file_search_path(library, '${root}/lib'))`,
+    `asserta(user:file_search_path(library, '${root}/lib/grading'))`,
     ...(seed === undefined ? [] : [`create_prolog_flag(dp_prolog_seed, ${String(seed)}, [])`]),
     `consult('${root}/test/${file}')`,
   ];
