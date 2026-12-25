@@ -44,6 +44,7 @@ describe.skipIf(!cooked)("editor", () => {
       runner,
       ...(onChange && { onChange }),
     });
+    await editor.ready;
     return { editor, runner };
   }
 
@@ -63,16 +64,15 @@ describe.skipIf(!cooked)("editor", () => {
 
   it("shows signatures only once a parenthesis or a comma is typed", async () => {
     await open(UNFINISHED);
-    const shown = () =>
-      [...document.body.children].some((child) =>
-        child.shadowRoot?.querySelector(".cm-dp-signature"),
-      );
     await commands.typeInEditor("if total", ["ControlOrMeta+End"]);
     // Longer than it takes to show.
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(shown()).toBe(false);
+    const shown = [...document.body.children].some((child) =>
+      child.shadowRoot?.querySelector(".cm-dp-signature"),
+    );
+    expect(shown).toBe(false);
     await commands.typeInEditor(" == helper_one(");
-    await expect.poll(shown).toBe(true);
+    expect(await commands.editorTexts(".cm-dp-signature")).toEqual(["helper_one(x, y)"]);
   });
 
   it("offers only what starts with what is typed, so that Enter leaves it alone", async () => {
@@ -96,8 +96,6 @@ describe.skipIf(!cooked)("editor", () => {
 
   it("shows documentation as text", async () => {
     await open(`${UNFINISHED}helper_one(1, 2)\n  end\nend\n`);
-    // Gives the VM time to boot: a hover is asked for only once.
-    await commands.editorTexts(".cm-lintRange-warning, .cm-line");
     await commands.hoverInEditor("helper_one");
     const [shown] = await commands.editorTexts(".cm-tooltip .cm-dp-doc");
     expect(shown).toContain("Solution.helper_one(x, y)");
@@ -183,7 +181,6 @@ end
       "defmodule Solution do\n  def fib(n), do: grow([n])\n  def greet(n), do: grow([n])\n" +
       "  defp grow(list), do: grow([list, list | list])\nend\n";
     const { editor, runner } = await open(source);
-    // The language VM runs by now.
     await commands.typeInEditor("\nEnum.ma", ["ControlOrMeta+End"]);
     await commands.editorTexts(".cm-completionLabel");
     const path = await commands.bundleExample("elixir/fib");

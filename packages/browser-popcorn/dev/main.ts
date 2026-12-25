@@ -40,5 +40,6 @@ async function runTests() {
 }
 
 run.addEventListener("click", () => void runTests());
+await editor.ready;
 run.disabled = false;
 results.textContent = "Ready.";

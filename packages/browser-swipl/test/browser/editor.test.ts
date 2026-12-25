@@ -36,6 +36,7 @@ describe("editor for Prolog", () => {
     });
     runner = new BrowserRunner({ sandbox });
     editor = openEditor({ parent: document.body, source, language: prolog, runner });
+    await editor.ready;
     return { editor, runner };
   }
 
@@ -88,7 +89,6 @@ describe("editor for Prolog", () => {
 
   it("shows comments as text", async () => {
     await open(`${SOURCE}x :- nosuch, helper_one(1, _).\n`);
-    // The VM runs by then: a hover is asked for only once.
     expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["nosuch"]);
     await commands.hoverInEditor("helper_one");
     const [shown] = await commands.editorTexts(".cm-tooltip .cm-dp-doc");
@@ -142,8 +142,6 @@ describe("editor for Prolog", () => {
 
   it("formats with the shortcut, unless the code has a syntax error", async () => {
     const { editor } = await open("a(X,Y):-X=Y.\nb(1,2).\n");
-    // The VM runs by then.
-    await runner?.language(prolog.runtime).check("", prolog.fileName);
     await commands.typeInEditor("", ["Shift+Alt+F"]);
     await expect.poll(() => editor.source()).toBe("a(X, Y) :- X = Y.\nb(1, 2).\n");
     const vm = runner?.language(prolog.runtime);

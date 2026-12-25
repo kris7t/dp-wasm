@@ -203,6 +203,7 @@ const editor = openEditor({
   runner,
   onChange: (source) => save(source),
 });
+await editor.ready; // its language support has loaded
 const result = await editor.grade(fib, "submission");
 ```
 

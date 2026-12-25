@@ -80,6 +80,11 @@ export interface EditorOptions {
 
 /** An open editor. */
 export interface Editor {
+  /**
+   * Resolves once the language VM has loaded, or can't. The student can edit
+   * before, but completions and the like only come then. Never rejects.
+   */
+  readonly ready: Promise<void>;
   /** The text as it is now: the student's, to check as any submission. */
   source(): string;
   /**
@@ -390,6 +395,8 @@ function intelligence(host: LanguageClient, language: EditorLanguage) {
 export function openEditor(options: EditorOptions): Editor {
   const { parent, source, language, runner, onChange } = options;
   const host = language && runner?.language(language.runtime);
+  // The first completions load much of the VM's code.
+  const ready = Promise.resolve(host?.complete("", 1, 0)).then(() => undefined);
 
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -427,6 +434,7 @@ export function openEditor(options: EditorOptions): Editor {
     }),
   });
   return {
+    ready,
     source: () => view.state.doc.toString(),
     grade: async (assignment, submission, options) => {
       if (runner === undefined) throw new Error("the editor has no runner to grade with");
