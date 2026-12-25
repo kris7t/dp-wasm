@@ -7,7 +7,7 @@ import type {
   SignatureHelp,
 } from "@dp-wasm/core";
 
-import { CHECK_FAILED, LANGUAGE, LANGUAGE_STOP, LanguageReplies } from "./protocol.ts";
+import { LANGUAGE, LANGUAGE_STOP, LanguageReplies } from "./protocol.ts";
 
 type Ask = (method: string, params: unknown) => Promise<unknown>;
 
@@ -47,10 +47,10 @@ export class LanguageClient {
     return reply.then((value) => LanguageReplies.format.parse(value)).catch(() => null);
   }
 
-  /** Compiles the code. If that takes the VM down, it says so instead. */
-  check(source: string, fileName: string): Promise<readonly LanguageDiagnostic[]> {
+  /** Finds what is wrong with the code; `null` if that takes the VM down. */
+  check(source: string, fileName: string): Promise<readonly LanguageDiagnostic[] | null> {
     const reply = this.#request({ op: "check", source, fileName });
-    return reply.then((value) => LanguageReplies.check.parse(value)).catch(() => CHECK_FAILED);
+    return reply.then((value) => LanguageReplies.check.parse(value)).catch(() => null);
   }
 
   /** Stops the VM, until it is asked again. */

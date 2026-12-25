@@ -92,25 +92,33 @@ describe("editor for Prolog", () => {
     expect(await vm?.format("a(1,2).\nb(X Y).\n")).toBe(null);
   });
 
-  it("marks what only compiling finds, until the next change", async () => {
-    const source = "fib(0, Unused).\natom_length(a, b).\n";
+  it("marks what compiling finds with what the live check does", async () => {
+    const source = "fib(0, Unused).\natom_length(a, b).\n:- nosuch(1).\n";
     const { editor, runner } = await open(source);
-    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused"]);
+    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused", "nosuch"]);
     const path = await commands.bundleExample(EXAMPLE);
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const { status, compile } = await runner.grade(fib, "submission", source);
+    const compilation = editor.startCompilation();
+    expect(compilation.source).toBe(source);
+    const graded = runner.grade(fib, "submission", compilation.source);
+    await commands.typeInEditor("% changed\n", ["ControlOrMeta+Home"]);
+    const { status, compile } = await graded;
     expect(status).toBe("compile_error");
-    editor.showDiagnostics("other text", compile.diagnostics);
-    editor.showDiagnostics(source, compile.diagnostics);
-    expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["atom_length(a, b)."]);
-    // Both find this one.
-    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused"]);
-    await commands.typeInEditor("% changed", ["ControlOrMeta+End"]);
-    const marked = () =>
-      [...document.body.children].some((child) =>
-        child.shadowRoot?.querySelector(".cm-lintRange-error"),
+    compilation.finish(compile.diagnostics);
+    // The live check finds the second, too, but not that it's an error.
+    const errors = ["atom_length(a, b).", "nosuch"];
+    const marked = (severity: string) =>
+      [...document.body.children].flatMap((child) =>
+        [...(child.shadowRoot?.querySelectorAll(`.cm-lintRange-${severity}`) ?? [])].map(
+          ({ textContent }) => textContent,
+        ),
       );
-    await expect.poll(marked, { timeout: 10_000 }).toBe(false);
+    expect(marked("error")).toEqual(errors);
+    expect(marked("warning")).toEqual(["Unused"]);
+    // Fixes one: the live check tells, and the rest stays.
+    await commands.typeInEditor("nosuch(1).\n", ["ControlOrMeta+End"]);
+    await expect.poll(() => marked("error"), { timeout: 10_000 }).toEqual(["atom_length(a, b)."]);
+    expect(marked("warning")).toEqual(["Unused"]);
   });
 
   it("grades what is in the editor", async () => {

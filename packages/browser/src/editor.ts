@@ -16,7 +16,7 @@ import {
 } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
 import { type LanguageSupport, syntaxTree } from "@codemirror/language";
-import { type Diagnostic, forceLinting, linter } from "@codemirror/lint";
+import { setDiagnostics } from "@codemirror/lint";
 import { EditorState, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   EditorView,
@@ -28,10 +28,19 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { Completions, SignatureHelp } from "@dp-wasm/core";
-import type { CompileDiagnostic, SourcePosition } from "@dp-wasm/model";
+import type { CompileDiagnostic } from "@dp-wasm/model";
 import { basicSetup } from "codemirror";
 
 import type { LanguageClient } from "./language-client.ts";
+import {
+  checkFinished,
+  compilationFinished,
+  compilationStarted,
+  isChecked,
+  marksField,
+  offset,
+  shownMarks,
+} from "./marks.ts";
 import type { BrowserRunner } from "./runner.ts";
 
 /** A runtime's language in the editor. */
@@ -73,13 +82,24 @@ export interface Editor {
   /** The text as it is now: the student's, to check as any submission. */
   source(): string;
   /**
-   * Marks what grading `source` told of it (`compile.diagnostics` of the
-   * result), such as errors that only compiling finds, until the next change.
-   * Does nothing if the text has changed since.
+   * To call when grading the text starts, so that what compiling finds can be
+   * marked, although the student may edit the text meanwhile.
    */
-  showDiagnostics(source: string, diagnostics: readonly CompileDiagnostic[]): void;
+  startCompilation(): Compilation;
   /** Removes the editor and its language VM. */
   close(): void;
+}
+
+/** A compilation of the editor's text. */
+export interface Compilation {
+  /** The text to compile, as it was at the start. */
+  readonly source: string;
+  /**
+   * Marks what compiling found (`compile.diagnostics` of the result), in place
+   * of what the last one did. Does nothing if another has started since. Not
+   * to be called if the text wasn't compiled, e.g. as grading failed.
+   */
+  finish(diagnostics: readonly CompileDiagnostic[]): void;
 }
 
 const CHANGE_DELAY_MS = 200;
@@ -95,12 +115,6 @@ const ICONS: Record<Completions[number]["kind"], string> = {
   field: "property",
   keyword: "keyword",
 };
-
-/** A position the VM gave, wherever it is, as one in `doc`. */
-function offset(doc: Text, { line, column }: SourcePosition): number {
-  const at = doc.line(Math.min(line, doc.lines));
-  return Math.min(at.from + column, at.to);
-}
 
 function position(doc: Text, pos: number): [line: number, column: number] {
   const line = doc.lineAt(pos);
@@ -252,45 +266,56 @@ function signatures(host: LanguageClient) {
   return [shown, plugin, close];
 }
 
-const setCompiled = StateEffect.define<readonly CompileDiagnostic[]>();
-/** What grading told of the text as it is now. */
-const compiled = StateField.define<readonly CompileDiagnostic[]>({
-  create: () => [],
-  update(value, transaction) {
-    for (const effect of transaction.effects) if (effect.is(setCompiled)) return effect.value;
-    return transaction.docChanged ? [] : value;
-  },
-});
+/** Changes the marks (see `marks.ts`), and shows them. */
+function mark(view: EditorView, effect: StateEffect<unknown>): void {
+  view.dispatch({ effects: effect });
+  view.dispatch(setDiagnostics(view.state, shownMarks(view.state)));
+}
 
-/** Marks what grading told of the text, and what the language VM does, if any. */
+/** Has the language VM, if any, check the text once the student stops typing. */
 function checker(host: LanguageClient | undefined, language: EditorLanguage | undefined) {
-  const source = async ({ state }: EditorView): Promise<Diagnostic[]> => {
-    const { doc } = state;
-    const checked = host && language ? await host.check(doc.toString(), language.fileName) : [];
-    const marks = new Map<string, Diagnostic>();
-    for (const { severity = "error", message, from, to } of [
-      ...state.field(compiled),
-      ...checked,
-    ]) {
-      // The page shows those that aren't about one place.
-      if (from === undefined) continue;
-      const start = offset(doc, from);
-      // To the end of the line, unless the compiler tells.
-      const end = to ? offset(doc, to) : doc.lineAt(start).to;
-      const key = `${String(start)} ${message}`;
-      // Both can find the same.
-      if (marks.has(key)) continue;
-      marks.set(key, { from: Math.min(start, end), to: Math.max(start, end), severity, message });
-    }
-    return [...marks.values()];
-  };
-  return [
-    compiled,
-    linter(source, {
-      delay: CHECK_DELAY_MS,
-      needsRefresh: ({ startState, state }) => startState.field(compiled) !== state.field(compiled),
-    }),
-  ];
+  return ViewPlugin.fromClass(
+    class {
+      #timer: ReturnType<typeof setTimeout> | undefined;
+      /** The text being checked. */
+      #checking: Text | undefined;
+      #closed = false;
+      readonly #view: EditorView;
+
+      constructor(view: EditorView) {
+        this.#view = view;
+        this.#schedule();
+      }
+
+      update(update: ViewUpdate) {
+        if (update.docChanged) this.#schedule();
+      }
+
+      destroy() {
+        this.#closed = true;
+        clearTimeout(this.#timer);
+      }
+
+      #schedule() {
+        clearTimeout(this.#timer);
+        this.#timer = setTimeout(() => void this.check(), CHECK_DELAY_MS);
+      }
+
+      /** Checks the text now, unless it has been. */
+      async check() {
+        clearTimeout(this.#timer);
+        const { state } = this.#view;
+        const { doc } = state;
+        if (isChecked(state) || this.#checking === doc) return;
+        this.#checking = doc;
+        const diagnostics =
+          host && language ? await host.check(doc.toString(), language.fileName) : [];
+        if (this.#checking === doc) this.#checking = undefined;
+        if (!this.#closed) mark(this.#view, checkFinished.of({ doc, diagnostics }));
+      }
+    },
+    { provide: () => marksField },
+  );
 }
 
 /** Replaces only what formatting changes, so that the cursor stays where it is. */
@@ -355,6 +380,7 @@ export function openEditor(options: EditorOptions): Editor {
   const { parent, source, language, runner, onChange } = options;
   const host = language && runner?.language(language.runtime);
 
+  let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     clearTimeout(timer);
@@ -368,6 +394,7 @@ export function openEditor(options: EditorOptions): Editor {
   container.style.height = "100%";
   const root = container.attachShadow({ mode: "open" });
   parent.append(container);
+  const checks = checker(host, language);
   const view = new EditorView({
     parent: root,
     root,
@@ -375,7 +402,7 @@ export function openEditor(options: EditorOptions): Editor {
       doc: source,
       extensions: [
         language && host ? intelligence(host, language) : [],
-        checker(host, language),
+        checks,
         language?.support() ?? [],
         basicSetup,
         keymap.of([indentWithTab]),
@@ -390,12 +417,21 @@ export function openEditor(options: EditorOptions): Editor {
   });
   return {
     source: () => view.state.doc.toString(),
-    showDiagnostics: (source, diagnostics) => {
-      if (view.state.doc.toString() !== source) return;
-      view.dispatch({ effects: setCompiled.of(diagnostics) });
-      forceLinting(view);
+    startCompilation: () => {
+      const id = {};
+      const source = view.state.doc.toString();
+      view.dispatch({ effects: compilationStarted.of(id) });
+      // What it finds is compared with what checking the same text does.
+      void view.plugin(checks)?.check();
+      return {
+        source,
+        finish: (diagnostics) => {
+          if (!closed) mark(view, compilationFinished.of({ id, diagnostics }));
+        },
+      };
     },
     close: () => {
+      closed = true;
       if (timer !== undefined) changed();
       host?.stop();
       view.destroy();

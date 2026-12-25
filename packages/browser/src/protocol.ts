@@ -10,7 +10,6 @@ import {
   FormattedSource,
   Hover,
   JobSpec,
-  type LanguageDiagnostic,
   LanguageRequest,
   SignatureHelp,
 } from "@dp-wasm/core";
@@ -38,18 +37,8 @@ export const LanguageReplies = {
   hover: Hover,
   signature: SignatureHelp,
   format: FormattedSource.nullable(),
-  check: Diagnostics,
+  check: Diagnostics.nullable(),
 } as const;
-
-/** What checking code that takes the VM down finds. */
-export const CHECK_FAILED: readonly LanguageDiagnostic[] = [
-  {
-    severity: "error",
-    message: "Compiling this code failed: it may take too much time or memory.",
-    from: { line: 1, column: 0 },
-    to: null,
-  },
-];
 
 // The coordinator asks a host worker, besides VMs:
 

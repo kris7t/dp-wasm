@@ -203,13 +203,14 @@ const editor = openEditor({
   runner,
   onChange: (source) => save(source),
 });
-const source = editor.source();
-const result = await runner.grade(fib, "submission", source);
-editor.showDiagnostics(source, result.compile.diagnostics);
+const compilation = editor.startCompilation();
+const result = await runner.grade(fib, "submission", compilation.source);
+if (result.status !== "infrastructure_error") compilation.finish(result.compile.diagnostics);
 ```
 
-`showDiagnostics` marks what only compiling finds in a Prolog submission, such
-as redefining a built-in predicate. Elixir's compiler already runs as the
+`finish` marks what only compiling finds in a Prolog submission, such as
+redefining a built-in predicate, until the next compilation finishes. The student
+can keep editing meanwhile: the marks move with the text. Elixir's compiler already runs as the
 student types, and the diagnostics of its grading don't have positions.
 
 The editor runs in the page, and what it knows of the language comes from a VM

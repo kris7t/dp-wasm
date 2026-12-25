@@ -7,7 +7,7 @@ import type { LanguageRequest } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { HostWorker } from "./host-workers.ts";
-import { CHECK_FAILED, HOST_LANGUAGE, HOST_LANGUAGE_START, LanguageReplies } from "./protocol.ts";
+import { HOST_LANGUAGE, HOST_LANGUAGE_START, LanguageReplies } from "./protocol.ts";
 
 const LanguageOutcome = z.union([
   z.strictObject({
@@ -53,7 +53,7 @@ export class LanguageHost {
     // checks, which would take down that one, too.
     if (reply === LOST && request.op !== "check") reply = await this.#ask(request);
     if (reply !== undefined && reply !== LOST) return reply;
-    if (request.op === "check") return this.#unavailable ? [] : CHECK_FAILED;
+    if (request.op === "check") return this.#unavailable ? [] : null;
     return request.op === "complete" ? [] : null;
   }
 

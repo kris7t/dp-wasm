@@ -104,11 +104,7 @@ describe.skipIf(!cooked)("editor", () => {
     void check.then(() => (checking.done = true));
     // One is always waiting for its answer, also when the VM goes.
     while (!checking.done) expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
-    expect(await check).toEqual([
-      expect.objectContaining({
-        message: expect.stringMatching(/^Compiling this code failed/) as string,
-      }),
-    ]);
+    expect(await check).toBe(null);
     expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
   });
 
