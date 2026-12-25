@@ -166,19 +166,57 @@ offered(Name, Arity) :-
     (   offered(_, _, _)
     ->  true
     ;   forall(( has_manual
-               ->  dp_swipl_manual:documented(Name0, Arity0, _, _),
-                   provided(Name0, Arity0, Name1, Library)
-               ;   undocumented(Name1, Arity0, Library)
+               ->  dp_swipl_manual:documented(Name0, Arity0, Section, _, _),
+                   provided(Section, Name0, Arity0, Library)
+               ;   undocumented(Name0, Arity0, Library)
                ),
-               assertz(offered(Name1, Arity0, Library)))
+               assertz(offered(Name0, Arity0, Library)))
     ),
     offered(Name, Arity, _).
 
-has_manual :- current_predicate(dp_swipl_manual:documented/4).
+has_manual :- current_predicate(dp_swipl_manual:documented/5).
 
-documented(Name, Arity, Signature, Doc) :-
+%!  documented(+Name, +Arity, +Origin, -Signature, -Doc) is semidet.
+%
+%   Libraries can have different predicates of the same name, so a library's is
+%   described by the manual's section on that library, or by one that names no
+%   library, but never by that on another.
+documented(Name, Arity, Origin, Signature, Doc) :-
     has_manual,
-    dp_swipl_manual:documented(Name, Arity, Signature, Doc).
+    (   dp_swipl_manual:documented(Name, Arity, Section, Signature, Doc),
+        section_on(Section, Origin)
+    ->  true
+    ;   dp_swipl_manual:documented(Name, Arity, none, Signature, Doc)
+    ->  true
+    ;   Origin == system,
+        functor(Head, Name, Arity),
+        predicate_property(system:Head, defined),
+        dp_swipl_manual:documented(Name, Arity, Section, Signature, Doc),
+        Section \== function
+    ->  true
+    ).
+
+section_on(function, function).
+section_on(Section, library(Path)) :-
+    atom_concat(/, Section, End),
+    atom_concat(/, Path, Whole),
+    sub_atom(Whole, _, _, 0, End).
+
+%!  origin(+File, +Name, +Arity, -Origin) is det.
+%
+%   Where a predicate that isn't the source's own is from: `system`, or
+%   `library(Path)`, without the extension.
+origin(File, Name, Arity, library(Path)) :-
+    functor(Head, Name, Arity),
+    xref_defined(File, Head, imported(From)),
+    !,
+    ( From = library(Path0) -> true ; Path0 = From ),
+    format(atom(Path1), "~w", [Path0]),
+    file_name_extension(Path, _, Path1).
+origin(_, Name, Arity, library(Path)) :-
+    '$in_library'(Name, Arity, Path),
+    !.
+origin(_, _, _, system).
 
 undocumented(Name, Arity, system) :-
     predicate_property(system:Head, visible),
@@ -187,14 +225,13 @@ undocumented(Name, Arity, system) :-
 undocumented(Name, Arity, Library) :-
     '$in_library'(Name, Arity, Library).
 
-provided(Documented, _, Name, function) :-
-    atom_concat('f-', Name, Documented),
+provided(function, _, _, function) :-
     !.
-provided(Name, Arity, Name, system) :-
+provided(_, Name, Arity, system) :-
     functor(Head, Name, Arity),
     predicate_property(system:Head, defined),
     !.
-provided(Name, Arity, Name, Library) :-
+provided(_, Name, Arity, Library) :-
     '$in_library'(Name, Arity, Library),
     !.
 
@@ -212,31 +249,24 @@ describe(File, Lines, Name, Arity, Signature, none, Doc) :-
         doc_text(Comment, Doc)
     ).
 describe(File, _, Name, Arity, Signature, Library, Doc) :-
-    documented(Name, Arity, Signature, Doc),
+    origin(File, Name, Arity, Origin),
+    documented(Name, Arity, Origin, Signature, Doc),
     !,
-    (   functor(Head, Name, Arity),
-        xref_defined(File, Head, imported(From))
-    ->  library_name(From, Library)
-    ;   '$in_library'(Name, Arity, Path)
-    ->  library_name(Path, Library)
-    ;   Library = none
-    ).
+    origin_library(Origin, Library).
 describe(_, _, Name, Arity, Signature, none, Doc) :-
-    atom_concat('f-', Name, Function),
-    documented(Function, Arity, Signature, Doc),
+    documented(Name, Arity, function, Signature, Doc),
     !.
-describe(_, _, Name, Arity, Signature, none, "") :-
+describe(File, _, Name, Arity, Signature, Library, "") :-
+    origin(File, Name, Arity, Origin),
+    origin_library(Origin, Library),
     indicator(Name, Arity, Signature).
 
 indicator(Name, Arity, Text) :-
     format(string(Text), "~q", [Name/Arity]).
 
-library_name(library(Name), Library) :-
-    !,
-    format(string(Library), "library(~w)", [Name]).
-library_name(Path, Library) :-
-    file_base_name(Path, File),
-    file_name_extension(Base, _, File),
+origin_library(system, none).
+origin_library(library(Path), Library) :-
+    file_base_name(Path, Base),
     format(string(Library), "library(~w)", [Base]).
 
 

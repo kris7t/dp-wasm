@@ -135,6 +135,32 @@ void describe("language support", () => {
       assert.equal(found.items.length, 4);
     });
 
+    void it("shows the documentation of the predicate's own library", needsManual, () => {
+      const title = (library: string, goal: string) => {
+        const found = hover(`:- use_module(library(${library})).\nx :- |${goal}.`);
+        return [found?.items[0]?.title, found?.items[0]?.specs[0], found?.items[0]?.doc !== ""];
+      };
+      // The manual has another in a section that isn't on a library.
+      assert.deepEqual(title("prolog_debug", "spy(_)"), [
+        "spy(:Spec)",
+        "library(prolog_debug)",
+        true,
+      ]);
+      // It has no section on `clpr`, and `hide/1` only in one on another library.
+      assert.deepEqual(title("clpr", "sup(_, _)"), [
+        "sup(+Expression, -Sup)",
+        "library(clpr)",
+        true,
+      ]);
+      assert.deepEqual(title("dialect/tau/dom", "hide(_)"), ["hide/1", "library(dom)", false]);
+    });
+
+    void it("shows the manual for grammar rules and functions", needsManual, () => {
+      const digits = hover(":- use_module(library(dcg/basics)).\nx --> dig|its(_).");
+      assert.equal(digits?.items[0]?.title, "digits(?Chars)//");
+      assert.equal(hover("x(Y) :- Y is sq|rt(2).")?.items[0]?.title, "sqrt(+Expr)");
+    });
+
     void it("shows operators", needsManual, () => {
       const found = hover("x(L) :- a =|.. L.");
       assert.deepEqual(found?.from, { line: 1, column: 10 });
