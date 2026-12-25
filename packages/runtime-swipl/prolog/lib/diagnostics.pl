@@ -1,5 +1,5 @@
 :- module(dp_swipl_diagnostics,
-          [ problem_diagnostic/6, locate/5, line/3, token_at/5, word_before/3,
+          [ problem_diagnostic/6, problem_code/2, locate/5, line/3, token_at/5, word_before/3,
             variable_start/1, character_column/3, position/4 ]).
 
 /** <module> Messages about a source, and positions in it
@@ -34,10 +34,48 @@ problem_diagnostic(_, singletons(_, Names), Line, _, Lines, Diagnostic) :-
     format(string(Text), "Singleton variable: ~w", [Name]),
     Diagnostic = _{severity: "warning", message: Text, from: From, to: To}.
 problem_diagnostic(Severity0, Message, Line, _, _, Diagnostic) :-
-    message_to_string(Message, Text),
+    (   Message = worded(Code, Text)
+    ->  true
+    ;   message_to_string(Message, Text),
+        problem_code(Message, Code)
+    ),
     atom_string(Severity0, Severity),
     ( Line == none -> From = null ; From = _{line: Line, column: 0} ),
-    Diagnostic = _{severity: Severity, message: Text, from: From, to: null}.
+    Diagnostic0 = _{severity: Severity, message: Text, from: From, to: null},
+    ( Code == none -> Diagnostic = Diagnostic0 ; Diagnostic = Diagnostic0.put(code, Code) ).
+
+%!  problem_code(+Message, -Code) is det.
+%
+%   What the message term is about, if the compiler and the cross-referencer
+%   word it differently; or `none`. The editor shows problems with the same
+%   code on a line once.
+problem_code(Message, Code) :-
+    (   about(Message, What, About),
+        format(string(Text), "~w ~q", [What, About]),
+        % `DiagnosticCode` has a limit, in UTF-16 code units.
+        string_length(Text, Length),
+        Length =< 100
+    ->  Code = Text
+    ;   Code = none
+    ).
+
+about(Message, _, _) :- var(Message), !, fail.
+about(undefined(Predicate), undefined, Predicate).
+% As the cross-referencer sees an import of what a library doesn't export.
+about(import_private(_, Predicate), undefined, Local) :- strip_module(Predicate, _, Local).
+about(error(Error, _), What, About) :-
+    subsumes_term(existence_error(_, _), Error),
+    Error = existence_error(Type, Culprit),
+    (   Type == procedure
+    ->  What = undefined, local(Culprit, About)
+    ;   memberchk(Type, [source_sink, file])
+    ->  What = missing, About = Culprit
+    ).
+
+%   The cross-referencer only looks for predicates without a module, which the
+%   compiler then names. In a library, the problem is another.
+local(Predicate, Predicate) :- Predicate \= _:_, !.
+local(Module:Predicate, Predicate) :- atom(Module), module_property(Module, class(user)).
 
 %!  locate(+Lines, +Line, +Name, -From, -To) is det.
 %

@@ -17,6 +17,7 @@ import {
 } from "@dp-wasm/core";
 import { answerLanguage } from "@dp-wasm/runtime-swipl";
 
+import { StudentCompile } from "../src/worker-protocol.ts";
 import { bootOptions, installLibrary, MiB, runtime } from "./vm-harness.ts";
 
 const hasManual = existsSync(new URL("../dist/manual.qlf", import.meta.url));
@@ -291,6 +292,38 @@ void describe("language support", () => {
       const [found] = check("a.\n:- use_module(library(nosuch)).\n");
       assert.equal(found?.from.line, 2);
       assert.match(found.message, /nosuch/);
+    });
+
+    void it("codes what is undefined or missing as the compiler does", async () => {
+      const source = [
+        ":- use_module(library(nosuch)).",
+        ":- use_module(library(lists), [nosuch/7]).",
+        ":- include(nosuch).",
+        ":- nosuch(1).",
+        ":- 'odd name'.",
+      ].join("\n");
+      const { module, bridge } = await runtime.boot(initialize, bootOptions(64 * MiB));
+      await installLibrary(module, "student_bridge");
+      module.FS.writeFile("/solution.pl", source);
+      const compiled = StudentCompile.parse(
+        JSON.parse(
+          new TextDecoder().decode(
+            bridge.compileSubmission(new TextEncoder().encode("/solution.pl"), MiB),
+          ),
+        ),
+      );
+      const codes = (diagnostics: readonly { code?: string | undefined }[]) =>
+        new Set(diagnostics.map(({ code }) => code));
+      const expected = [
+        "missing library(nosuch)",
+        "undefined nosuch/7",
+        "missing nosuch",
+        "undefined nosuch/1",
+        "undefined 'odd name'/0",
+      ];
+      assert.ok(compiled[0] === "error");
+      assert.deepEqual(codes(compiled[1]), new Set(expected));
+      assert.deepEqual(codes(check(source)), new Set(expected));
     });
 
     void it("runs none of the code", () => {

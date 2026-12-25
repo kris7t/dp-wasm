@@ -650,6 +650,7 @@ interface JobResult {
       severity?: "error" | "warning" | "info" | "hint";
       from?: { line: number; column: number }; // lines from 1, columns from 0 (UTF-16)
       to?: { line: number; column: number };
+      code?: string; // what it's about, for the editor
     }[];
     stdout?: string;
     stderr?: string;

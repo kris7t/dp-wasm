@@ -84,6 +84,13 @@ export const Severity = z.enum(["error", "warning", "info", "hint"]);
 export type Severity = z.infer<typeof Severity>;
 
 /**
+ * What a diagnostic is about, such as `undefined foo/1`, for the editor to tell
+ * that the compiler and the language VM found the same problem. Each runtime
+ * has its own.
+ */
+export const DiagnosticCode = z.string().max(200);
+
+/**
  * What the compiler says of the submission: untrusted, as it comes from the
  * student VM. Or why the host refused it.
  */
@@ -95,6 +102,7 @@ export const CompileDiagnostic = z.strictObject({
   from: SourcePosition.optional(),
   /** Missing if the compiler only tells where it starts. */
   to: SourcePosition.optional(),
+  code: DiagnosticCode.optional(),
 });
 export type CompileDiagnostic = z.infer<typeof CompileDiagnostic>;
 

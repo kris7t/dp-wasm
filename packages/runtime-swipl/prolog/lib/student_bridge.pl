@@ -5,7 +5,7 @@
 :- use_module(bridge_io).
 :- use_module(bridge_term).
 :- use_module(bridge_handles, [save_snapshot/2, load_snapshot/2, clear_snapshots/0]).
-:- use_module(diagnostics, [problem_diagnostic/6]).
+:- use_module(diagnostics, [problem_code/2, problem_diagnostic/6]).
 :- use_module(library(assoc), [get_assoc/3]).
 :- use_module(library(lists), [member/2]).
 :- use_module(library(prolog_wrap), [wrap_predicate/4]).
@@ -46,7 +46,7 @@ load_qlf(Input, Output) :-
     stop,
     checked_load(load_files(dp_submission:File, [imports([])]), File, print, Problems),
     (   memberchk(problem(error, _, Error), Problems)
-    ->  message_to_string(Error, Text),
+    ->  ( Error = worded(_, Text) -> true ; message_to_string(Error, Text) ),
         limit_text(Text, 10000, Bounded),
         Result = ["error", Bounded]
     ;   atom_string(Module, ModuleName),
@@ -136,7 +136,10 @@ user:message_hook(Message, Severity, _) :-
     memberchk(Severity, [error, warning]),
     dp_swipl_student:loading(File, Mode),
     dp_swipl_student:message_line(Message, File, Line),
-    dp_swipl_student:note_problem(Severity, Line, Message),
+    (   dp_swipl_student:repeats_error(Message, Line)
+    ->  true
+    ;   dp_swipl_student:note_problem(Severity, Line, Message)
+    ),
     Mode == quiet.
 
 %   The loader would throw, which ends the load without telling the line.
@@ -145,6 +148,12 @@ system:term_expansion((:- include(File)), []) :-
     ground(File),
     \+ absolute_file_name(File, _, [file_type(prolog), access(read), file_errors(fail)]),
     print_message(error, error(existence_error(source_sink, File), _)).
+
+%   A directive that throws also fails, which says nothing more.
+repeats_error(goal_failed(directive, _), Line) :-
+    Line \== none,
+    load_problem(error, Line, _),
+    !.
 
 %   Messages can be about a file that the submission loads, too.
 message_line(Message, File, Line) :-
@@ -174,9 +183,11 @@ worded(Message, Message) :-
     ;   subsumes_term(error(syntax_error(_), file(_, _, _, _)), Message)
     ),
     !.
-worded(halted(Status), format("The submission called halt(~w) while it was compiling.", [Status])) :-
-    !.
-worded(Message, format("~w", [Text])) :-
+worded(halted(Status), worded(none, Text)) :-
+    !,
+    format(string(Text), "The submission called halt(~w) while it was compiling.", [Status]).
+worded(Message, worded(Code, Text)) :-
+    problem_code(Message, Code),
     message_to_string(Message, Text0),
     % The module of a submission that declares none.
     atomic_list_concat(Parts, 'dp_submission:', Text0),

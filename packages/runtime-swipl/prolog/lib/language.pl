@@ -16,7 +16,7 @@ counts them.
 
 :- use_module(bridge_io, [parse_message/2]).
 :- use_module(diagnostics,
-              [character_column/3, line/3, locate/5, position/4, problem_diagnostic/6,
+              [character_column/3, line/3, locate/5, position/4, problem_code/2, problem_diagnostic/6,
                token_at/5, variable_start/1, word_before/3]).
 :- use_module(library(apply), [exclude/3, maplist/3]).
 :- use_module(library(json), [json_write_dict/3]).
@@ -396,7 +396,9 @@ undefined(File, Problems, Lines, Diagnostic) :-
     member(Line-(Name/Arity), Calls),
     locate(Lines, Line, Name, From, To),
     format(string(Text), "Undefined predicate: ~q", [Name/Arity]),
-    Diagnostic = _{severity: "warning", message: Text, from: From, to: To}.
+    Diagnostic0 = _{severity: "warning", message: Text, from: From, to: To},
+    problem_code(undefined(Name/Arity), Code),
+    ( Code == none -> Diagnostic = Diagnostic0 ; Diagnostic = Diagnostic0.put(code, Code) ).
 
 callable_here(File, Goal, _, _) :- xref_defined(File, Goal, _), !.
 callable_here(_, Goal, _, _) :- predicate_property(system:Goal, defined), !.

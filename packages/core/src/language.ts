@@ -4,7 +4,7 @@
  * for one), so the editor checks each reply with these schemas, which cut
  * texts to size, and shows the texts as nothing but text.
  */
-import { Severity, SourcePosition } from "@dp-wasm/model";
+import { DiagnosticCode, Severity, SourcePosition } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { MAX_DIAGNOSTICS, MAX_TEXT } from "./bounds.ts";
@@ -91,6 +91,7 @@ const LanguageDiagnostic = z.strictObject({
   message: text(MAX_TEXT),
   from: SourcePosition,
   to: SourcePosition.nullable(),
+  code: DiagnosticCode.optional(),
 });
 export type LanguageDiagnostic = z.infer<typeof LanguageDiagnostic>;
 /** The reply to `check`. */

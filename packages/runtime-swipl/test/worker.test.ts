@@ -375,7 +375,6 @@ void describe("SWI-Prolog worker", () => {
         ["error", "source_sink `library(nosuch)' does not exist", 7, undefined],
         ["warning", "Singleton variable: Unused", 1, "Unused"],
         ["warning", "Clauses of q/1 are not together in the source-file", 4, undefined],
-        ["warning", "Goal (directive) failed: use_module(library(nosuch))", 7, undefined],
         ["warning", "Goal (directive) failed: fail", 8, undefined],
       ],
     );
