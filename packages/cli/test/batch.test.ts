@@ -381,7 +381,7 @@ void describe("report", () => {
       status: "compile_error",
       compile: {
         ok: false,
-        diagnostics: [{ message: "\u001b[31minvalid\u202e syntax\nat line 3" }],
+        diagnostics: [{ severity: "error", message: "\u001b[31minvalid\u202e syntax\nat line 3" }],
       },
     };
     assert.match(

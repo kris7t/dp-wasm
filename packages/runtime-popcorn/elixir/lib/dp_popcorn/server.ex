@@ -111,7 +111,7 @@ defmodule DpPopcorn.Server do
           # calls: where in the grader's files, since there is no diagnostic.
           kind, reason ->
             files = [file | for([name, _] <- include ++ compile_only, do: name)]
-            {:error, DpPopcorn.Diagnostics.format_failure(kind, reason, __STACKTRACE__, files)}
+            {:error, DpPopcorn.Diagnostics.failure(kind, reason, __STACKTRACE__, files).message}
         end
       end)
 

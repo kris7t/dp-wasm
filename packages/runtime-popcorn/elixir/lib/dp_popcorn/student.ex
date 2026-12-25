@@ -13,38 +13,15 @@ defmodule DpPopcorn.Student do
   def compile(source, file) do
     case compile_modules(source, file) do
       {:ok, modules, diagnostics} ->
-        %{ok: true, artifact: encode(modules), diagnostics: Enum.map(diagnostics, &format/1)}
+        diagnostics = Diagnostics.report(diagnostics, source, file)
+        %{ok: true, artifact: encode(modules), diagnostics: diagnostics}
 
       {:error, diagnostics} ->
-        %{ok: false, diagnostics: Enum.map(diagnostics, &format/1)}
+        %{ok: false, diagnostics: Diagnostics.report(diagnostics, source, file)}
     end
   end
 
-  @doc """
-  What `compile/2` would report, warnings included: diagnostics as Elixir
-  gives them, or messages without a position. Unloads the modules, so that
-  the VM can compile another version of them.
-  """
-  def diagnose(source, file) do
-    case compile_modules(source, file) do
-      {:ok, modules, diagnostics} ->
-        for {mod, _} <- modules do
-          :code.purge(mod)
-          :code.delete(mod)
-        end
-
-        diagnostics
-
-      {:error, diagnostics} ->
-        diagnostics
-    end
-  end
-
-  defp format(message) when is_binary(message), do: message
-  defp format(diagnostic), do: Diagnostics.format(diagnostic)
-
-  # The modules as `{name, binary}`, and diagnostics, which are messages
-  # where the compiler didn't make them.
+  # The modules as `{name, binary}`, and diagnostics as Elixir gives them.
   defp compile_modules(source, file) do
     # Modules the VM knows before the submission's: it may not redefine them.
     known = MapSet.new(:code.all_available(), fn {name, _file, _loaded} -> to_string(name) end)
@@ -52,9 +29,12 @@ defmodule DpPopcorn.Student do
 
     # Checked before compiling too: redefining, say, Enum would break the
     # compiler itself. Names computed while compiling are checked after.
-    case for mod <- declared_modules(source), reserved?(mod, known?), do: mod do
-      [] -> compile_checked(source, file, known?)
-      reserved -> {:error, Enum.map(Enum.uniq(reserved), &reserved_message/1)}
+    with {:ok, quoted, _warnings} <- Diagnostics.parse(source, file),
+         [] <- for({mod, at} <- declared(quoted, nil), reserved?(mod, known?), do: {mod, at}) do
+      compile_checked(source, file, known?)
+    else
+      {:error, diagnostics} -> {:error, diagnostics}
+      reserved -> {:error, reserved_errors(reserved, file)}
     end
   end
 
@@ -68,33 +48,27 @@ defmodule DpPopcorn.Student do
             # E.g. raised by code that runs while compiling: where in the
             # submission, since there is no diagnostic.
             kind, reason ->
-              {:error, Diagnostics.format_failure(kind, reason, __STACKTRACE__, [file])}
+              {:error, Diagnostics.failure(kind, reason, __STACKTRACE__, [file])}
           end
         end)
       end)
 
-    reserved =
-      case result do
-        {:ok, {{:ok, modules}, _}} ->
-          for {mod, _} <- modules, reserved?(mod, known?), do: mod
-
-        _ ->
-          []
-      end
-
     case result do
-      {:ok, {{:ok, _modules}, _diagnostics}} when reserved != [] ->
-        {:error, Enum.map(reserved, &reserved_message/1)}
-
       {:ok, {{:ok, modules}, diagnostics}} ->
-        {:ok, for({mod, bin} <- modules, do: {mod, bin}), diagnostics}
+        case for {mod, _} <- modules, reserved?(mod, known?), do: {mod, nil} do
+          [] -> {:ok, for({mod, bin} <- modules, do: {mod, bin}), diagnostics}
+          reserved -> {:error, reserved_errors(reserved, file)}
+        end
 
-      {:ok, {{:error, message}, diagnostics}} ->
-        errors = for %{severity: :error} = d <- diagnostics, do: d
-        {:error, if(errors == [], do: [message], else: errors)}
+      {:ok, {{:error, failure}, diagnostics}} ->
+        # Errors first, as the host only takes so many.
+        case Enum.split_with(diagnostics, &(&1.severity == :error)) do
+          {[], warnings} -> {:error, [failure | warnings]}
+          {errors, warnings} -> {:error, errors ++ warnings}
+        end
 
       {:error, reason} ->
-        {:error, ["Compilation failed: #{inspect(reason)}"]}
+        {:error, [Diagnostics.error("Compilation failed: #{inspect(reason)}", file, nil)]}
     end
   end
 
@@ -154,15 +128,9 @@ defmodule DpPopcorn.Student do
     known?.(mod) or Enum.any?(@namespaces, &(name == &1 or String.starts_with?(name, &1 <> ".")))
   end
 
-  # The modules `defmodule` declares with literal names, nested ones included.
-  defp declared_modules(source) do
-    case Code.string_to_quoted(source) do
-      {:ok, quoted} -> declared(quoted, nil)
-      {:error, _} -> []
-    end
-  end
-
-  defp declared({:defmodule, _, [name, body]}, parent) do
+  # The modules `defmodule` declares with literal names, nested ones
+  # included, and where.
+  defp declared({:defmodule, meta, [name, body]}, parent) do
     mod =
       case name do
         {:__aliases__, _, [first | _] = parts} when is_atom(first) and parent != nil ->
@@ -178,7 +146,12 @@ defmodule DpPopcorn.Student do
           nil
       end
 
-    if mod == nil, do: declared(body, parent), else: [mod | declared(body, mod)]
+    # A literal atom has no position of its own.
+    at = with {_, meta, _} <- name, do: meta, else: (_ -> meta)
+
+    if mod == nil,
+      do: declared(body, parent),
+      else: [{mod, {at[:line], at[:column]}} | declared(body, mod)]
   end
 
   defp declared({_, _, args}, parent) when is_list(args),
@@ -190,8 +163,11 @@ defmodule DpPopcorn.Student do
 
   defp known?(mod), do: :code.is_loaded(mod) != false or :code.which(mod) != :non_existing
 
+  defp reserved_errors(modules, file),
+    do: for({mod, at} <- modules, do: Diagnostics.error(reserved_message(mod), file, at))
+
   defp reserved_message(mod) do
-    "error: the submission defines #{inspect(mod)}, which is reserved: " <>
+    "the submission defines #{inspect(mod)}, which is reserved: " <>
       "use a module name of its own"
   end
 

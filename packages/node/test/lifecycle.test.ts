@@ -91,7 +91,13 @@ function channel(clock: Clock, script: Scenario, events: string[], pid: number):
           if (fault === "grader request") {
             deliver({ t: "req", id, method: "graderRequest", params: { vmId: params?.vmId } });
           }
-          reply({ ok: true, value: { ok: false, diagnostics: [fault ?? "compile failed"] } });
+          reply({
+            ok: true,
+            value: {
+              ok: false,
+              diagnostics: [{ severity: "error", message: fault ?? "compile failed" }],
+            },
+          });
         });
       } else {
         assert.ok(method === "ping" || method === "lease");

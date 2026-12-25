@@ -1,8 +1,8 @@
 /**
  * What the editor asks a runtime's language VM, and its replies. Like
- * student VMs, language VMs run the student's code (compiling runs macros,
- * for one), so the editor checks each reply with these schemas, which cut
- * texts to size, and shows the texts as nothing but text.
+ * student VMs, language VMs may run the student's code (ElixirSense evaluates
+ * computed documentation), so the editor checks each reply with these schemas,
+ * which cut texts to size, and shows the texts as nothing but text.
  */
 import { DiagnosticCode, Severity, SourcePosition } from "@dp-wasm/model";
 import * as z from "zod";
@@ -110,10 +110,8 @@ export type LanguageReply = { ok: true; value: unknown } | { ok: false; error: s
 /**
  * A VM that answers the editor's requests, several at once. But only the
  * check of the highest epoch matters: it cancels those of lower ones, also
- * those that come later. The reply of a cancelled check isn't `ok`.
- *
- * Only a runtime that can end a check early has the methods for that: with
- * others, all run to their end. See `Checks`.
+ * those that come later. The reply of a cancelled check isn't `ok`. Runtimes
+ * keep track of them with `Checks`.
  */
 export interface LanguageVm {
   /**
@@ -122,7 +120,7 @@ export interface LanguageVm {
    */
   request(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>>;
   /** Has the check of `epoch` go on, whatever is cancelled, as its reply is needed. */
-  keepCheck?(epoch: number): void;
+  keepCheck(epoch: number): void;
   /** Cancels the checks up to `epoch`, but for those kept. */
-  cancelChecks?(epoch: number): void;
+  cancelChecks(epoch: number): void;
 }

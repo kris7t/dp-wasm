@@ -26,7 +26,7 @@ export const LANGUAGE = "language";
 export const LanguageParams = z.strictObject({ runtime: z.string(), request: LanguageRequest });
 /** Stops a runtime's language VM, until it is asked again. */
 export const LANGUAGE_STOP = "language-stop";
-/** Calls the `LanguageVm`'s methods of these names, if it has them. */
+/** Calls the `LanguageVm`'s methods of these names. */
 export const LANGUAGE_CHECKS = "language-checks";
 const CheckAction = z.strictObject({
   action: z.enum(["keepCheck", "cancelChecks"]),

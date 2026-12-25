@@ -185,7 +185,7 @@ frame's script, and `worker-src blob:`.
 ### Editing in the browser
 
 The page can also open an editor, with completion, documentation, signatures,
-compile errors and formatting (Shift+Alt+F) for Elixir, and completion,
+syntax errors and formatting (Shift+Alt+F) for Elixir, and completion,
 documentation, syntax errors, warnings and formatting for Prolog. This is a prototype:
 
 ```ts
@@ -208,10 +208,9 @@ const result = await runner.grade(fib, "submission", compilation.source);
 if (result.status !== "infrastructure_error") compilation.finish(result.compile.diagnostics);
 ```
 
-`finish` marks what only compiling finds in a Prolog submission, such as
-redefining a built-in predicate, until the next compilation finishes. The student
-can keep editing meanwhile: the marks move with the text. Elixir's compiler already runs as the
-student types, and the diagnostics of its grading don't have positions.
+`finish` marks what only compiling finds, such as an undefined variable in Elixir
+or redefining a built-in predicate in Prolog, until the next compilation finishes. The
+student can keep editing meanwhile: the marks move with the text.
 
 The editor runs in the page, and what it knows of the language comes from a VM
 in the runner's frame. Cook the language bundle with `npm run

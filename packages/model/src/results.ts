@@ -96,9 +96,8 @@ export const DiagnosticCode = z.string().max(200);
  */
 export const CompileDiagnostic = z.strictObject({
   message: z.string(),
-  /** Missing if only the message tells, as Elixir's does. */
-  severity: Severity.optional(),
-  /** Where in the submission. Missing if it isn't about one place, or if only the message tells. */
+  severity: Severity,
+  /** Where in the submission. Missing if it isn't about one place. */
   from: SourcePosition.optional(),
   /** Missing if the compiler only tells where it starts. */
   to: SourcePosition.optional(),

@@ -69,10 +69,7 @@ void describe(
     void it("reports compile errors without running graders", () => {
       const result = results.get("broken");
       assert.equal(result?.status, "compile_error");
-      assert.match(
-        result.compile.diagnostics.map(({ message }) => message).join("\n"),
-        /solution\.exs:3/,
-      );
+      assert.ok(result.compile.diagnostics.some(({ from }) => from?.line === 3));
       assert.deepEqual(result.tests, []);
     });
 
@@ -125,29 +122,35 @@ void describe(
         assert.equal(result.status, "compile_error");
         assert.deepEqual(result.compile.diagnostics, [
           {
-            message: `error: the submission defines ${mod ?? ""}, which is reserved: use a module name of its own`,
+            severity: "error",
+            message: `the submission defines ${mod ?? ""}, which is reserved: use a module name of its own`,
+            from: { line: 1, column: 10 },
           },
         ]);
       }
     });
 
     void it("says what failed in a submission's compile-time code, and where", async () => {
-      for (const [name, source, message] of [
+      for (const [name, source, line, message] of [
         [
           "raises",
           'defmodule Helper do\n  def boom(x), do: raise(ArgumentError, "boom #{x}")\nend\n' +
             "defmodule Solution do\n  Helper.boom(1)\nend\n",
+          2,
           "** (ArgumentError) boom 1\n    solution.exs:2: Helper.boom/1\n    solution.exs:5: (module)",
         ],
         [
           "throws",
           "Enum.each([1], fn x -> throw({:bad, x}) end)\n",
+          1,
           "** (throw) {:bad, 1}\n    solution.exs:1: anonymous fn in (file)\n    solution.exs:1: (file)",
         ],
-      ]) {
-        const result = await runJob(pool, jobSpec(assignment, name ?? "", source ?? ""));
+      ] as const) {
+        const result = await runJob(pool, jobSpec(assignment, name, source));
         assert.equal(result.status, "compile_error");
-        assert.deepEqual(result.compile.diagnostics, [{ message }]);
+        assert.deepEqual(result.compile.diagnostics, [
+          { severity: "error", message, from: { line, column: 0 } },
+        ]);
       }
     });
 

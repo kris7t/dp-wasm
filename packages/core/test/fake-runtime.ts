@@ -196,13 +196,17 @@ export class FakeVm implements Vm {
       this.#output.push(["stderr", "compiler stderr\n"]);
       return Promise.resolve({
         ok: true,
-        value: { ok: false, diagnostics: [{ message: "syntax error" }] },
+        value: { ok: false, diagnostics: [{ severity: "error", message: "syntax error" }] },
       });
     }
     if (source.includes("COMPILE HANG")) return new Promise(() => undefined);
     return Promise.resolve({
       ok: true,
-      value: { ok: true, artifact: bytes(source), diagnostics: [{ message: "warning" }] },
+      value: {
+        ok: true,
+        artifact: bytes(source),
+        diagnostics: [{ severity: "warning", message: "warning" }],
+      },
     });
   }
 

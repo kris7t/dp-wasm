@@ -33,7 +33,7 @@ const START_TIMEOUT_MS = 60_000;
  * computer; the VM answers other requests meanwhile.
  */
 const TIMEOUT_MS = 15_000;
-/** Compiling runs the student's code; the VM ends that itself a little before. */
+/** Checks only parse the source or read its clauses: nothing to load first. */
 const CHECK_TIMEOUT_MS = 8_000;
 /** Largest reply: completions with their documentation. */
 const MAX_REPLY_BYTES = 8 * 1024 * 1024;
@@ -54,9 +54,9 @@ export class LanguageHost {
   /** The reply to `request`, or the one for its failure (see `LanguageReplies`). */
   async request(request: LanguageRequest): Promise<unknown> {
     let reply = await this.#ask(request);
-    // Another VM may answer: compiling the student's code can take one down
-    // under the requests beside it, or leave it to fail at the next. Not for
-    // checks, which would take down that one, too.
+    // Another VM may answer: this one is stopped if a request beside takes too
+    // long. Not for checks, which are the likeliest to, and which the editor's
+    // next one replaces anyway.
     if (reply === LOST && request.op !== "check") reply = await this.#ask(request);
     if (reply !== undefined && reply !== LOST) return reply;
     if (request.op === "check") return this.#unavailable ? [] : null;

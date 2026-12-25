@@ -96,7 +96,7 @@ function toMarks(
   doc: Text,
   diagnostics: readonly (CompileDiagnostic | LanguageDiagnostic)[],
 ): Mark[] {
-  return diagnostics.flatMap(({ severity = "error", message, code, from, to }) => {
+  return diagnostics.flatMap(({ severity, message, code, from, to }) => {
     // The page shows those that aren't about one place.
     if (from === undefined) return [];
     const start = offset(doc, from);

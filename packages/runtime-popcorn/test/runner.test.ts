@@ -51,6 +51,10 @@ void describe("dp_runner replies", () => {
     for (data of [
       ...corrupt({ ok: true, diagnostics: [], artifact: "" }, "error"),
       ...corrupt({ ok: false, diagnostics: [] }, "artifact"),
+      ...[...corrupt({ severity: "error", message: "m" }, "extra")].map((diagnostic) => ({
+        ok: false,
+        diagnostics: [diagnostic],
+      })),
     ]) {
       protocolError(await vm.compile("s", "s.ex", timeout), "unexpected compile reply");
     }
@@ -89,7 +93,7 @@ void describe("dp_runner replies", () => {
           const { vm, popcorn } = await boot({ artifactBytes, payloadBytes });
           const grader = await boot({ role: "grader", artifactBytes, payloadBytes });
           const artifact = Buffer.from(bytes).toString("base64");
-          const diagnostics = ["warning"];
+          const diagnostics = [{ severity: "warning", message: "warning" }];
           popcorn.tryCall = grader.popcorn.tryCall = (server, request) => {
             assert.equal(server, "dp_runner");
             assert.ok(Array.isArray(request));
@@ -117,7 +121,7 @@ void describe("dp_runner replies", () => {
               assert.deepEqual(compiled.value, {
                 ok: true,
                 artifact: bytes,
-                diagnostics: [{ message: "warning" }],
+                diagnostics,
               });
               assert.deepEqual(built.value, { ok: true, artifact: bytes, tests: [] });
             } else {
@@ -216,7 +220,11 @@ void describe("dp_runner replies", () => {
   void it("bounds diagnostics and preserves the meaning of negative replies", async (t) => {
     const { vm, popcorn, grader } = await runners(t);
     const error = "x".repeat(MAX_TEXT + 1);
-    const diagnostics = Array<string>(MAX_DIAGNOSTICS + 1).fill(error);
+    const diagnostics = Array<unknown>(MAX_DIAGNOSTICS + 1).fill({
+      severity: "error",
+      message: error,
+      from: { line: 1, column: 0 },
+    });
     popcorn.tryCall = () => Promise.resolve({ ok: true, data: { ok: false, diagnostics } });
     const compile = await vm.compile("s", "s.ex", timeout);
     assert.ok(compile.ok && !compile.value.ok);

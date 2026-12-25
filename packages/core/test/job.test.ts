@@ -144,7 +144,10 @@ void describe("runJob", () => {
 
     assert.equal(result.status, "graded");
     assert.deepEqual(result.isolation, { student: "vm", grader: "reset" });
-    assert.deepEqual(result.compile, { ok: true, diagnostics: [{ message: "warning" }] });
+    assert.deepEqual(result.compile, {
+      ok: true,
+      diagnostics: [{ severity: "warning", message: "warning" }],
+    });
     assert.deepEqual(
       result.tests.map((t) => [t.grader, t.name, t.status, t.score, t.maxScore, t.calls]),
       [
@@ -330,7 +333,7 @@ void describe("runJob", () => {
     });
     const result = await runJob(provider, spec("SYNTAX ERROR", ["g"]));
     assert.equal(result.status, "compile_error");
-    assert.deepEqual(result.compile.diagnostics, [{ message: "syntax error" }]);
+    assert.deepEqual(result.compile.diagnostics, [{ severity: "error", message: "syntax error" }]);
     assert.equal(result.compile.stderr, "compiler stderr\n");
     assert.equal(ran, false);
   });

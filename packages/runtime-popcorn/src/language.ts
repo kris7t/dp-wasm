@@ -1,4 +1,4 @@
-import type { LanguageVm } from "@dp-wasm/core";
+import { Checks, type LanguageVm } from "@dp-wasm/core";
 
 import { loadPopcorn } from "./popcorn-api.ts";
 import { PopcornVm } from "./vm.ts";
@@ -40,5 +40,24 @@ export async function bootPopcornLanguage(
     { booted: workerBooted ?? (() => undefined), stopped: () => Promise.resolve() },
   );
   await vm.booted;
-  return { request: (request, timeoutMs) => vm.language(request, timeoutMs) };
+  const checks = new Checks();
+  return {
+    request: async (request, timeoutMs) => {
+      if (request.op !== "check") return vm.language(request, timeoutMs);
+      const reply = await checks.run(
+        request,
+        () => {
+          vm.cancelCheck(request.epoch);
+        },
+        () => vm.language(request, timeoutMs),
+      );
+      return reply ?? { ok: true, value: { ok: false, error: "The check was cancelled." } };
+    },
+    keepCheck: (epoch) => {
+      checks.keep(epoch);
+    },
+    cancelChecks: (epoch) => {
+      checks.cancel(epoch);
+    },
+  };
 }

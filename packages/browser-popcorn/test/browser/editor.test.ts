@@ -90,21 +90,61 @@ describe.skipIf(!cooked)("editor", () => {
     expect(shown).toContain("Adds <img src=x> two");
   });
 
-  it("marks compile errors", async () => {
-    await open("defmodule Solution do\n  def f(x), do: x + zed\nend\n");
+  it("marks syntax errors as the student types, without running the code", async () => {
+    const { editor } = await open("raise 1 2\n");
+    expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["2"]);
+    editor.close();
+    // Compiling it would fail.
+    const vm = runner?.language(elixir.runtime);
+    expect(await vm?.check('raise "ran"\n', elixir.fileName)).toEqual([]);
+  });
+
+  it("marks what compiling finds, once it's graded", async () => {
+    const source = "defmodule Solution do\n  def f(x), do: 'a' ++ zed\nend\n";
+    const { editor, runner } = await open(source);
+    // The parser's; the rest takes compiling.
+    expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["'a' ++ zed"]);
+    const path = await commands.bundleExample("elixir/fib");
+    const fib = await loadGradingPackage(new URL(path, location.href));
+    const compilation = editor.startCompilation();
+    const graded = runner.grade(fib, "submission", compilation.source);
+    await commands.typeInEditor("# changed\n", ["ControlOrMeta+Home"]);
+    const { status, compile } = await graded;
+    expect(status).toBe("compile_error");
+    compilation.finish(compile.diagnostics);
     expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["zed"]);
   });
 
-  it("answers what is asked while compiling takes the VM down", async () => {
+  it("cancels checks, but not those kept", async () => {
+    const { editor, runner } = await open("");
+    // Its own checks would replace these.
+    editor.close();
+    const vm = runner.language(elixir.runtime);
+    await vm.check("", elixir.fileName);
+    const source = Array.from({ length: 50_000 }, (_, i) => `x${String(i % 100)} = [1, 2]\n`).join(
+      "",
+    );
+    const cancelled = vm.check(source, elixir.fileName);
+    vm.cancelChecks();
+    expect(await cancelled).toBe(null);
+
+    // The next replaces one, but not those kept.
+    const kept = vm.check(source, elixir.fileName);
+    vm.keepCheck();
+    const replaced = vm.check(source, elixir.fileName);
+    const last = vm.check("a = 1\n", elixir.fileName);
+    expect(await replaced).toBe(null);
+    expect(await kept).toEqual([]);
+    expect(await last).toEqual([]);
+  });
+
+  it("goes on after the student's code took the VM down", async () => {
     const { runner } = await open("");
     const vm = runner.language(elixir.runtime);
     // More memory than the VM has, at once rather than by looping.
-    const check = vm.check('Enum.reduce(1..40, "x", fn _, s -> s <> s end)', "solution.exs");
-    const checking = { done: false };
-    void check.then(() => (checking.done = true));
-    // One is always waiting for its answer, also when the VM goes.
-    while (!checking.done) expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
-    expect(await check).toBe(null);
+    const grow = 'Enum.reduce(1..40, "x", fn _, s -> s <> s end)';
+    const source = `defmodule Solution do\n  @doc ${grow}\n  def f(x), do: x\n  def g, do: f(1)\nend\n`;
+    expect(await vm.hover(source, 4, 13)).toBe(null);
     expect(await vm.complete("Enum.ma", 1, 7)).not.toEqual([]);
   });
 

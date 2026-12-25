@@ -12,7 +12,7 @@ import {
   type ReportedTest,
   truncate,
 } from "@dp-wasm/core";
-import { Timeout } from "@dp-wasm/model";
+import { CompileDiagnostic, Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
 import { toBase64 } from "./base64.ts";
@@ -28,7 +28,7 @@ const FailureReply = z.strictObject({
   ok: z.literal(false),
   error: z.string().transform((error) => truncate(error, MAX_TEXT)),
 });
-const Diagnostics = z.array(z.string());
+const Diagnostics = z.array(CompileDiagnostic);
 const CompileReply = z.union([
   z.strictObject({ ok: z.literal(true), artifact: z.string(), diagnostics: Diagnostics }),
   z.strictObject({ ok: z.literal(false), diagnostics: Diagnostics }),
@@ -112,11 +112,9 @@ const LanguageReply = z.union([
   z.strictObject({ ok: z.literal(true), value: z.unknown() }),
   FailureReply,
 ]);
-/** Compiling gives up this long before the host would stop the VM. */
-const CHECK_SLACK_MS = 1_000;
 
 /** A request of the editor's (language VM); whoever asked checks its value. */
-export function language(asked: LanguageRequest, timeoutMs: number) {
+export function language(asked: LanguageRequest) {
   switch (asked.op) {
     case "complete":
     case "hover":
@@ -124,11 +122,14 @@ export function language(asked: LanguageRequest, timeoutMs: number) {
       return request(LanguageReply, asked.op, asked.source, asked.line, asked.column);
     case "format":
       return request(LanguageReply, "format", asked.source);
-    case "check": {
-      const compileMs = Math.max(1, Math.floor(timeoutMs - CHECK_SLACK_MS));
-      return request(LanguageReply, "check", asked.source, asked.fileName, compileMs);
-    }
+    case "check":
+      return request(LanguageReply, "check", asked.epoch, asked.source, asked.fileName);
   }
+}
+
+/** Ends the check of `epoch`, if it still runs: its reply isn't `ok`, then. */
+export function cancelCheck(epoch: number) {
+  return request(LanguageReply, "cancelCheck", epoch);
 }
 
 function request<T>(reply: z.ZodType<T>, operation: string, ...args: unknown[]): RunnerRequest<T> {

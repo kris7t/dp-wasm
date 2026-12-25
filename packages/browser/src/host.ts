@@ -73,7 +73,7 @@ export function serveHostWorker(runtimes: readonly BrowserRuntime[]): void {
       });
       peer.handle(HOST_LANGUAGE_CHECKS, (params) => {
         const { action, epoch } = HostLanguageChecksParams.parse(params);
-        language?.[action]?.(epoch);
+        language?.[action](epoch);
         return null;
       });
     },

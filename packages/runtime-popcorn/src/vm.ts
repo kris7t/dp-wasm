@@ -139,7 +139,7 @@ export class PopcornVm implements Vm {
     // Bounded here, so that the message to the coordinator is.
     const diagnostics = reply.value.diagnostics
       .slice(0, MAX_DIAGNOSTICS)
-      .map((text) => ({ message: truncate(text, MAX_TEXT) }));
+      .map((d) => ({ ...d, message: truncate(d.message, MAX_TEXT) }));
     if (!reply.value.ok) return { ok: true, value: { ok: false, diagnostics } };
     const artifact = decodeBase64(reply.value.artifact, this.#artifactBytes);
     switch (artifact.kind) {
@@ -300,9 +300,15 @@ export class PopcornVm implements Vm {
    * the student's code prints meanwhile is dropped, so that it doesn't add up.
    */
   async language(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>> {
-    const reply = await this.#run(runner.language(request, timeoutMs), timeoutMs);
+    const reply = await this.#run(runner.language(request), timeoutMs);
     this.#output.take();
     return reply;
+  }
+
+  /** Ends the check of `epoch`, if it still runs. */
+  cancelCheck(epoch: number): void {
+    // Whether it worked shows in the check's own reply.
+    void this.#run(runner.cancelCheck(epoch), MAX_TIMER_MS);
   }
 
   dispose(): void {

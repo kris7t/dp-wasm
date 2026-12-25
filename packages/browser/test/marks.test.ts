@@ -192,9 +192,14 @@ void describe("marks", () => {
     void it("are only of what has a place, and stay within the text", () => {
       const session = new Session(TEXT);
       session.compile()(
-        { message: "Nowhere" },
-        { message: "Beyond", from: { line: 9, column: 9 } },
-        { message: "Backwards", from: { line: 2, column: 3 }, to: { line: 1, column: 0 } },
+        { severity: "error", message: "Nowhere" },
+        { severity: "error", message: "Beyond", from: { line: 9, column: 9 } },
+        {
+          severity: "error",
+          message: "Backwards",
+          from: { line: 2, column: 3 },
+          to: { line: 1, column: 0 },
+        },
       );
       assert.deepEqual(session.shown(), [
         ["error", "Backwards", "one: foo\ntwo"],
@@ -216,8 +221,8 @@ void describe("marks", () => {
       const message = "Undefined: foo";
       session.check()(live(1, "foo"));
       session.compile()(
-        { message, from: { line: 1, column: 0 } },
-        { message, from: { line: 2, column: 0 } },
+        { severity: "error", message, from: { line: 1, column: 0 } },
+        { severity: "error", message, from: { line: 2, column: 0 } },
       );
       assert.deepEqual(session.shown(), [
         ["error", message, "foo"],
