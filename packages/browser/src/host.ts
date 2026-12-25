@@ -16,7 +16,13 @@ import {
   serveVmProvider,
 } from "@dp-wasm/core";
 
-import { HOST_LANGUAGE, HOST_LANGUAGE_START, HostLanguageParams } from "./protocol.ts";
+import {
+  HOST_LANGUAGE,
+  HOST_LANGUAGE_CHECKS,
+  HOST_LANGUAGE_START,
+  HostLanguageChecksParams,
+  HostLanguageParams,
+} from "./protocol.ts";
 import { type Sandbox, sandbox } from "./sandbox.ts";
 
 /**
@@ -64,6 +70,11 @@ export function serveHostWorker(runtimes: readonly BrowserRuntime[]): void {
         const { request, timeoutMs } = HostLanguageParams.parse(params);
         if (language === undefined) throw new Error("the language VM isn't started");
         return language.request(request, timeoutMs);
+      });
+      peer.handle(HOST_LANGUAGE_CHECKS, (params) => {
+        const { action, epoch } = HostLanguageChecksParams.parse(params);
+        language?.[action]?.(epoch);
+        return null;
       });
     },
     { once: true },

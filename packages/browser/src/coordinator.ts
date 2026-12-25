@@ -20,7 +20,9 @@ import {
   GRADE,
   GradeParams,
   LANGUAGE,
+  LANGUAGE_CHECKS,
   LANGUAGE_STOP,
+  LanguageChecksParams,
   LanguageParams,
   LanguageStopParams,
 } from "./protocol.ts";
@@ -61,6 +63,11 @@ export function serveCoordinator(): void {
           languages.set(runtime, host);
         }
         return host.request(request);
+      });
+      peer.handle(LANGUAGE_CHECKS, (params) => {
+        const { runtime, ...action } = LanguageChecksParams.parse(params);
+        languages.get(runtime)?.checks(action);
+        return null;
       });
       peer.handle(LANGUAGE_STOP, (params) => {
         const { runtime } = LanguageStopParams.parse(params);

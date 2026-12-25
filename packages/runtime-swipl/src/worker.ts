@@ -5,7 +5,7 @@ import {
   EndTestReply,
   fitOutput,
   graderArtifactSize,
-  LanguageRequest,
+  type LanguageRequest,
   MAX_DIAGNOSTICS,
   MAX_TEXT,
   messagePortChannel,
@@ -55,6 +55,7 @@ export function serveSwiplWorker(
     maxIncomingRequests: MAX_REQUESTS,
   });
   let vm: WorkerVm | undefined;
+  const cancellation = new Cancellation();
   const current = () => {
     if (vm === undefined) throw new Error("SWI-Prolog worker has not booted");
     return vm;
@@ -73,6 +74,7 @@ export function serveSwiplWorker(
       stderr: (chunk) => {
         output.write("stderr", chunk);
       },
+      stdin: () => cancellation.read(),
     });
     vm = new WorkerVm(guest.module, guest.bridge, guest.flushOutput, output, options);
     if (assets.language === undefined) vm.install(assets.runtime);
@@ -91,11 +93,43 @@ export function serveSwiplWorker(
     const { test, ...files } = wire.RunCase.parse(params);
     return current().runGrader(files, test, graderHost(peer));
   });
-  peer.handle("language", (params) => current().language(LanguageRequest.parse(params)));
+  peer.handle("language", (params) => {
+    const { request, cancelled } = wire.LanguageParams.parse(params);
+    if (request.op === "check" && !cancellation.start(cancelled))
+      return { ok: false, error: "The check was cancelled." } satisfies LanguageReply;
+    return current().language(request);
+  });
   peer.handle("recycle", () => {
     current().recycle();
     return null;
   });
+}
+
+/**
+ * Tells the language VM's check, through its standard input, that it is
+ * cancelled: `language.pl` polls it for a byte.
+ */
+class Cancellation {
+  /** The running check's, shared with the host. */
+  #cancelled: Int32Array | undefined;
+  #told = false;
+
+  /** For the check that starts; `false` if it needn't. */
+  start(cancelled: Int32Array | undefined): boolean {
+    this.#cancelled = cancelled;
+    this.#told = false;
+    return !this.#isCancelled();
+  }
+
+  /** One byte at a time, so that none is left in SWI-Prolog's buffer. */
+  read(): number | null {
+    this.#told = !this.#told && this.#isCancelled();
+    return this.#told ? 10 : null;
+  }
+
+  #isCancelled(): boolean {
+    return this.#cancelled !== undefined && Atomics.load(this.#cancelled, 0) !== 0;
+  }
 }
 
 class WorkerVm {

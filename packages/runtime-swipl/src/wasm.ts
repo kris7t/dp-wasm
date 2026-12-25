@@ -25,13 +25,15 @@ export interface SwiplBootOptions {
   readonly memoryBytes: number;
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
+  /** The next byte of standard input, or `null` at its end, as it always is by default. */
+  readonly stdin?: () => number | null;
 }
 
 /** Options passed to the trusted Emscripten factory from the pinned package. */
 export interface SwiplFactoryOptions {
   readonly arguments: string[];
   readonly thisProgram: string;
-  readonly stdin: () => null;
+  readonly stdin: () => number | null;
   readonly print: (line: string) => void;
   readonly printErr: (line: string) => void;
   readonly stdout: (byte: number) => void;
@@ -95,7 +97,7 @@ export class SwiplWasm {
     const module = await initialize({
       arguments: ["-q", "-f", "none"],
       thisProgram: "/swipl",
-      stdin: () => null,
+      stdin: options.stdin ?? (() => null),
       print: options.stdout,
       printErr: options.stderr,
       stdout: stdout.write,

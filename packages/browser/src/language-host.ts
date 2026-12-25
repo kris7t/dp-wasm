@@ -7,7 +7,13 @@ import type { LanguageRequest } from "@dp-wasm/core";
 import * as z from "zod";
 
 import { HostWorker } from "./host-workers.ts";
-import { HOST_LANGUAGE, HOST_LANGUAGE_START, LanguageReplies } from "./protocol.ts";
+import {
+  type CheckAction,
+  HOST_LANGUAGE,
+  HOST_LANGUAGE_CHECKS,
+  HOST_LANGUAGE_START,
+  LanguageReplies,
+} from "./protocol.ts";
 
 const LanguageOutcome = z.union([
   z.strictObject({
@@ -55,6 +61,12 @@ export class LanguageHost {
     if (reply !== undefined && reply !== LOST) return reply;
     if (request.op === "check") return this.#unavailable ? [] : null;
     return request.op === "complete" ? [] : null;
+  }
+
+  /** Passes the action on, after the checks that wait for the VM to start. */
+  checks(action: CheckAction): void {
+    const { host, started } = this.#running ?? {};
+    started?.then(() => host?.request(HOST_LANGUAGE_CHECKS, action)).catch(() => undefined);
   }
 
   /** Stops the VM; the next request starts another. */

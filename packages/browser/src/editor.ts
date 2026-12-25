@@ -288,7 +288,12 @@ function checker(host: LanguageClient | undefined, language: EditorLanguage | un
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged) this.#schedule();
+        if (!update.docChanged) return;
+        this.#schedule();
+        // Nobody needs the result about the old text, unless a compilation does.
+        if (this.#checking === undefined) return;
+        this.#checking = undefined;
+        host?.cancelChecks();
       }
 
       destroy() {
@@ -301,15 +306,21 @@ function checker(host: LanguageClient | undefined, language: EditorLanguage | un
         this.#timer = setTimeout(() => void this.check(), CHECK_DELAY_MS);
       }
 
+      /** Has the text checked, starting now if it hasn't, even if it changes. */
+      keep() {
+        if (this.#checking === this.#view.state.doc) host?.keepCheck();
+        else void this.check(true);
+      }
+
       /** Checks the text now, unless it has been. */
-      async check() {
+      async check(keep = false) {
         clearTimeout(this.#timer);
         const { state } = this.#view;
         const { doc } = state;
         if (isChecked(state) || this.#checking === doc) return;
         this.#checking = doc;
         const diagnostics =
-          host && language ? await host.check(doc.toString(), language.fileName) : [];
+          host && language ? await host.check(doc.toString(), language.fileName, { keep }) : [];
         if (this.#checking === doc) this.#checking = undefined;
         if (!this.#closed) mark(this.#view, checkFinished.of({ doc, diagnostics }));
       }
@@ -422,7 +433,7 @@ export function openEditor(options: EditorOptions): Editor {
       const source = view.state.doc.toString();
       view.dispatch({ effects: compilationStarted.of(id) });
       // What it finds is compared with what checking the same text does.
-      void view.plugin(checks)?.check();
+      view.plugin(checks)?.keep();
       return {
         source,
         finish: (diagnostics) => {

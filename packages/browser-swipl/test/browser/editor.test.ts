@@ -82,6 +82,35 @@ describe("editor for Prolog", () => {
     expect(await vm.signature("a(", 1, 2)).toBe(null);
   });
 
+  it("cancels checks, but not those kept", async () => {
+    const { editor, runner } = await open("");
+    // Its own checks would replace these.
+    editor.close();
+    const vm = runner.language(prolog.runtime);
+    await vm.check("", prolog.fileName);
+    const clauses = Array.from({ length: 20_000 }, (_, i) => `p${String(i)}(X) :- q(X, _).\n`);
+    const started = performance.now();
+    const check = vm.check(clauses.join(""), prolog.fileName);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    vm.cancelChecks();
+    expect(await check).toBe(null);
+    // To its end, it takes seconds.
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(await vm.check("a.\n", prolog.fileName)).toEqual([]);
+
+    // The next replaces one, but not those kept.
+    const source = clauses.slice(0, 1000).join("");
+    const kept = vm.check(source, prolog.fileName);
+    vm.keepCheck();
+    const replaced = vm.check(`${source}a.\n`, prolog.fileName);
+    const keptToo = vm.check(`${source}b.\n`, prolog.fileName, { keep: true });
+    const last = vm.check("c.\n", prolog.fileName);
+    expect(await replaced).toBe(null);
+    expect(await kept).not.toBe(null);
+    expect(await keptToo).not.toBe(null);
+    expect(await last).toEqual([]);
+  });
+
   it("formats with the shortcut, unless the code has a syntax error", async () => {
     const { editor } = await open("a(X,Y):-X=Y.\nb(1,2).\n");
     // The VM runs by then.

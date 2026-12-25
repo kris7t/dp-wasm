@@ -329,10 +329,16 @@ export class SwiplVm implements Vm {
 
   /**
    * Answers a request of the editor's, in a VM booted for that. What it
-   * prints is dropped, so that it doesn't add up.
+   * prints is dropped, so that it doesn't add up. A check ends once
+   * `cancelled`, in shared memory, isn't 0.
    */
-  async language(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>> {
-    const reply = await this.#request("language", request, wire.LanguageReplySchema, timeoutMs);
+  async language(
+    request: LanguageRequest,
+    timeoutMs: number,
+    cancelled?: Int32Array,
+  ): Promise<Outcome<LanguageReply>> {
+    const params = { request, ...(cancelled && { cancelled }) };
+    const reply = await this.#request("language", params, wire.LanguageReplySchema, timeoutMs);
     this.#output.take();
     return reply;
   }

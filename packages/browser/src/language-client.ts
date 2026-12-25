@@ -7,7 +7,13 @@ import type {
   SignatureHelp,
 } from "@dp-wasm/core";
 
-import { LANGUAGE, LANGUAGE_STOP, LanguageReplies } from "./protocol.ts";
+import {
+  type CheckAction,
+  LANGUAGE,
+  LANGUAGE_CHECKS,
+  LANGUAGE_STOP,
+  LanguageReplies,
+} from "./protocol.ts";
 
 type Ask = (method: string, params: unknown) => Promise<unknown>;
 
@@ -20,6 +26,8 @@ type Ask = (method: string, params: unknown) => Promise<unknown>;
 export class LanguageClient {
   readonly #runtime: string;
   readonly #ask: Ask;
+  /** The last check's. */
+  #epoch = 0;
 
   constructor(runtime: string, ask: Ask) {
     this.#runtime = runtime;
@@ -47,15 +55,38 @@ export class LanguageClient {
     return reply.then((value) => LanguageReplies.format.parse(value)).catch(() => null);
   }
 
-  /** Finds what is wrong with the code; `null` if that takes the VM down. */
-  check(source: string, fileName: string): Promise<readonly LanguageDiagnostic[] | null> {
-    const reply = this.#request({ op: "check", source, fileName });
+  /**
+   * Finds what is wrong with the code, in place of the checks before; `null`
+   * if that takes the VM down, or was cancelled. With `keep`, it can't be.
+   */
+  check(
+    source: string,
+    fileName: string,
+    { keep = false } = {},
+  ): Promise<readonly LanguageDiagnostic[] | null> {
+    const epoch = ++this.#epoch;
+    const reply = this.#request({ op: "check", source, fileName, epoch, keep });
     return reply.then((value) => LanguageReplies.check.parse(value)).catch(() => null);
+  }
+
+  /** Has the last check go on, whatever is cancelled later. */
+  keepCheck(): void {
+    this.#checks("keepCheck");
+  }
+
+  /** Cancels the checks asked for so far, but for those kept, if the VM can. */
+  cancelChecks(): void {
+    this.#checks("cancelChecks");
   }
 
   /** Stops the VM, until it is asked again. */
   stop(): void {
     this.#ask(LANGUAGE_STOP, { runtime: this.#runtime }).catch(() => undefined);
+  }
+
+  #checks(action: CheckAction["action"]): void {
+    const params = { runtime: this.#runtime, action, epoch: this.#epoch };
+    this.#ask(LANGUAGE_CHECKS, params).catch(() => undefined);
   }
 
   #request(request: LanguageRequest): Promise<unknown> {

@@ -28,8 +28,9 @@ counts them.
 :- use_module(lsp_reading_source, [read_term_positions/3]).
 
 :- dynamic analysed/2, offered/3.
-:- thread_local collecting/0, problem/2.
-:- multifile user:message_hook/3.
+:- thread_local checking/0, collecting/0, problem/2.
+:- multifile user:message_hook/3, user:term_expansion/2.
+:- dynamic user:term_expansion/2.
 
 submission_path('/submission/source.pl').
 max_completions(200).
@@ -58,7 +59,29 @@ request(["hover", Source, Line, Column], Hover) :-
 request(["format", Source], Formatted) :-
     format_source(Source, Formatted).
 request(["check", Source], Diagnostics) :-
-    check(Source, Diagnostics).
+    set_stream(user_input, eof_action(reset)),
+    setup_call_cleanup(
+        assertz(checking, Ref),
+        check(Source, Diagnostics),
+        erase(Ref)).
+
+%!  unless_cancelled is det.
+%
+%   Throws if the host has cancelled the check: it then has a byte to read.
+%   The check asks this for each clause and call. (Not in prolog:heartbeat/0,
+%   as goals which that interrupts can succeed twice.)
+unless_cancelled :-
+    (   checking,
+        get_code(user_input, Code),
+        Code \== -1
+    ->  throw(check_cancelled)
+    ;   true
+    ).
+
+%   The cross-referencer calls this for each clause.
+user:term_expansion(_, _) :-
+    dp_swipl_language:unless_cancelled,
+    fail.
 
 
                 /*******************************
@@ -81,7 +104,7 @@ analyse(Source, File, Problems) :-
             close(Out)),
         setup_call_cleanup(
             assertz(collecting, Ref),
-            ( catch(xref_source(File, [silent(false)]), Error, note_problem(Error)),
+            ( catch(xref_source(File, [silent(false)]), Error, xref_error(Error)),
               findall(Line-Message, problem(Line, Message), Problems)
             ),
             ( erase(Ref), retractall(problem(_, _)) )),
@@ -92,6 +115,9 @@ user:message_hook(Message, Kind, _) :-
     dp_swipl_language:collecting,
     memberchk(Kind, [error, warning]),
     dp_swipl_language:note_problem(Message).
+
+xref_error(check_cancelled) :- !, throw(check_cancelled).
+xref_error(Error) :- note_problem(Error).
 
 note_problem(Message) :-
     ( source_location(_, Line) -> true ; Line = 1 ),
@@ -384,6 +410,7 @@ check(Source, Diagnostics) :-
 undefined(File, Problems, Lines, Diagnostic) :-
     findall(Line-(Name/Arity),
             ( xref_called(File, Goal, _, _, Line),
+              unless_cancelled,
               integer(Line),
               callable(Goal),
               \+ Goal = _:_,
@@ -394,6 +421,7 @@ undefined(File, Problems, Lines, Diagnostic) :-
             Calls0),
     sort(Calls0, Calls),
     member(Line-(Name/Arity), Calls),
+    unless_cancelled,
     locate(Lines, Line, Name, From, To),
     format(string(Text), "Undefined predicate: ~q", [Name/Arity]),
     Diagnostic0 = _{severity: "warning", message: Text, from: From, to: To},

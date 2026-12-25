@@ -32,7 +32,15 @@ export const LanguageRequest = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("hover"), ...at }),
   z.strictObject({ op: z.literal("signature"), ...at }),
   z.strictObject({ op: z.literal("format"), source: z.string() }),
-  z.strictObject({ op: z.literal("check"), source: z.string(), fileName: z.string() }),
+  z.strictObject({
+    op: z.literal("check"),
+    source: z.string(),
+    fileName: z.string(),
+    /** Higher for each check: it replaces those before (see `LanguageVm`). */
+    epoch: z.int().positive(),
+    /** Not to be cancelled (see `LanguageVm.keepCheck`). */
+    keep: z.boolean().optional(),
+  }),
 ]);
 export type LanguageRequest = z.infer<typeof LanguageRequest>;
 
@@ -99,11 +107,22 @@ export const Diagnostics = list(LanguageDiagnostic, MAX_DIAGNOSTICS);
 
 export type LanguageReply = { ok: true; value: unknown } | { ok: false; error: string };
 
-/** A VM that answers the editor's requests, several at once. */
+/**
+ * A VM that answers the editor's requests, several at once. But only the
+ * check of the highest epoch matters: it cancels those of lower ones, also
+ * those that come later. The reply of a cancelled check isn't `ok`.
+ *
+ * Only a runtime that can end a check early has the methods for that: with
+ * others, all run to their end. See `Checks`.
+ */
 export interface LanguageVm {
   /**
    * Fails if the VM did, which then answers no more. The reply is as the VM
    * sent it, its value unchecked; one that isn't `ok` failed on its own.
    */
   request(request: LanguageRequest, timeoutMs: number): Promise<Outcome<LanguageReply>>;
+  /** Has the check of `epoch` go on, whatever is cancelled, as its reply is needed. */
+  keepCheck?(epoch: number): void;
+  /** Cancels the checks up to `epoch`, but for those kept. */
+  cancelChecks?(epoch: number): void;
 }

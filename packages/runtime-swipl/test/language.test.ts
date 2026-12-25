@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
 import initialize from "swipl-wasm/dist/swipl/swipl-web.js";
 
@@ -14,11 +15,13 @@ import {
   Hover,
   type LanguageDiagnostic,
   type LanguageRequest,
+  messagePortChannel,
+  RpcPeer,
 } from "@dp-wasm/core";
-import { answerLanguage } from "@dp-wasm/runtime-swipl";
+import { answerLanguage, serveSwiplWorker } from "@dp-wasm/runtime-swipl";
 
 import { StudentCompile } from "../src/worker-protocol.ts";
-import { bootOptions, installLibrary, MiB, runtime } from "./vm-harness.ts";
+import { bootOptions, data, installLibrary, MiB, runtime, wasm } from "./vm-harness.ts";
 
 const hasManual = existsSync(new URL("../dist/manual.qlf", import.meta.url));
 const needsManual = { skip: hasManual ? false : "no manual" };
@@ -61,7 +64,7 @@ void describe("language support", () => {
   const details = (marked: string) => complete(marked).map(({ detail }) => detail);
   const hover = (marked: string) => Hover.parse(ask({ op: "hover", ...at(marked) }));
   const check = (source: string) =>
-    Diagnostics.parse(ask({ op: "check", source, fileName: "solution.pl" }));
+    Diagnostics.parse(ask({ op: "check", source, fileName: "solution.pl", epoch: 1 }));
   /** The text a diagnostic marks. */
   function marks(source: string, { from, to }: LanguageDiagnostic) {
     assert.equal(from.line, to?.line);
@@ -194,7 +197,9 @@ void describe("language support", () => {
     const source = "%! p(+X) is det.\np(1).\nx :- p(1), nosuch.\n";
     const [own] = Completions.parse(ask({ op: "complete", source, line: 3, column: 6 }));
     assert.equal(own?.detail, "p(+X) is det");
-    const problems = Diagnostics.parse(ask({ op: "check", source, fileName: "solution.pl" }));
+    const problems = Diagnostics.parse(
+      ask({ op: "check", source, fileName: "solution.pl", epoch: 1 }),
+    );
     assert.equal(problems.length, 1);
   });
 
@@ -324,6 +329,72 @@ void describe("language support", () => {
       assert.ok(compiled[0] === "error");
       assert.deepEqual(codes(compiled[1]), new Set(expected));
       assert.deepEqual(codes(check(source)), new Set(expected));
+    });
+
+    void it("ends once cancelled, wherever it is, and goes on with the next", async () => {
+      let polls = 0;
+      let cancelAt = Infinity;
+      const { module, bridge } = await runtime.boot(initialize, {
+        ...bootOptions(256 * MiB, output, output),
+        // A byte at a time, as the worker gives them.
+        stdin: () => (++polls === cancelAt ? 10 : null),
+      });
+      await installLibrary(module, "language");
+      module.FS.mkdirTree("/submission");
+      const answer = (source: string) =>
+        answerLanguage(bridge, { op: "check", source, fileName: "solution.pl", epoch: 1 });
+      const source = (clauses: number) =>
+        ":- use_module(library(clpfd)).\n:- op(700, xfx, ===>).\n:- if(true).\n" +
+        Array.from({ length: clauses }, (_, i) => `p${String(i)}(X, Y) :- X #> 1, q(Y).\n`).join(
+          "",
+        );
+      const next = "a ===> b.\nc(X) :- d.\n";
+      const expected = answer(next);
+      assert.ok(expected.ok);
+      polls = 0;
+      assert.ok(answer(source(20)).ok);
+      const most = polls;
+      assert.ok(most > 2);
+      for (cancelAt = 1; cancelAt <= most; cancelAt++) {
+        polls = 0;
+        // Not the same as the last, which the VM keeps.
+        assert.equal(answer(source(20 + cancelAt)).ok, false);
+        assert.ok(polls <= cancelAt + 2);
+        assert.deepEqual(answer(next), expected);
+      }
+    });
+
+    void it("doesn't start a check that is cancelled already", async () => {
+      const { port1, port2 } = new MessageChannel();
+      const peer = new RpcPeer(messagePortChannel(port1), { maxIncomingRequests: 0 });
+      peer.onEvent("output", () => undefined);
+      const read = (path: string) => readFile(new URL(path, import.meta.url));
+      try {
+        serveSwiplWorker(port2, initialize);
+        const limits = { outputBytes: MiB, payloadBytes: 1, artifactBytes: 1 };
+        await peer.request("boot", {
+          options: { role: "student", memoryBytes: 256 * MiB, ...limits },
+          assets: {
+            wasm,
+            data,
+            runtime: await read("../dist/language.qlf"),
+            language: { manual: null },
+          },
+        });
+        const request = { op: "check", source: "a.\n", fileName: "solution.pl", epoch: 1 };
+        const cancelled = new Int32Array(new SharedArrayBuffer(4));
+        const done = { ok: true, value: [] };
+        assert.deepEqual(await peer.request("language", { request, cancelled }), done);
+        Atomics.store(cancelled, 0, 1);
+        assert.deepEqual(await peer.request("language", { request, cancelled }), {
+          ok: false,
+          error: "The check was cancelled.",
+        });
+        assert.deepEqual(await peer.request("language", { request }), done);
+      } finally {
+        peer.close();
+        port2.close();
+      }
     });
 
     void it("runs none of the code", () => {

@@ -1,4 +1,10 @@
-import { Bytes, ReportedTest, SourceFileSchema, VmOptionsSchema } from "@dp-wasm/core";
+import {
+  Bytes,
+  LanguageRequest,
+  ReportedTest,
+  SourceFileSchema,
+  VmOptionsSchema,
+} from "@dp-wasm/core";
 import { CompileDiagnostic, Timeout } from "@dp-wasm/model";
 import * as z from "zod";
 
@@ -24,6 +30,15 @@ export const GraderCode = SourceFileSchema.extend({
 export const GraderFiles = z.strictObject({ artifact: Bytes, modules: z.array(Bytes) });
 export type GraderFiles = z.infer<typeof GraderFiles>;
 export const RunCase = GraderFiles.extend({ test: z.int().nonnegative() });
+
+export const LanguageParams = z.strictObject({
+  request: LanguageRequest,
+  /**
+   * Of a check: shared memory that isn't 0 once it is cancelled, as the worker
+   * reads no messages during one.
+   */
+  cancelled: z.custom<Int32Array>((value) => value instanceof Int32Array).optional(),
+});
 
 export const LanguageReplySchema = z.union([
   z.strictObject({ ok: z.literal(true), value: z.unknown() }),

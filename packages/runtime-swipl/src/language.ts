@@ -1,4 +1,4 @@
-import type { LanguageVm } from "@dp-wasm/core";
+import { Checks, type LanguageVm } from "@dp-wasm/core";
 
 import { SwiplVm } from "./adapter.ts";
 import type { SwiplWorkerAssets } from "./worker-protocol.ts";
@@ -32,5 +32,29 @@ export async function bootSwiplLanguage(options: SwiplLanguageOptions): Promise<
     assets,
   );
   await vm.boot();
-  return { request: (request, timeoutMs) => vm.language(request, timeoutMs) };
+  const checks = new Checks();
+  return {
+    request: async (request, timeoutMs) => {
+      if (request.op !== "check") return vm.language(request, timeoutMs);
+      const cancelled = sharedFlag();
+      const reply = await checks.run(
+        request,
+        () => cancelled && Atomics.store(cancelled, 0, 1),
+        () => vm.language(request, timeoutMs, cancelled),
+      );
+      return reply ?? { ok: true, value: { ok: false, error: "The check was cancelled." } };
+    },
+    keepCheck: (epoch) => {
+      checks.keep(epoch);
+    },
+    cancelChecks: (epoch) => {
+      checks.cancel(epoch);
+    },
+  };
+}
+
+/** Missing if the page isn't cross-origin isolated: checks that have started go on, then. */
+function sharedFlag(): Int32Array | undefined {
+  if (typeof SharedArrayBuffer === "undefined") return undefined;
+  return new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 }

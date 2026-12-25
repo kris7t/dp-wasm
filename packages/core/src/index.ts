@@ -101,3 +101,4 @@ export type {
   VmProvider,
   VmRole,
 } from "./vm.ts";
+export { Checks } from "./checks.ts";

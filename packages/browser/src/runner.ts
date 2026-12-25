@@ -56,6 +56,8 @@ export class BrowserRunner {
   readonly #closed = Promise.withResolvers<never>();
   #isClosed = false;
   #frame: RunnerFrame | undefined;
+  /** One each: it counts the epochs of the VM's checks. */
+  readonly #languages = new Map<string, LanguageClient>();
   /** Settles once the jobs sent so far have: they are graded one at a time. */
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -105,9 +107,14 @@ export class BrowserRunner {
 
   /** The language VM of `runtime`, for the editor; it starts when it is first asked. */
   language(runtime: string): LanguageClient {
-    return new LanguageClient(runtime, async (method, params) =>
-      this.#running().request(method, params),
-    );
+    let client = this.#languages.get(runtime);
+    if (client === undefined) {
+      client = new LanguageClient(runtime, async (method, params) =>
+        this.#running().request(method, params),
+      );
+      this.#languages.set(runtime, client);
+    }
+    return client;
   }
 
   /** Removes the frame, which stops everything running in it; jobs not done yet reject. */
