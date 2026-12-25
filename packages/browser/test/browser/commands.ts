@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 // The Playwright provider's context (`page`, `frame()`, `context`).
 import type {} from "@vitest/browser-playwright";
-import type { Frame, Request } from "playwright";
+import type { Frame, Page, Request } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 
 import { example, servedExample } from "./packages.ts";
@@ -120,29 +120,46 @@ export const loseSandbox: BrowserCommand<[how: SandboxLoss]> = async (context, h
   await (await sandboxFrame(context)).evaluate(losses[how]);
 };
 
-let watching: (() => string[]) | undefined;
+let watching: (() => Promise<string[]>) | undefined;
+
+/** What tells that the requests before it were reported. */
+const REPORTED = "/dp-wasm/manifest.json?reported";
+
+/**
+ * Waits until Playwright has reported the requests made so far, which it may
+ * do after they are done: it reports another only after them.
+ */
+async function requestsReported(page: Page): Promise<void> {
+  await Promise.all([
+    page.waitForRequest((request) => request.url().endsWith(REPORTED)),
+    page.evaluate((url) => fetch(url).then((response) => response.text()), REPORTED),
+  ]);
+}
 
 /** Starts watching the HTTP(S) requests of any frame or worker; `requests` ends it. */
-export const watchRequests: BrowserCommand = ({ page }) => {
+export const watchRequests: BrowserCommand = async ({ page }) => {
   if (watching !== undefined) throw new Error("already watching");
+  await requestsReported(page);
   // Requests the CSP blocked count as attempts, not requests.
   const requests = new Set<Request>();
   const onRequest = (request: Request) => {
-    if (/^https?:/.test(request.url())) requests.add(request);
+    const url = request.url();
+    if (/^https?:/.test(url) && !url.endsWith(REPORTED)) requests.add(request);
   };
   const onFailed = (request: Request) => {
     if (request.failure()?.errorText === "csp") requests.delete(request);
   };
   page.on("request", onRequest);
   page.on("requestfailed", onFailed);
-  watching = () => {
+  watching = async () => {
+    await requestsReported(page);
     page.off("request", onRequest);
     page.off("requestfailed", onFailed);
     return [...requests].map((request) => request.url());
   };
 };
 
-export const requests: BrowserCommand = () => {
+export const requests: BrowserCommand = async () => {
   const stop = watching;
   watching = undefined;
   if (stop === undefined) throw new Error("not watching");
