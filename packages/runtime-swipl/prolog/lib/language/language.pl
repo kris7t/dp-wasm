@@ -78,15 +78,12 @@ unless_cancelled :-
     ;   true
     ).
 
-%   The cross-referencer calls this for each clause.
+% The cross-referencer calls this for each clause.
 user:term_expansion(_, _) :-
     dp_swipl_language:unless_cancelled,
     fail.
 
-
-                /*******************************
-                *           ANALYSIS           *
-                *******************************/
+% Analysis
 
 %!  analyse(+Source, -File, -Problems) is det.
 %
@@ -144,12 +141,9 @@ imported_predicate(File, Name, Arity) :-
     callable(Head),
     functor(Head, Name, Arity).
 
+% Completion
 
-                /*******************************
-                *          COMPLETION          *
-                *******************************/
-
-%   Variables are the editor's: it offers the words of the text, too.
+% Variables are the editor's: it offers the words of the text, too.
 complete(Source, LineNumber, Column, Completions) :-
     split_string(Source, "\n", "", Lines),
     line(Lines, LineNumber, Line),
@@ -298,10 +292,7 @@ origin_library(library(Path), Library) :-
     file_base_name(Path, Base),
     format(string(Library), "library(~w)", [Base]).
 
-
-                /*******************************
-                *           COMMENTS           *
-                *******************************/
+% Comments
 
 %!  leading_comment(+Lines, +Line, -Comment) is det.
 %
@@ -333,8 +324,8 @@ block_comment([Line|Upwards], Below, Comment) :-
     ).
 block_comment([], _, []).
 
-%   The first line shows the call, as `fib(+N, -F) is det.`, with nothing
-%   else, or `fib(N, F): F is the Nth number.`
+% The first line shows the call, as `fib(+N, -F) is det.`, with nothing
+% else, or `fib(N, F): F is the Nth number.`
 comment_signature(Name, Line, Signature, Text) :-
     format(string(Start), "~w(", [Name]),
     string_concat(Start, _, Line),
@@ -361,10 +352,7 @@ doc_text(Lines, Doc) :-
     atomic_list_concat(Lines, '\n', Atom),
     split_string(Atom, "", " \n", [Doc]).
 
-
-                /*******************************
-                *             HOVER            *
-                *******************************/
+% Hover
 
 hover(Source, LineNumber, Column, Hover) :-
     split_string(Source, "\n", "", Lines),
@@ -391,10 +379,7 @@ hover_item(File, Lines, Name, Arity, Item) :-
     ( Library == none -> Specs = [] ; Specs = [Library] ),
     Item = _{title: Signature, kind: "predicate", specs: Specs, doc: Doc}.
 
-
-                /*******************************
-                *          DIAGNOSTICS         *
-                *******************************/
+% Diagnostics
 
 check(Source, Diagnostics) :-
     split_string(Source, "\n", "", Lines),
@@ -432,7 +417,7 @@ callable_here(File, Goal, _, _) :- xref_defined(File, Goal, _), !.
 callable_here(_, Goal, _, _) :- predicate_property(system:Goal, defined), !.
 callable_here(_, _, Name, Arity) :- '$in_library'(Name, Arity, _), !.
 
-%   A clause that doesn't parse may define the predicate.
+% A clause that doesn't parse may define the predicate.
 broken(Problems, Lines, Name) :-
     memberchk(_-error(syntax_error(_), _), Problems),
     atom_length(Name, Length),
@@ -442,10 +427,7 @@ broken(Problems, Lines, Name) :-
     token_at(Line, 0, 0, Length, _),
     !.
 
-
-                /*******************************
-                *          FORMATTING          *
-                *******************************/
+% Formatting
 
 %!  format_source(+Source, -Formatted) is det.
 %
@@ -472,7 +454,7 @@ contents(Text, Module, Contents) :-
     read_term_positions(Text, Module, Terms),
     maplist(term_contents, Terms, Contents).
 
-%   Lines of comments can move apart, or a block comment's with the first.
+% Lines of comments can move apart, or a block comment's with the first.
 term_contents(Read, Read.term-Lines) :-
     findall(Line,
             ( member(_-Comment, Read.comments),

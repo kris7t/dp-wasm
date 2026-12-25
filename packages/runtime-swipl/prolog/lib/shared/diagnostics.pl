@@ -72,8 +72,8 @@ about(error(Error, _), What, About) :-
     ->  What = missing, About = Culprit
     ).
 
-%   The cross-referencer only looks for predicates without a module, which the
-%   compiler then names. In a library, the problem is another.
+% The cross-referencer only looks for predicates without a module, which the
+% compiler then names. In a library, the problem is another.
 local(Predicate, Predicate) :- Predicate \= _:_, !.
 local(Module:Predicate, Predicate) :- atom(Module), module_property(Module, class(user)).
 
