@@ -373,15 +373,16 @@ function intelligence(host: LanguageClient, language: EditorLanguage) {
     autocompletion({ override: [completions(host, language)], filterStrict: true }),
     hover(host),
     signatures(host),
-    keymap.of([
-      {
-        key: "Shift-Alt-f",
-        run: (view) => {
-          void format(host, view);
-          return true;
-        },
+    // Not a key binding: on macOS, Option types characters (this one `Ï`), so
+    // CodeMirror doesn't match it with bindings.
+    EditorView.domEventHandlers({
+      keydown: (event, view) => {
+        const { code, shiftKey, altKey, ctrlKey, metaKey } = event;
+        if (code !== "KeyF" || !shiftKey || !altKey || ctrlKey || metaKey) return false;
+        void format(host, view);
+        return true;
       },
-    ]),
+    }),
   ];
 }
 
