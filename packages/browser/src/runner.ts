@@ -30,6 +30,11 @@ export interface BrowserRunnerOptions {
   container?: HTMLElement;
 }
 
+export interface GradeOptions {
+  /** How to keep the tests apart; as the assignment says by default. */
+  isolation?: Isolation;
+}
+
 /**
  * Time a job may take beyond its deadlines, which the coordinator keeps, for
  * both of its attempts (see `runJob`), before the frame is replaced.
@@ -79,7 +84,7 @@ export class BrowserRunner {
     assignment: GradingPackage,
     submission: string,
     source: string,
-    options: { isolation?: Isolation } = {},
+    options: GradeOptions = {},
   ): Promise<JobResult> {
     const { runtime } = assignment;
     const fingerprint = this.#options.sandbox.runtimes.get(runtime.id);

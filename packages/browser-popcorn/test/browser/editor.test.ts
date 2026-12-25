@@ -101,17 +101,14 @@ describe.skipIf(!cooked)("editor", () => {
 
   it("marks what compiling finds, once it's graded", async () => {
     const source = "defmodule Solution do\n  def f(x), do: 'a' ++ zed\nend\n";
-    const { editor, runner } = await open(source);
+    const { editor } = await open(source);
     // The parser's; the rest takes compiling.
     expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["'a' ++ zed"]);
     const path = await commands.bundleExample("elixir/fib");
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const compilation = editor.startCompilation();
-    const graded = runner.grade(fib, "submission", compilation.source);
+    const graded = editor.grade(fib, "submission");
     await commands.typeInEditor("# changed\n", ["ControlOrMeta+Home"]);
-    const { status, compile } = await graded;
-    expect(status).toBe("compile_error");
-    compilation.finish(compile.diagnostics);
+    expect((await graded).status).toBe("compile_error");
     expect(await commands.editorTexts(".cm-lintRange-error")).toEqual(["zed"]);
   });
 
@@ -159,9 +156,9 @@ end
       commands.exampleSubmission("elixir/fib", "good.exs"),
       commands.bundleExample("elixir/fib"),
     ]);
-    const { editor, runner } = await open(source);
+    const { editor } = await open(source);
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const graded = runner.grade(fib, "submission", editor.source());
+    const graded = editor.grade(fib, "submission");
     await commands.typeInEditor("\nEnum.ma", ["ControlOrMeta+End"]);
     expect(await commands.editorTexts(".cm-completionLabel")).toContain("map");
     expect((await graded).score).toBe(2);

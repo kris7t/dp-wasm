@@ -1,5 +1,5 @@
 // For the page: grading in the browser.
-export { BrowserRunner, type BrowserRunnerOptions } from "./runner.ts";
+export { BrowserRunner, type BrowserRunnerOptions, type GradeOptions } from "./runner.ts";
 export {
   ENTRIES,
   FilePath,

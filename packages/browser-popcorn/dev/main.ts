@@ -59,9 +59,7 @@ run.addEventListener("click", () => {
     run.disabled = true;
     results.textContent = "Running…";
     try {
-      const compilation = editor.startCompilation();
-      const result = await runner.grade(assignment, "submission", compilation.source);
-      if (result.status !== "infrastructure_error") compilation.finish(result.compile.diagnostics);
+      const result = await editor.grade(assignment, "submission");
       results.textContent = JSON.stringify(result, null, 2);
     } catch (error) {
       results.textContent = String(error);

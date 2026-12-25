@@ -123,17 +123,13 @@ describe("editor for Prolog", () => {
 
   it("marks what compiling finds with what the live check does", async () => {
     const source = "fib(0, Unused).\natom_length(a, b).\n:- nosuch(1).\n";
-    const { editor, runner } = await open(source);
+    const { editor } = await open(source);
     expect(await commands.editorTexts(".cm-lintRange-warning")).toEqual(["Unused", "nosuch"]);
     const path = await commands.bundleExample(EXAMPLE);
     const fib = await loadGradingPackage(new URL(path, location.href));
-    const compilation = editor.startCompilation();
-    expect(compilation.source).toBe(source);
-    const graded = runner.grade(fib, "submission", compilation.source);
+    const graded = editor.grade(fib, "submission");
     await commands.typeInEditor("% changed\n", ["ControlOrMeta+Home"]);
-    const { status, compile } = await graded;
-    expect(status).toBe("compile_error");
-    compilation.finish(compile.diagnostics);
+    expect((await graded).status).toBe("compile_error");
     // The live check finds the second, too, but not that it's an error.
     const errors = ["atom_length(a, b).", "nosuch"];
     const marked = (severity: string) =>
@@ -155,8 +151,8 @@ describe("editor for Prolog", () => {
       commands.exampleSubmission(EXAMPLE, "good.pl"),
       commands.bundleExample(EXAMPLE),
     ]);
-    const { editor, runner } = await open(source);
+    const { editor } = await open(source);
     const fib = await loadGradingPackage(new URL(path, location.href));
-    expect((await runner.grade(fib, "submission", editor.source())).score).toBe(5);
+    expect((await editor.grade(fib, "submission")).score).toBe(5);
   });
 });

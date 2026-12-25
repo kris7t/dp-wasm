@@ -203,14 +203,13 @@ const editor = openEditor({
   runner,
   onChange: (source) => save(source),
 });
-const compilation = editor.startCompilation();
-const result = await runner.grade(fib, "submission", compilation.source);
-if (result.status !== "infrastructure_error") compilation.finish(result.compile.diagnostics);
+const result = await editor.grade(fib, "submission");
 ```
 
-`finish` marks what only compiling finds, such as an undefined variable in Elixir
-or redefining a built-in predicate in Prolog, until the next compilation finishes. The
-student can keep editing meanwhile: the marks move with the text.
+`editor.grade` grades the text as `runner.grade` does, and marks what only compiling
+finds, such as an undefined variable in Elixir or redefining a built-in predicate in
+Prolog, until the next grading. The student can keep editing meanwhile: the marks
+move with the text.
 
 The editor runs in the page, and what it knows of the language comes from a VM
 in the runner's frame. Cook the language bundle with `npm run

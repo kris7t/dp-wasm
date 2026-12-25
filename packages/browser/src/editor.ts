@@ -28,9 +28,10 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { Completions, SignatureHelp } from "@dp-wasm/core";
-import type { CompileDiagnostic } from "@dp-wasm/model";
+import type { JobResult } from "@dp-wasm/model";
 import { basicSetup } from "codemirror";
 
+import type { GradingPackage } from "./grading-package.ts";
 import type { LanguageClient } from "./language-client.ts";
 import {
   checkFinished,
@@ -41,7 +42,7 @@ import {
   offset,
   shownMarks,
 } from "./marks.ts";
-import type { BrowserRunner } from "./runner.ts";
+import type { BrowserRunner, GradeOptions } from "./runner.ts";
 
 /** A runtime's language in the editor. */
 export interface EditorLanguage {
@@ -69,8 +70,8 @@ export interface EditorOptions {
   language?: EditorLanguage;
   /**
    * The runner whose VMs to ask, with sandbox files loaded with
-   * `language: true` (see `loadSandboxAssets`): the editor only highlights
-   * without.
+   * `language: true` (see `loadSandboxAssets`), and to grade with: the editor
+   * only highlights without.
    */
   runner?: BrowserRunner;
   /** Called with the text shortly after each change, and at the latest when the editor closes. */
@@ -82,24 +83,14 @@ export interface Editor {
   /** The text as it is now: the student's, to check as any submission. */
   source(): string;
   /**
-   * To call when grading the text starts, so that what compiling finds can be
-   * marked, although the student may edit the text meanwhile.
+   * Grades the text as it is now with the editor's runner, as its `grade` does,
+   * and marks what compiling it found, in place of what the last time did. The
+   * student may edit the text meanwhile: the marks move with it. Rejects if the
+   * runner does, or if the editor has none.
    */
-  startCompilation(): Compilation;
+  grade(assignment: GradingPackage, submission: string, options?: GradeOptions): Promise<JobResult>;
   /** Removes the editor and its language VM. */
   close(): void;
-}
-
-/** A compilation of the editor's text. */
-export interface Compilation {
-  /** The text to compile, as it was at the start. */
-  readonly source: string;
-  /**
-   * Marks what compiling found (`compile.diagnostics` of the result), in place
-   * of what the last one did. Does nothing if another has started since. Not
-   * to be called if the text wasn't compiled, e.g. as grading failed.
-   */
-  finish(diagnostics: readonly CompileDiagnostic[]): void;
 }
 
 const CHANGE_DELAY_MS = 200;
@@ -428,18 +419,18 @@ export function openEditor(options: EditorOptions): Editor {
   });
   return {
     source: () => view.state.doc.toString(),
-    startCompilation: () => {
+    grade: async (assignment, submission, options) => {
+      if (runner === undefined) throw new Error("the editor has no runner to grade with");
       const id = {};
       const source = view.state.doc.toString();
       view.dispatch({ effects: compilationStarted.of(id) });
       // What it finds is compared with what checking the same text does.
       view.plugin(checks)?.keep();
-      return {
-        source,
-        finish: (diagnostics) => {
-          if (!closed) mark(view, compilationFinished.of({ id, diagnostics }));
-        },
-      };
+      const result = await runner.grade(assignment, submission, source, options);
+      // The marks stay if the text may not have been compiled.
+      if (!closed && result.status !== "infrastructure_error")
+        mark(view, compilationFinished.of({ id, diagnostics: result.compile.diagnostics }));
+      return result;
     },
     close: () => {
       closed = true;
