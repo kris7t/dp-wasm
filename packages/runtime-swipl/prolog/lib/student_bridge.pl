@@ -1,5 +1,5 @@
 :- module(dp_swipl_student,
-          [ compile_submission/2, load_qlf/2, load_submission/1,
+          [ compile_submission/2, load_qlf/2, halted_reply/1, load_submission/1,
             step/2, finish_session/0, stop/0 ]).
 
 :- use_module(bridge_io).
@@ -8,17 +8,30 @@
 :- use_module(diagnostics, [problem_diagnostic/6]).
 :- use_module(library(assoc), [get_assoc/3]).
 :- use_module(library(lists), [member/2]).
+:- use_module(library(prolog_wrap), [wrap_predicate/4]).
 
-:- thread_local submission_module/1, cursor/2, loading/2, load_problem/3.
-:- multifile user:message_hook/3, system:term_expansion/2.
+:- thread_local submission_module/1, cursor/2, loading/2, load_problem/3,
+                halt_call/2, halted/2.
+:- multifile user:message_hook/3, system:term_expansion/2, prolog:message//1.
 :- dynamic system:term_expansion/2.
 
 %!  compile_submission(+Source, -Output) is det.
 %
 %   Output has all errors and warnings of the loader: any error fails.
+%   If the submission halts, this throws, and Output is in halted_reply/1.
 compile_submission(Source, Output) :-
     absolute_file_name(Source, File, [access(read)]),
     checked_load(qcompile(dp_submission:File, [imports([])]), File, quiet, Problems),
+    compile_reply(File, Problems, Output).
+
+%!  halted_reply(-Output) is semidet.
+%
+%   The Output of compile_submission/2 if the submission has just halted it.
+halted_reply(Output) :-
+    retract(halted(File, Problems)),
+    compile_reply(File, Problems, Output).
+
+compile_reply(File, Problems, Output) :-
     diagnostics(File, Problems, Diagnostics),
     (   memberchk(problem(error, _, _), Problems)
     ->  Result = ["error", Diagnostics]
@@ -62,19 +75,62 @@ file_module(File, Module) :-
 checked_load(Goal, File, Mode, Problems) :-
     setup_call_cleanup(
         assertz(loading(File, Mode), Ref),
-        (   (   catch(call(Goal), Exception, note_problem(error, none, Exception))
+        (   (   catch(call(Goal), Exception, load_exception(Exception, File))
             ->  true
             ;   load_problem(error, _, _)
             ->  true
             ;   note_problem(error, none, format("SWI-Prolog could not load the submission.", []))
             ),
-            findall(problem(Severity, Line, Message),
-                    ( member(Severity, [error, warning]),
-                      load_problem(Severity, Line, Message) ),
-                    Problems)
+            load_problems(Problems)
         ),
-        ( erase(Ref), retractall(load_problem(_, _, _)) )).
+        ( erase(Ref), retractall(load_problem(_, _, _)), retractall(halt_call(_, _)) )).
 
+load_problems(Problems) :-
+    findall(problem(Severity, Line, Message),
+            ( member(Severity, [error, warning]),
+              load_problem(Severity, Line, Message) ),
+            Problems).
+
+%   SWI-Prolog throws unwind(_) again after its handler, so what was found has
+%   to be kept for halted_reply/1.
+load_exception(Exception, File) :-
+    subsumes_term(unwind(_), Exception),
+    !,
+    (   halt_call(Status, Line)
+    ->  note_problem(error, Line, halted(Status))
+    ;   note_problem(error, none, Exception)
+    ),
+    load_problems(Problems),
+    retractall(halted(_, _)),
+    assertz(halted(File, Problems)).
+load_exception(Exception, _) :-
+    note_problem(error, none, Exception).
+
+%   Notes where the submission calls halt, which the exception doesn't tell,
+%   and then halts as usual.
+:- initialization(wrap_predicate(system:halt(Status), dp_swipl_student, Halt,
+                                 ( dp_swipl_student:note_halt(Status), Halt ))).
+
+note_halt(Status) :-
+    (   loading(File, _)
+    ->  ( source_location(File, Line0) -> Line = Line0 ; Line = none ),
+        retractall(halt_call(_, _)),
+        assertz(halt_call(Status, Line))
+    ;   true
+    ).
+
+%   SWI-Prolog's own text for this calls a missing predicate, which would end
+%   up as another error. It's only needed for the line, though.
+prolog:message(initialization(halt(_), _, _)) --> [].
+
+user:message_hook(initialization(halt(Status), _, Path:Line), _, _) :-
+    dp_swipl_student:loading(File, _),
+    !,
+    (   Path == File
+    ->  retractall(dp_swipl_student:halt_call(_, _)),
+        assertz(dp_swipl_student:halt_call(Status, Line))
+    ;   true
+    ).
 % The loader can return success even when it reports a syntax error.
 user:message_hook(Message, Severity, _) :-
     memberchk(Severity, [error, warning]),
@@ -117,6 +173,8 @@ worded(Message, Message) :-
     (   subsumes_term(singletons(_, _), Message)
     ;   subsumes_term(error(syntax_error(_), file(_, _, _, _)), Message)
     ),
+    !.
+worded(halted(Status), format("The submission called halt(~w) while it was compiling.", [Status])) :-
     !.
 worded(Message, format("~w", [Text])) :-
     message_to_string(Message, Text0),

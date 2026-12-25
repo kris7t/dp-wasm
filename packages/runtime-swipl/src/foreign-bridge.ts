@@ -16,9 +16,13 @@ export interface SwiplBridgeModule {
 
 export class SwiplBridgeMessageLimitError extends Error {}
 
+class SwiplBridgeExceptionError extends Error {}
+
 // SWI-Prolog.h constants for the pinned wasm32 build.
 const PL_Q_NODEBUG = 4;
 const PL_Q_CATCH_EXCEPTION = 8;
+/** `halt` throws, and so cleans up, instead of exiting at once. */
+const PL_Q_EXCEPT_HALT = 128;
 const PL_STRING = 6;
 const CVT_STRING = 2;
 const REP_UTF8 = 0x100000;
@@ -81,7 +85,7 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
 
       const query = api._PL_open_query(
         0,
-        PL_Q_NODEBUG | PL_Q_CATCH_EXCEPTION,
+        PL_Q_NODEBUG | PL_Q_CATCH_EXCEPTION | PL_Q_EXCEPT_HALT,
         predicate(name, arity, module),
         terms,
       );
@@ -92,8 +96,9 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
       try {
         solved = api._PL_next_solution(query) !== 0;
         if (!solved) {
-          const reason = api._PL_exception(query) === 0 ? "failed" : "threw an exception";
-          throw new Error(`SWI-Prolog bridge ${module}:${name}/${String(arity)} ${reason}`);
+          const goal = `SWI-Prolog bridge ${module}:${name}/${String(arity)}`;
+          if (api._PL_exception(query) === 0) throw new Error(`${goal} failed`);
+          throw new SwiplBridgeExceptionError(`${goal} threw an exception`);
         }
         output = read(terms + inputs, scratch);
       } finally {
@@ -134,6 +139,20 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
     });
   }
 
+  /** The submission may halt: the reply is then kept for a second query. */
+  function compileSubmission(path: Uint8Array, limit: number): Uint8Array {
+    try {
+      return exchange("dp_swipl_student", "compile_submission", path, limit);
+    } catch (error) {
+      if (!(error instanceof SwiplBridgeExceptionError)) throw error;
+      try {
+        return exchange("dp_swipl_student", "halted_reply", undefined, limit);
+      } catch {
+        throw error;
+      }
+    }
+  }
+
   function command(module: string, name: string, input?: Uint8Array): void {
     invoke(module, name, input, false, () => undefined);
   }
@@ -142,8 +161,7 @@ export function foreignBridge(instance: unknown, memory: WebAssembly.Memory): Sw
     answerLanguage: (request, limit) => exchange("dp_swipl_language", "answer", request, limit),
     compileBuild: (input, limit) =>
       exchange("dp_prolog_grader_compiler", "compile_build", input, limit),
-    compileSubmission: (path, limit) =>
-      exchange("dp_swipl_student", "compile_submission", path, limit),
+    compileSubmission,
     loadSubmission: (input, limit) => exchange("dp_swipl_student", "load_qlf", input, limit),
     finishStudentSession: () => {
       command("dp_swipl_student", "finish_session");

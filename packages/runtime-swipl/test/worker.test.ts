@@ -396,6 +396,33 @@ void describe("SWI-Prolog worker", () => {
     }
   });
 
+  void it("reports a submission that halts, and what came before", async () => {
+    const halted = (status: number, line: number) => [
+      "error",
+      `The submission called halt(${String(status)}) while it was compiling.`,
+      line,
+      undefined,
+    ];
+    for (const [source, ...expected] of [
+      ["p.\n:- halt.\nq r.\n", halted(0, 2)],
+      ["p.\n:- catch(halt(3), _, true).\n", halted(3, 2)],
+      ["\n:- initialization(main).\nmain :- halt.\n", halted(0, 2)],
+      [
+        "a b.\np(X).\n:- halt.\n",
+        ["error", "Syntax error: Operator expected", 1, undefined],
+        halted(0, 3),
+        ["warning", "Singleton variable: X", 2, "X"],
+      ],
+    ] as const) {
+      assert.deepEqual(await diagnose(source), { ok: false, diagnostics: expected });
+    }
+    // Not called while compiling.
+    assert.deepEqual(await diagnose(":- initialization(main, main).\nmain :- halt.\n"), {
+      ok: true,
+      diagnostics: [],
+    });
+  });
+
   void it("accepts a submission with warnings, and keeps errors after many", async () => {
     const warned = await diagnose("p(Unused).\n");
     assert.ok(warned.ok);
